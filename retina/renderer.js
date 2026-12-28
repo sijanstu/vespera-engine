@@ -18,7 +18,7 @@ function makeFallbackArray(r, g, b, a) {
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   return t;
 }
-const fallbackTex = { albedo: makeFallbackArray(255, 255, 255, 255) };
+const fallbackTex = { albedo: makeFallbackArray(255, 255, 255, 255), mat: makeFallbackArray(128, 128, 200, 255) };
 function activeTex() { return texPack || fallbackTex; }
 const timerExt = location.search.includes('gpu') ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
 let gpuQuery = null, gpuPending = null, gpuMs = 0;
@@ -259,6 +259,27 @@ vec3 lampLight(vec3 albedo, vec3 N, vec3 p) {
 }
 `;
 
+const GLSL_TERRAIN_SHADOW = `
+// Marches the Blood heightfield toward the sun so distant ridges shade valleys and villages
+// even outside the local shadow-map frustum (stops low sun leaking through mountains).
+float terrainHorizon(vec3 p, float stepLen) {
+  if (uSunDir.y > 0.62) return 1.0;
+  if (uSunDir.y < 0.012) return 0.25;
+  float vis = 1.0;
+  for (int i = 1; i <= 5; i++) {
+    float t = float(i) * stepLen;
+    vec3 q = p + uSunDir * t;
+    vec2 uv = q.xz / uSize + 0.5;
+    if (uv.x > 0.003 && uv.x < 0.997 && uv.y > 0.003 && uv.y < 0.997) {
+      float th = textureLod(uHeightTex, uv, 0.0).r;
+      float diff = p.y + uSunDir.y * t - th - 0.40;
+      vis = min(vis, clamp(diff / (0.65 + t * 0.010), 0.0, 1.0));
+    }
+  }
+  return vis;
+}
+`;
+
 const GLSL_PBR = `
 uniform vec3 uCamPos;
 uniform float uExposure;
@@ -333,8 +354,8 @@ in float vSurfaceH;
 in vec4 vShadow;
 out vec4 o;
 uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex, uRoadTex;
-uniform sampler2DArray uAlbArr;
-uniform float uTexOn;
+uniform sampler2DArray uAlbArr, uMatArr;
+uniform float uTexOn, uStyle, uSwamp;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
@@ -344,6 +365,7 @@ ${GLSL_SKY}
 ${GLSL_LAMPS}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
+${GLSL_TERRAIN_SHADOW}
 ${GLSL_PBR}
 void main(){
   // Planar reflection is rendered from a mirrored camera; clip anything below the water plane
@@ -392,17 +414,58 @@ void main(){
   float rough = 0.92 * wGrass + 0.80 * wRock + 0.86 * wSand + 0.50 * wSnow;
   // CC0 PBR layer (Poly Haven) for the dominant ground material, blended over procedural detail.
   float wMax = max(max(wGrass, wRock), max(wSand, wSnow));
-  float tLayer = wSnow >= wMax ? 3.0 : (wSand >= wMax ? 2.0 : (wRock >= wMax ? 1.0 : 0.0));
-  float tScale = tLayer < 0.5 ? 0.22 : (tLayer < 1.5 ? 0.16 : (tLayer < 2.5 ? 0.15 : 0.11));
+  float sandLayer = uStyle > 0.5 ? 15.0 : 2.0;
+  float tLayer = wSnow >= wMax ? 3.0 : (wSand >= wMax ? sandLayer : (wRock >= wMax ? 1.0 : 0.0));
+  float tScale = tLayer < 0.5 ? 0.22 : (tLayer < 1.5 ? 0.16 : (tLayer < 2.5 ? 0.15 : (tLayer < 3.5 ? 0.11 : 0.15)));
   vec2 tUv = (tLayer > 0.5 && tLayer < 1.5 && abs(N.y) < 0.55) ? vPos.zy * tScale : vPos.xz * tScale;
   vec3 realAlb = texture(uAlbArr, vec3(tUv, tLayer)).rgb;
+  vec4 realMat = texture(uMatArr, vec3(tUv, tLayer));
   float lReal = max(dot(realAlb, vec3(0.2126, 0.7152, 0.0722)), 0.002);
   float lProc = max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.002);
-  float tMean = tLayer < 0.5 ? 0.244 : (tLayer < 1.5 ? 0.072 : (tLayer < 2.5 ? 0.181 : 0.38));
+  float tMean = tLayer < 0.5 ? 0.239 : (tLayer < 1.5 ? 0.072 : (tLayer < 2.5 ? 0.178 : (tLayer < 3.5 ? 0.379 : 0.227)));
   vec3 texMatched = realAlb * (lProc / lReal);
   vec3 lumMod = albedo * clamp(lReal / tMean, 0.40, 2.1);
-  float texK = uTexOn * 0.70;
-  albedo = mix(albedo, mix(lumMod, texMatched, 0.42), texK);
+  float texK = uTexOn * 0.72;
+  albedo = mix(albedo, mix(lumMod, texMatched, 0.48), texK);
+  // Real roughness + baked AO from the packed Poly Haven material layers.
+  rough = mix(rough, clamp(realMat.b, 0.16, 1.0), uTexOn * 0.68);
+  albedo *= mix(1.0, mix(0.72, 1.08, realMat.a), uTexOn * 0.62);
+
+  // Biome overlays from the extra CC0 layers: forest floor, mossy rock and swamp peat.
+  float forestN = fbm(vPos.xz * 0.0075 + 17.3);
+  float forestW = smoothstep(0.47, 0.66, forestN) * wGrass * (1.0 - smoothstep(0.62, 0.80, wSnow)) * (1.0 - wSand * 0.6);
+  forestW = max(forestW, uSwamp * smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.6, h) * wGrass * 0.70);
+  if (uTexOn > 0.5 && forestW > 0.01) {
+    vec2 fUv = vPos.xz * 0.24;
+    vec3 fAlb = texture(uAlbArr, vec3(fUv, 12.0)).rgb;
+    vec4 fMat = texture(uMatArr, vec3(fUv, 12.0));
+    float fMean = 0.109;
+    vec3 fT = mix(albedo * clamp(dot(fAlb, vec3(0.2126, 0.7152, 0.0722)) / fMean, 0.55, 1.7), fAlb * (max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.004) / max(dot(fAlb, vec3(0.2126, 0.7152, 0.0722)), 0.004)), 0.40);
+    albedo = mix(albedo, fT, forestW * 0.64);
+    rough = mix(rough, clamp(fMat.b, 0.35, 1.0), forestW * 0.45);
+    realMat.rg = mix(realMat.rg, fMat.rg, forestW * 0.45);
+  }
+  float mossW = smoothstep(0.46, 0.68, fbm(vPos.xz * 0.023 + 3.7)) * wRock * (1.0 - wSnow) * (0.55 + 0.45 * (1.0 - smoothstep(0.35, 0.85, slope)));
+  if (uTexOn > 0.5 && mossW > 0.01) {
+    vec2 mUv = vPos.xz * 0.19 + vec2(vPos.y * 0.045);
+    vec3 mAlb = texture(uAlbArr, vec3(mUv, 14.0)).rgb;
+    float mMean = 0.15;
+    vec3 mT = mAlb * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / mMean, 0.45, 1.8);
+    albedo = mix(albedo, mT, mossW * 0.58);
+    rough = mix(rough, 0.90, mossW * 0.40);
+  }
+  // Swamp: dark leaf-litter peat along the waterline and wetter banks.
+  float peatW = uSwamp * (1.0 - smoothstep(uWaterLevel + 0.15, uWaterLevel + 1.35, h));
+  if (uTexOn > 0.5 && peatW > 0.01) {
+    vec2 pUv = vPos.xz * 0.21;
+    vec3 pAlb = texture(uAlbArr, vec3(pUv, 13.0)).rgb;
+    vec4 pMat = texture(uMatArr, vec3(pUv, 13.0));
+    float pMean = 0.096;
+    vec3 pT = pAlb * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / pMean, 0.40, 1.5);
+    albedo = mix(albedo, mix(albedo, pT, 0.85) * vec3(0.72, 0.78, 0.60), peatW * 0.78);
+    rough = mix(rough, clamp(pMat.b * 0.72, 0.22, 1.0), peatW * 0.60);
+    realMat.rg = mix(realMat.rg, pMat.rg, peatW * 0.50);
+  }
 
   // Roads: packed dirt lanes with pebbles + irregular cobblestone village plazas.
   vec2 ruv = vPos.xz / uSize + 0.5;
@@ -488,12 +551,13 @@ void main(){
   vec2 cliffN = dCliff.xy * wRock * (0.45 + 0.55 * smoothstep(0.2, 0.7, slope));
   float patAO = mix(1.0, mix(m1.a, r1.a, wRock), 0.75);
   albedo *= mix(0.74, 1.16, patAO);
-  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.62 + 0.35 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.26 + 0.16 * wRock) + vec3(cliffN.x, 0.0, cliffN.y) * 0.40 + vec3(grain, 0.0, -grain) * 0.07);
+  vec2 realNxy = (realMat.rg * 2.0 - 1.0) * (uTexOn * (0.85 - 0.35 * wRock));
+  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.62 + 0.35 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.26 + 0.16 * wRock) + vec3(cliffN.x, 0.0, cliffN.y) * 0.40 + vec3(realNxy.x, 0.0, realNxy.y) + vec3(grain, 0.0, -grain) * 0.07);
 
   float glint = pow(max(0.0, vnoise(vPos.xz * 8.5) - 0.62) * 2.6, 3.0);
   albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.28;
 
-  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.45, 32.0);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
   col += lampLight(albedo, N, vPos);
   col += vec3(0.020, 0.025, 0.020) * glint * wSnow * sh;
@@ -524,7 +588,7 @@ uniform sampler2D uFoliage0, uFoliage1, uTreeTex0, uTreeTex1;
 void main(){
   int m = int(vMat + 0.5);
   if (m == 1) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
-  else if (m == 2) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
+  else if (m == 2 || m == 21 || m == 23) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
   else if (m == 15) { if (texture(uTreeTex0, vUv).a < 0.45) discard; }
   else if (m == 16) { if (texture(uTreeTex1, vUv).a < 0.45) discard; }
 }`;
@@ -557,7 +621,7 @@ void main(){
   lp.z += wave * 0.65 * sway * (0.35 + hLocal * 0.34);
   if (leaf > 0.5) {
     // Per-card flutter: outer/upper leaves shiver at higher frequency; culled cards use a calmer amplitude.
-    float fk = (m > 14.5 ? 0.55 : 1.0) * (0.020 + 0.022 * aUv.y);
+    float fk = ((m > 18.5 && m < 20.5) ? 0.34 : (m > 14.5 ? 0.55 : 1.0)) * (0.020 + 0.022 * aUv.y);
     float fl = sin(uTime * 4.6 + aUv.x * 5.0 + aUv.y * 3.0 + iPos.x * 0.9 + iPos.z * 0.7) * 0.62
              + sin(uTime * 7.4 + aUv.y * 6.0 + iPos.z * 1.3) * 0.38;
     lp.x += fl * fk;
@@ -591,7 +655,7 @@ void main(){
   lp.x += wave * sway * (0.35 + hLocal * 0.34);
   lp.z += wave * 0.65 * sway * (0.35 + hLocal * 0.34);
   if (leaf > 0.5) {
-    float fk = (aMat > 14.5 ? 0.55 : 1.0) * (0.020 + 0.022 * aUv.y);
+    float fk = ((aMat > 18.5 && aMat < 20.5) ? 0.34 : (aMat > 14.5 ? 0.55 : 1.0)) * (0.020 + 0.022 * aUv.y);
     float fl = sin(uTime * 4.6 + aUv.x * 5.0 + aUv.y * 3.0 + iPos.x * 0.9 + iPos.z * 0.7) * 0.62
              + sin(uTime * 7.4 + aUv.y * 6.0 + iPos.z * 1.3) * 0.38;
     lp.x += fl * fk;
@@ -610,15 +674,17 @@ in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex;
-uniform sampler2DArray uAlbArr;
-uniform float uTexOn;
+uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex, uWaterPlant;
+uniform sampler2DArray uAlbArr, uMatArr;
+uniform sampler2D uHeightTex;
+uniform float uTexOn, uSwamp, uSize;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel, uGlow, uSnowCover, uStyle;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
+${GLSL_TERRAIN_SHADOW}
 ${GLSL_LAMPS}
 ${GLSL_PBR}
 // Screen-space bump from a procedural height field in metres (standard derivative tangent frame).
@@ -628,6 +694,19 @@ vec3 bumpNormal(vec3 N, vec3 p, float hgt, float strength) {
   float det = dot(dpdx, r1);
   vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
   return normalize(abs(det) * N - strength * grad);
+}
+vec3 bumpNormalUV(vec3 N, vec3 p, vec2 uv, vec2 nxy, float strength) {
+  vec3 dpdx = dFdx(p), dpdy = dFdy(p);
+  vec2 duvdx = dFdx(uv), duvdy = dFdy(uv);
+  vec3 T = dpdx * duvdy.y - dpdy * duvdx.y;
+  vec3 B = dpdy * duvdx.x - dpdx * duvdy.x;
+  float lt = length(T), lb = length(B);
+  if (lt < 1e-7 || lb < 1e-7) return N;
+  T = normalize(T / lt - N * dot(N, T / lt));
+  vec3 Bc = cross(N, T);
+  B = normalize(B / lb);
+  B = Bc * sign(dot(Bc, B) + 1e-5);
+  return normalize(N + (T * nxy.x + B * nxy.y) * strength);
 }
 vec3 texAlb(float layer, vec2 uv) { return texture(uAlbArr, vec3(uv, layer)).rgb; }
 vec3 lumMatch(vec3 proc, vec3 realA) {
@@ -643,13 +722,16 @@ void main(){
   // Slightly desaturated, natural forest green derived from the preset palette.
   float treeLum = dot(uTreeCol, vec3(0.299, 0.587, 0.114));
   vec3 treeNat = mix(uTreeCol, vec3(treeLum) * vec3(0.94, 1.04, 0.84), 0.36) * 0.92;
+  if (uSwamp > 0.5) treeNat = mix(treeNat, vec3(treeLum) * vec3(0.98, 1.02, 0.70), 0.46) * 0.90;
   vec3 albedo = vec3(0.5);
   float rough = 0.85;
   vec3 emit = vec3(0.0);
   float heightM = 0.0;
   bool bumpy = false;
-  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17);
+  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23);
   vec3 bp = vPos;
+  vec2 gMatUv = vec2(0.0);
+  float gMatLayer = 0.0, gMatK = 0.0;
   if (m == 0) { // bark
     float g1 = vnoise(vec2(vUv.x * 15.0 + bp.x * 0.3, bp.y * 2.2 + bp.z * 0.4) + vVar * 4.0);
     float g2 = vnoise(vec2(vUv.x * 40.0, bp.y * 6.5 + vVar));
@@ -657,7 +739,8 @@ void main(){
     albedo = mix(vec3(0.062, 0.048, 0.034), vec3(0.19, 0.14, 0.092), g1 * 0.62 + g2 * 0.38) * furrow * (0.78 + 0.42 * vVar);
     albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.22 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
     vec2 bkUv = vec2(vUv.x * 1.5, vPos.y * 0.32);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(11.0, bkUv)), uTexOn * 0.62);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(11.0, bkUv)), uTexOn * 0.64);
+    gMatUv = bkUv; gMatLayer = 11.0; gMatK = 0.50;
     heightM = g1 * 0.018 + g2 * 0.009;
     rough = 0.95;
     bumpy = true;
@@ -695,9 +778,10 @@ void main(){
     vec4 tx = texture(uGrassClumpTex, vUv);
     if (tx.a < 0.40) discard;
     float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
-    albedo = mix(uGrassCol, uGrassCol * vec3(1.18, 1.12, 0.78), 0.30) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r) * 0.80;
+    albedo = mix(uGrassCol, uGrassCol * vec3(1.14, 1.10, 0.80), 0.26) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r) * 0.72;
     albedo = mix(albedo, albedo * vec3(1.26, 1.14, 0.76), smoothstep(0.42, 0.85, patchN0) * 0.5);
-    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 0.92;
+    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 0.86;
+    if (uSwamp > 0.5) albedo *= vec3(0.72, 0.82, 0.62);
     rough = 0.92;
   } else if (m == 3) { // rock
     vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
@@ -707,7 +791,8 @@ void main(){
     albedo *= 0.74 + 0.42 * rp.a;
     N = normalize(N + vec3(rp.gb * 2.0 - 1.0, 0.0).xzy * 0.95 + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.45);
     vec2 rkUv = bp.xz * 0.24 + vec2(bp.y * 0.08);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(1.0, rkUv)), uTexOn * 0.58);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(1.0, rkUv)), uTexOn * 0.60);
+    gMatUv = rkUv; gMatLayer = 1.0; gMatK = 0.46;
     rough = 0.80;
   } else if (m == 4) { // plaster wall
     float g1 = vnoise(bp.xz * 1.6 + bp.y * 2.4);
@@ -722,8 +807,9 @@ void main(){
     vec2 plUv = vec2(vUv.x * 2.0, vUv.y * 1.6);
     vec3 plA = texAlb(6.0, plUv);
     float plL = max(dot(plA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
-    vec3 plT = mix(albedo * clamp(plL / 0.113, 0.60, 1.70), lumMatch(albedo, plA), 0.30) * 1.10;
-    albedo = mix(albedo, plT, uTexOn * 0.60);
+    vec3 plT = mix(albedo * clamp(plL / 0.17, 0.55, 1.55), lumMatch(albedo, plA), 0.42) * 1.04;
+    albedo = mix(albedo, plT, uTexOn * 0.72);
+    gMatUv = plUv; gMatLayer = 6.0; gMatK = 0.50;
     if (uStyle > 0.5) albedo = mix(albedo, albedo * vec3(1.06, 0.86, 0.62), 0.6);
     heightM = g1 * 0.007 + g2 * 0.005 + trowel * 0.004;
     rough = 0.88;
@@ -744,7 +830,8 @@ void main(){
     float moss = (1.0 - smoothstep(0.2, 1.4, vLocalY)) * smoothstep(0.42, 0.8, vnoise(bp.xz * 2.2 + bp.y * 1.7));
     albedo = mix(albedo, vec3(0.15, 0.22, 0.09), moss * 0.38);
     vec2 stUv = vec2((bp.x + bp.z) * 0.22, bp.y * 0.24);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(7.0, stUv)), uTexOn * 0.64);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(7.0, stUv)), uTexOn * 0.66);
+    gMatUv = stUv; gMatLayer = 7.0; gMatK = 0.50;
     if (uStyle > 0.5) albedo *= vec3(1.10, 0.97, 0.80);
     heightM = edge * 0.018 + sh * 0.006;
     rough = 0.84;
@@ -756,7 +843,9 @@ void main(){
     albedo = mix(vec3(0.23, 0.145, 0.078), vec3(0.50, 0.335, 0.18), g1 * 0.6 + g2 * 0.4);
     albedo *= 0.84 + 0.32 * vVar;
     albedo = mix(albedo, albedo * 0.52, knot * 0.65);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.8, vUv.y * 1.2))), uTexOn * 0.52);
+    vec2 tbUv = vec2(vUv.x * 1.8, vUv.y * 1.2);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, tbUv)), uTexOn * 0.56);
+    gMatUv = tbUv; gMatLayer = 10.0; gMatK = 0.42;
     heightM = g1 * 0.010 + g2 * 0.005;
     rough = 0.82;
     bumpy = true;
@@ -779,7 +868,8 @@ void main(){
     vec3 rfA = texAlb(8.0, rfUv);
     float rfL = max(dot(rfA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
     vec3 rfT = mix(albedo * clamp(rfL / 0.13, 0.35, 2.0), lumMatch(albedo, rfA), 0.30);
-    albedo = mix(albedo, rfT, uTexOn * 0.64);
+    albedo = mix(albedo, rfT, uTexOn * 0.68);
+    gMatUv = rfUv; gMatLayer = 8.0; gMatK = 0.50;
     heightM = bevel * 0.022 + th * 0.006;
     rough = 0.72;
     bumpy = true;
@@ -790,7 +880,8 @@ void main(){
     albedo *= mix(0.68, 1.0, smoothstep(0.0, 0.5, vUv.y));
     vec2 thUv = vec2(vUv.x * 2.2, vUv.y * 1.8);
     vec3 thA = texAlb(9.0, thUv);
-    albedo = mix(albedo, mix(lumMatch(albedo, thA), thA * 1.35, 0.35), uTexOn * 0.60);
+    albedo = mix(albedo, mix(lumMatch(albedo, thA), thA * 1.35, 0.35), uTexOn * 0.64);
+    gMatUv = thUv; gMatLayer = 9.0; gMatK = 0.46;
     heightM = st2 * 0.014 + st * 0.010;
     rough = 0.96;
     bumpy = true;
@@ -817,7 +908,9 @@ void main(){
     albedo = mix(vec3(0.225, 0.145, 0.080), vec3(0.44, 0.30, 0.17), pl) * (1.0 - 0.26 * seam);
     albedo = mix(albedo, vec3(0.052, 0.058, 0.064), band);
     albedo = mix(albedo, vec3(0.32, 0.30, 0.27), stud * 0.75);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.4, vUv.y * 1.0))), uTexOn * 0.48);
+    vec2 drUv = vec2(vUv.x * 1.4, vUv.y * 1.0);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, drUv)), uTexOn * 0.52);
+    gMatUv = drUv; gMatLayer = 10.0; gMatK = 0.42;
     heightM = band * 0.009 + pl * 0.004;
     rough = 0.76;
     bumpy = true;
@@ -838,7 +931,9 @@ void main(){
     float slat = 0.80 + 0.20 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
     float seam = smoothstep(0.95, 1.0, abs(fract(vUv.x * 3.0) - 0.5) * 2.0);
     albedo = mix(vec3(0.33, 0.22, 0.12), vec3(0.54, 0.39, 0.22), g * 0.7 + g2 * 0.3) * slat * (1.0 - 0.22 * seam);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.6, vUv.y * 1.6))), uTexOn * 0.50);
+    vec2 crUv = vec2(vUv.x * 1.6, vUv.y * 1.6);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, crUv)), uTexOn * 0.54);
+    gMatUv = crUv; gMatLayer = 10.0; gMatK = 0.44;
     heightM = g * 0.007 + g2 * 0.003;
     rough = 0.82;
     bumpy = true;
@@ -848,15 +943,46 @@ void main(){
     float grain = vnoise(vec2(vUv.x * 22.0, vUv.y * 4.0 + bp.x));
     albedo = paint * (0.70 + 0.55 * slat) * (0.84 + 0.28 * grain);
     albedo *= mix(0.72, 1.0, smoothstep(0.0, 0.25, vUv.y));
-    vec3 shT = texAlb(10.0, vec2(vUv.x * 1.4, vUv.y * 1.4));
+    vec2 shUv = vec2(vUv.x * 1.4, vUv.y * 1.4);
+    vec3 shT = texAlb(10.0, shUv);
     albedo = mix(albedo, paint * (0.45 + dot(shT, vec3(0.35, 0.45, 0.20)) * 1.9), uTexOn * 0.55);
+    gMatUv = shUv; gMatLayer = 10.0; gMatK = 0.36;
     heightM = slat * 0.008 + grain * 0.003;
     rough = 0.74;
     bumpy = true;
+  } else if (m == 19) { // cattails and reeds (wetland margin cards)
+    vec4 tx = texture(uWaterPlant, vUv);
+    if (tx.a < 0.34) discard;
+    albedo = tx.rgb * vec3(0.32, 0.46, 0.28) * (0.82 + 0.28 * vVar) * mix(0.74, 1.04, smoothstep(0.0, 1.5, vLocalY));
+    rough = 0.86;
+  } else if (m == 20) { // floating lily pads
+    vec4 tx = texture(uWaterPlant, vUv);
+    if (tx.a < 0.40) discard;
+    albedo = tx.rgb * vec3(0.70, 0.92, 0.66) * (0.86 + 0.30 * vVar);
+    rough = 0.30;
+  } else if (m == 21) { // forest fern / undergrowth spray
+    vec4 tx = texture(uFoliage1, vUv);
+    if (tx.a < 0.36) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.42, 0.0, 1.35);
+    albedo = treeNat * vec3(0.86, 1.08, 0.80) * tl * (0.80 + 0.40 * vVar) * mix(0.62, 1.04, smoothstep(0.05, 0.95, vLocalY));
+    rough = 0.90;
+  } else if (m == 23) { // swamp willow / cypress canopy (olive green, mossy)
+    vec4 tx = texture(uFoliage1, vUv);
+    if (tx.a < 0.36) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.30, 0.0, 1.35);
+    vec3 tintS = mix(vec3(0.78, 0.92, 0.72), vec3(1.04, 0.94, 0.56), smoothstep(0.66, 0.96, vVar));
+    albedo = treeNat * tintS * tl * (0.80 + 0.36 * vVar) * mix(0.56, 1.06, smoothstep(1.5, 6.2, vLocalY));
+    rough = 0.90;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
-  if (bumpy) N = bumpNormal(N, vPos, heightM, 0.72);
+  if (bumpy) N = bumpNormal(N, vPos, heightM, 0.64);
+  if (uTexOn > 0.5 && gMatK > 0.0) {
+    vec4 gm = texture(uMatArr, vec3(gMatUv, gMatLayer));
+    rough = mix(rough, clamp(gm.b, 0.16, 1.0), gMatK * uTexOn);
+    albedo *= mix(1.0, mix(0.74, 1.08, gm.a), gMatK * uTexOn * 0.9);
+    if (bumpy) N = bumpNormalUV(N, vPos, gMatUv, gm.rg * 2.0 - 1.0, gMatK * 0.82 * uTexOn);
+  }
 
   // Winter: snow settles on roofs, stone caps and upward-facing surfaces; foliage gets a dusting.
   float snowTop = smoothstep(0.22, 0.68, N.y);
@@ -867,11 +993,12 @@ void main(){
     if (m == 15 || m == 16) snowW = uSnowCover * 0.45 * smoothstep(0.35, 0.95, vUv.y);
   }
   if (m == 9 || m == 12) snowW *= 0.12;
+  if (m == 19 || m == 20) snowW *= 0.22;
   if (m == 18) snowW *= 1.1;
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
 
-  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.25, 36.0);
   vec3 col;
   if (foliage) {
     // Leaf cards: wrap-lit canopy with upward sky fill, height AO and backlit translucency.
@@ -1021,12 +1148,13 @@ in vec3 vWorld, vNormal;
 in float vH, vVar, vFlower;
 in vec4 vShadow;
 out vec4 o;
-uniform sampler2D uShadow;
+uniform sampler2D uShadow, uHeightTex;
 uniform vec3 uSkyAmb, uGroundAmb, uGrassCol, uCamPos;
-uniform float uFogDensity, uFogHeight, uWaterLevel;
+uniform float uFogDensity, uFogHeight, uWaterLevel, uSize;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
+${GLSL_TERRAIN_SHADOW}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vWorld);
@@ -1035,7 +1163,7 @@ void main(){
   if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z < 1.0) {
     sh = proj.z - 0.0014 <= texture(uShadow, proj.xy).r ? 1.0 : 0.0;
   }
-  sh *= cloudShadow(vWorld);
+  sh *= cloudShadow(vWorld) * terrainHorizon(vWorld + vec3(0.0, 0.2, 0.0), 36.0);
   float patchN = vnoise(vWorld.xz * 0.11 + 4.0);
   vec3 base = uGrassCol * (0.62 + 0.42 * vVar);
   base = mix(base, base * vec3(1.24, 1.12, 0.74), smoothstep(0.42, 0.85, patchN) * 0.55);
@@ -1082,6 +1210,16 @@ void main(){
     vec3 world = center + side * c.x * size * grow + vec3(0.0, 1.0, 0.0) * c.y * size * grow * 1.15;
     vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(rise, iMisc.y, mode, iMisc.w);
     gl_Position = uViewProj * vec4(world, 1.0);
+  } else if (mode < 2.5) {
+    // Fireflies: slow wandering drift and a soft pulsing blink over water and forest edges.
+    float ph = iMisc.y * 6.2831 + iMisc.z * 11.0;
+    center.x += sin(uTime * 0.55 + ph) * 1.8 + sin(uTime * 1.25 + ph * 2.0) * 0.45;
+    center.z += cos(uTime * 0.48 + ph * 1.3) * 1.8 + cos(uTime * 1.05 + ph) * 0.40;
+    center.y += sin(uTime * 0.90 + ph * 1.7) * 0.65 + sin(uTime * 2.1 + ph) * 0.18;
+    float blink = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(uTime * (1.6 + iMisc.z * 1.7) + ph * 3.0), 3.0);
+    vec3 world = center + (uCamRight * c.x + uCamUp * c.y) * size * (0.8 + 0.3 * blink);
+    vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(blink, iMisc.y, mode, iMisc.w);
+    gl_Position = uViewProj * vec4(world, 1.0);
   } else {
     vec3 world = center + uCamRight * c.x * size + uCamUp * c.y * size;
     vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(0.0, iMisc.y, mode, iMisc.w);
@@ -1124,20 +1262,23 @@ uniform sampler2D uGlowTex;
 uniform float uGlow;
 void main(){
   float g = texture(uGlowTex, vUv).a;
-  float k = uGlow * vMisc.w;
+  float ff = step(1.5, vMisc.z);
+  float k = uGlow * vMisc.w * mix(1.0, vMisc.x, ff);
   if (k < 0.01) discard;
-  o = vec4(vec3(1.0, 0.62, 0.28) * g * k * 1.15, 1.0);
+  vec3 col = mix(vec3(1.0, 0.62, 0.28) * 1.15, vec3(0.66, 1.0, 0.34) * 2.4, ff);
+  o = vec4(col * g * k, 1.0);
 }`;
 
 const VS_WATER = `#version 300 es
 layout(location=0) in vec2 aXZ;
 uniform mat4 uViewProj;
-uniform float uWaterLevel, uTime, uSize;
+uniform float uWaterLevel, uTime, uSize, uSwamp;
 out vec3 vPos;
 void main(){
   float span = uSize * 14.0;
   float x = aXZ.x * span, z = aXZ.y * span;
   float w = sin(x * 0.09 + uTime * 0.9) * 0.10 + sin(z * 0.13 - uTime * 1.1) * 0.08 + sin((x + z) * 0.05 + uTime * 0.6) * 0.12;
+  w *= mix(1.0, 0.22, uSwamp);
   vPos = vec3(x, uWaterLevel + w, z);
   gl_Position = uViewProj * vec4(vPos, 1.0);
 }`;
@@ -1148,7 +1289,7 @@ in vec3 vPos;
 out vec4 o;
 uniform sampler2D uHeightTex, uShadow, uReflTex;
 uniform mat4 uReflVP;
-uniform float uSize, uWaterLevel, uFogDensity, uFogHeight, uReflOn;
+uniform float uSize, uWaterLevel, uFogDensity, uFogHeight, uReflOn, uSwamp;
 uniform vec3 uWaterCol, uCamPos, uSkyAmb;
 ${GLSL_NOISE}
 ${GLSL_SKY}
@@ -1165,7 +1306,7 @@ vec3 waterNormal(vec2 p, float t){
 }
 void main(){
   vec3 V = normalize(uCamPos - vPos);
-  vec3 N = waterNormal(vPos.xz, uTime);
+  vec3 N = normalize(mix(waterNormal(vPos.xz, uTime), vec3(0.0, 1.0, 0.0), uSwamp * 0.42));
   // Terrain depth below this point (heightmap texture is 257x257 over uSize).
   vec2 huv = vPos.xz / uSize + 0.5;
   float inside = step(0.0, huv.x) * step(huv.x, 1.0) * step(0.0, huv.y) * step(huv.y, 1.0);
@@ -1194,6 +1335,7 @@ void main(){
   float reflMix = rvalid * 0.86 * mix(0.35, 1.0, smoothstep(520.0, 70.0, dcam)) * uReflOn;
   refl = mix(refl, sceneRefl, reflMix);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  fres *= mix(1.0, 0.62, uSwamp);
 
   // Sun specular streak (GGX-ish tight lobe).
   vec3 H = normalize(V + uSunDir);
@@ -1205,6 +1347,8 @@ void main(){
   vec3 body = mix(shallow, deep, smoothstep(0.0, 4.0, depth));
   body += vec3(0.018, 0.050, 0.044) * (1.0 - smoothstep(0.0, 1.8, depth)) * (0.45 + 0.55 * vnoise(vPos.xz * 2.4 + uTime * 0.7));
   body *= mix(0.5, 1.0, max(uSunDir.y, 0.0)) * (uSunColor * 0.42 + uSkyAmb * 0.55);
+  body = mix(body, (body * vec3(0.62, 0.76, 0.46) + vec3(0.010, 0.018, 0.005)) * 0.88, uSwamp * 0.78);
+  refl = mix(refl, refl * vec3(0.33, 0.41, 0.27) + uWaterCol * 0.5, uSwamp * 0.76);
 
   // Sun glint: tight specular streak plus a sparkle layer that twinkles across wave crests.
   float spN = vnoise(vPos.xz * 4.2 + vec2(uTime * 0.55, -uTime * 0.75));
@@ -1217,6 +1361,7 @@ void main(){
   float bands = 0.5 + 0.5 * sin(depth * 27.0 - uTime * 2.7 + fnoise * 5.5);
   float foam = shore * smoothstep(0.52, 0.92, fnoise * 0.72 + bands * 0.36) * 0.34;
   foam += (1.0 - smoothstep(0.0, 0.75, depth)) * smoothstep(0.80, 0.98, fnoise) * 0.10;
+  foam *= (1.0 - uSwamp * 0.70);
   col = mix(col, vec3(0.82, 0.87, 0.89) * (uSunColor * 0.35 + 0.45), clamp(foam, 0.0, 0.42));
 
   float dist = dcam;
@@ -1474,7 +1619,7 @@ const emptyVAO = gl.createVertexArray();
 // ---------------------------------------------------------------------------------------------
 // World loading (Blood WASM brain)
 // ---------------------------------------------------------------------------------------------
-const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN'];
+const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN', 'MISTY MIRE'];
 
 // Procedural foliage cards (conifer needles, broadleaf cluster) drawn once on a canvas.
 let foliageTex = [null, null];
@@ -2546,6 +2691,80 @@ function buildPropGeos() {
   cylinderGeo(g, 8.6, 10.1, 0.9, 0.9, 6, 9);
   coneGeo(g, 10.1, 1.2, 1.1, 6, 7);
   geos[21] = makeGeo(g);
+
+  // --- Dead snag (kind 20): weathered bare trunk with broken limbs ---
+  g = [];
+  cylinderGeo(g, 0, 1.3, 0.44, 0.35, 7, 0);
+  branchGeo(g, [0, 1.1, 0], [0.14, 4.7, 0.08], 0.35, 0.14, 7, 0);
+  branchGeo(g, [0.09, 3.0, 0.04], [-0.95, 5.15, 0.36], 0.13, 0.03, 5, 0);
+  branchGeo(g, [0.11, 3.7, 0.06], [1.06, 5.7, -0.42], 0.12, 0.025, 5, 0);
+  branchGeo(g, [0.05, 2.2, 0.02], [0.90, 3.55, 0.72], 0.11, 0.03, 5, 0);
+  branchGeo(g, [0.0, 2.6, 0.0], [-1.16, 3.85, -0.66], 0.10, 0.028, 5, 0);
+  branchGeo(g, [0.13, 4.5, 0.08], [0.34, 6.25, 0.20], 0.12, 0.022, 5, 0);
+  branchGeo(g, [-0.10, 4.0, 0.02], [-0.42, 5.5, -0.25], 0.085, 0.02, 5, 0);
+  geos[20] = makeGeo(g);
+
+  // --- Swamp willow / cypress (kind 22): buttressed trunk + broad drooping olive canopy ---
+  g = [];
+  cylinderGeo(g, 0, 0.85, 0.56, 0.36, 8, 0);
+  cylinderGeo(g, 0.85, 4.8, 0.36, 0.14, 7, 0);
+  for (const [rx, rz] of [[0.78, 0.18], [-0.62, 0.44], [-0.18, -0.74], [0.38, -0.60]]) {
+    branchGeo(g, [rx * 0.42, 0.62, rz * 0.42], [rx, 0.02, rz], 0.17, 0.075, 5, 0);
+  }
+  branchGeo(g, [0.05, 2.9, 0], [1.55, 4.5, 0.45], 0.14, 0.05, 5, 0);
+  branchGeo(g, [0.02, 3.1, 0], [-1.45, 4.55, -0.40], 0.14, 0.05, 5, 0);
+  branchGeo(g, [0.06, 3.6, 0], [0.30, 6.0, -0.35], 0.12, 0.045, 5, 0);
+  const sClusters = [[0, 5.35, 0, 2.25], [1.65, 4.35, 0.45, 1.95], [-1.55, 4.45, -0.45, 1.95], [0.25, 6.35, -0.35, 1.8], [-0.35, 3.7, 1.55, 1.75], [1.15, 5.45, -1.15, 1.7], [-1.25, 5.5, 1.05, 1.65]];
+  for (let c = 0; c < sClusters.length; c++) {
+    const [cx, cy, cz, rr] = sClusters[c];
+    for (let k = 0; k < 3; k++) {
+      const a = k * Math.PI / 3 + c * 0.55;
+      const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
+      // Canopy cards hang a little lower than wide to read as drooping willow sprays.
+      pushQuad(g, [cx - dx, cy - rr * 1.12, cz - dz], [cx + dx, cy - rr * 1.12, cz + dz], [cx + dx, cy + rr * 0.92, cz + dz], [cx - dx, cy + rr * 0.92, cz - dz], 23, [0, 1], [1, 1], [1, 0], [0, 0]);
+    }
+  }
+  geos[22] = makeGeo(g);
+
+  // --- Reeds / cattails (kind 24): three crossed cards sampling the left half of the wetland atlas ---
+  g = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.68, 0.0, -tz * 0.68], [tx * 0.68, 0.0, tz * 0.68], [tx * 0.68, 1.52, tz * 0.68], [-tx * 0.68, 1.52, -tz * 0.68], 19, [0.01, 1], [0.49, 1], [0.49, 0], [0.01, 0]);
+  }
+  geos[24] = makeGeo(g);
+
+  // --- Lily pads (kind 25): flat floating quads sampling the right half of the wetland atlas ---
+  g = [];
+  pushQuad(g, [-0.78, 0.02, -0.78], [0.78, 0.02, -0.78], [0.78, 0.02, 0.78], [-0.78, 0.02, 0.78], 20, [0.52, 0.98], [0.98, 0.98], [0.98, 0.02], [0.52, 0.02]);
+  geos[25] = makeGeo(g);
+
+  // --- Forest ferns / undergrowth (kind 26): three crossed low leaf cards ---
+  g = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI + 0.2; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.82, 0.04, -tz * 0.82], [tx * 0.82, 0.04, tz * 0.82], [tx * 0.82, 1.08, tz * 0.82], [-tx * 0.82, 1.08, -tz * 0.82], 21, [0.04, 0.96], [0.96, 0.96], [0.96, 0.04], [0.04, 0.04]);
+  }
+  geos[26] = makeGeo(g);
+
+  // --- Fallen mossy log (kind 27): cylinder lying along local X with end caps ---
+  g = [];
+  {
+    const logY = 0.35, logR = 0.36, logL = 1.65, lsegs = 10;
+    for (let i = 0; i < lsegs; i++) {
+      const a0 = (i / lsegs) * Math.PI * 2, a1 = ((i + 1) / lsegs) * Math.PI * 2;
+      const c0 = Math.cos(a0) * logR, s0 = Math.sin(a0) * logR, c1 = Math.cos(a1) * logR, s1 = Math.sin(a1) * logR;
+      pushQuad(g, [-logL, logY + c0, s0], [logL, logY + c0, s0], [logL, logY + c1, s1], [-logL, logY + c1, s1], 0,
+        [0, 0.1], [1.5, 0.1], [1.5, 0.55], [0, 0.55]);
+    }
+    for (const sx of [-logL, logL]) {
+      for (let i = 0; i < lsegs; i++) {
+        const a0 = (i / lsegs) * Math.PI * 2, a1 = ((i + 1) / lsegs) * Math.PI * 2;
+        pushTri(g, [sx, logY, 0], [sx, logY + Math.cos(a0) * logR, Math.sin(a0) * logR], [sx, logY + Math.cos(a1) * logR, Math.sin(a1) * logR], 0, [0.5, 0.5], [0.2, 0.2], [0.8, 0.2]);
+      }
+    }
+  }
+  geos[27] = makeGeo(g);
   return geos;
 }
 
@@ -2651,6 +2870,86 @@ function makeGrassClumpTexture() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return tex;
 }
+// Wetland atlas (1024×512): left half = cattails/reeds, right half = lily pads with a water-lily flower.
+let waterPlantTex = null;
+function makeWaterPlantTexture() {
+  const W = 1024, H = 512;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  let seed = 1357911;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  // --- left half: reeds, grasses and cattail heads ---
+  for (let i = 0; i < 58; i++) {
+    const x0 = 30 + rnd() * (512 - 60);
+    const hgt = 110 + rnd() * 340;
+    const lean = (rnd() - 0.5) * 120;
+    const baseY = H + 4;
+    const g = 70 + Math.floor(rnd() * 52);
+    const r = Math.floor(g * 0.66 + rnd() * 10), b = Math.floor(g * 0.32);
+    ctx.strokeStyle = `rgba(${r},${g + 8},${b},${0.86 + rnd() * 0.14})`;
+    ctx.lineWidth = 3.2 + rnd() * 5.0; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, baseY);
+    ctx.quadraticCurveTo(x0 + lean * 0.25, baseY - hgt * 0.55, x0 + lean, baseY - hgt);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(${Math.min(255, Math.floor(r * 1.30 + 14))},${Math.min(255, g + 34)},${b + 14},0.34)`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(x0 + lean * 0.3 + 2, baseY - hgt * 0.15);
+    ctx.lineTo(x0 + lean * 0.9, baseY - hgt * 0.9); ctx.stroke();
+    if (rnd() > 0.76) {
+      const tx = x0 + lean * 0.84, ty = baseY - hgt * 0.86;
+      ctx.save(); ctx.translate(tx, ty); ctx.rotate(Math.atan2(-hgt, lean) + Math.PI / 2);
+      ctx.fillStyle = 'rgba(74,42,20,0.98)';
+      ctx.beginPath(); ctx.ellipse(0, 0, 10 + rnd() * 5, 34 + rnd() * 16, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(134,86,44,0.72)';
+      ctx.beginPath(); ctx.ellipse(-3, -6, 3.5, 22, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+  // --- right half: overlapping lily pads with radial veins, rim light and a V notch ---
+  const pads = [[812, 150, 112, 0.4], [630, 370, 98, 2.1], [922, 392, 82, 4.0], [754, 262, 162, 1.1]];
+  for (const [cx, cy, R, notch] of pads) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(58,108,46,0.97)';
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+    for (let k = 0; k < 14; k++) {
+      const a = k / 14 * Math.PI * 2 + notch;
+      ctx.strokeStyle = `rgba(${104 + Math.floor(rnd() * 28)},${158 + Math.floor(rnd() * 26)},${76},0.42)`;
+      ctx.lineWidth = 2 + R * 0.01;
+      ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * R * 0.08, cy + Math.sin(a) * R * 0.08);
+      ctx.quadraticCurveTo(cx + Math.cos(a + 0.12) * R * 0.52, cy + Math.sin(a + 0.12) * R * 0.52, cx + Math.cos(a) * R * 0.93, cy + Math.sin(a) * R * 0.93);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(150,192,98,0.52)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(cx, cy, R * 0.93, 0.3, 1.8); ctx.stroke();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R * 1.04, notch - 0.14, notch + 0.14); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  const fx = 886, fy = 178;
+  for (let ring = 0; ring < 2; ring++) {
+    const n = 10 - ring * 3, R = 42 - ring * 13;
+    for (let k = 0; k < n; k++) {
+      const a = k / n * Math.PI * 2 + ring * 0.4;
+      ctx.save(); ctx.translate(fx, fy); ctx.rotate(a);
+      ctx.fillStyle = ring === 0 ? 'rgba(244,242,232,0.96)' : 'rgba(255,250,238,0.98)';
+      ctx.beginPath(); ctx.ellipse(R * 0.55, 0, R * 0.55, R * 0.22, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.fillStyle = 'rgba(242,196,64,0.98)'; ctx.beginPath(); ctx.arc(fx, fy, 10, 0, Math.PI * 2); ctx.fill();
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
 // Soft smoke puff (RGB = density, A = alpha) and radial additive glow sprite.
 function makePuffTexture(size = 128) {
   const data = new Uint8Array(size * size * 4);
@@ -2743,8 +3042,14 @@ const PROP_META = {
   11: { low: 0, lowDist: 0, cy: 0.6, r: 1.7, top: 1.2, shadow: false, maxDist: 115 },
   12: { low: 0, lowDist: 0, cy: 1.8, r: 1.0, top: 3.1, shadow: false, maxDist: 165 },
   13: { low: 0, lowDist: 0, cy: 0.8, r: 1.4, top: 1.6, shadow: true, maxDist: 115 },
+  20: { low: 0, lowDist: 0, cy: 3.2, r: 3.0, top: 6.5, shadow: true, maxDist: 150 },
+  22: { low: 6, lowDist: 150, cy: 4.2, r: 6.2, top: 8.8, shadow: true, maxDist: 360 },
+  24: { low: 0, lowDist: 0, cy: 0.76, r: 1.0, top: 1.58, shadow: false, maxDist: 125 },
+  25: { low: 0, lowDist: 0, cy: 0.06, r: 0.95, top: 0.16, shadow: false, maxDist: 78 },
+  26: { low: 0, lowDist: 0, cy: 0.52, r: 1.1, top: 1.15, shadow: false, maxDist: 95 },
+  27: { low: 0, lowDist: 0, cy: 0.42, r: 2.0, top: 1.15, shadow: true, maxDist: 115 },
 };
-const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15]);
+const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27]);
 function buildInstanceVAOs(instances, count) {
   // Group by kind; each pass compacts visible instances (frustum + horizon culling, far LOD) into one upload per kind.
   const byKind = new Map();
@@ -2806,6 +3111,25 @@ function buildFxVAOs(instances, count) {
     } else if (kind === 14) {
       const w = place(0.0, 9.55, 0.0);
       glow.push(w[0], w[1], w[2], 3.8 * sc, 1.0, 0.0, varJ, 0.9);
+    }
+  }
+  // Fireflies: drift over marsh pools at dusk (and a few in forests/meadows of every realm).
+  {
+    let seed = 0x9e3779b1 ^ (preset * 2654435761);
+    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const total = preset === 4 ? 88 : 34;
+    const sites = world.sites;
+    let placed = 0, guard = 0;
+    while (placed < total && guard++ < total * 8) {
+      const site = preset === 4 ? (placed < 52 ? 0 : (placed < 74 ? 1 : 2)) : (placed % 3);
+      const sx = sites[site * 4], sz = sites[site * 4 + 1];
+      const ang = rnd() * 6.2831853, rad = 7.0 + rnd() * (preset === 4 ? 38.0 : 26.0);
+      const x = sx + Math.cos(ang) * rad, z = sz + Math.sin(ang) * rad;
+      const h = terrainAt(x, z), wl = world.info[1];
+      if (h < wl - 0.15 || h > wl + 5.5) continue;
+      const y = Math.max(h, wl) + 0.45 + rnd() * (preset === 4 ? 1.6 : 2.0);
+      glow.push(x, y, z, 0.15 + rnd() * 0.11, 2.0, rnd(), rnd(), preset === 4 ? 0.95 : 0.72);
+      placed++;
     }
   }
   const make = (arr) => {
@@ -2908,8 +3232,9 @@ function updateAtmosphere() {
   const ev = Math.sin(elev);
   const day = smoothstep(0.02, 0.38, ev);
   const night = 1 - smoothstep(-0.02, 0.08, ev);
-  const dayZen = [0.04, 0.135, 0.40], dayHor = [0.58, 0.70, 0.86];
-  const setZen = [0.14, 0.18, 0.40], setHor = [1.02, 0.50, 0.24];
+  let dayZen = [0.04, 0.135, 0.40], dayHor = [0.58, 0.70, 0.86];
+  let setZen = [0.14, 0.18, 0.40], setHor = [1.02, 0.50, 0.24];
+  if (preset === 4) { dayZen = [0.10, 0.155, 0.19]; dayHor = [0.64, 0.69, 0.63]; setZen = [0.15, 0.16, 0.22]; setHor = [0.86, 0.56, 0.34]; }
   zenith = lerp3(setZen, dayZen, day);
   horizon = lerp3(setHor, dayHor, day);
   if (night > 0) {
@@ -3067,6 +3392,70 @@ document.addEventListener('mousemove', (e) => {
 window.addEventListener('keydown', (e) => { keys[e.code] = true; });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
+// Keep the camera above terrain/water and out of solid props. Fly mode treats the camera as a
+// sphere that slides around buildings, trunks and rocks and lands on roofs instead of clipping inside.
+function resolveCamera(pos, radius, collideObjects = true) {
+  const info = world.info, half = info[0] * 0.5 - 2;
+  if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(pos[2])) pos.splice(0, 3, 0, groundAt(0, 0) + 24, 0);
+  if (collideObjects) {
+    pos[0] = Math.max(-half, Math.min(half, pos[0]));
+    pos[2] = Math.max(-half, Math.min(half, pos[2]));
+  }
+  const floor = Math.max(groundAt(pos[0], pos[2]), info[1] + 0.05) + Math.min(radius, 0.55) + 0.20;
+  if (pos[1] < floor) pos[1] = floor;
+  if (!collideObjects || !scene || !scene.colliders) return;
+  for (let iter = 0; iter < 3; iter++) {
+    let touched = false;
+    for (const c of scene.colliders) {
+      const top = c.top || 4.0;
+      if (pos[1] >= top + radius) continue;
+      const dx = pos[0] - c.x, dz = pos[2] - c.z;
+      if (c.t === 0) {
+        const rr = c.r + radius, d2 = dx * dx + dz * dz;
+        if (d2 >= rr * rr) continue;
+        if (pos[1] > top - 0.30) { pos[1] = top + radius; }
+        else {
+          const d = Math.sqrt(d2);
+          if (d > 1e-4) { const k = (rr - d) / d; pos[0] += dx * k; pos[2] += dz * k; }
+          else { pos[0] += rr; }
+        }
+        touched = true;
+      } else {
+        const ex0 = c.hx + radius, ez0 = c.hz + radius;
+        if (dx * dx + dz * dz > (ex0 + ez0 + 1.5) ** 2) continue;
+        const co = Math.cos(c.rot), si = Math.sin(c.rot);
+        let lx = dx * co + dz * si, lz = -dx * si + dz * co;
+        if (Math.abs(lx) >= ex0 || Math.abs(lz) >= ez0) continue;
+        const penX = ex0 - Math.abs(lx), penZ = ez0 - Math.abs(lz), penY = top + radius - pos[1];
+        if (penY < Math.min(penX, penZ) * 0.85) {
+          pos[1] = top + radius;
+        } else if (penX < penZ) {
+          lx += (lx >= 0 ? 1 : -1) * penX;
+          pos[0] = c.x + lx * co - lz * si; pos[2] = c.z + lx * si + lz * co;
+        } else {
+          lz += (lz >= 0 ? 1 : -1) * penZ;
+          pos[0] = c.x + lx * co - lz * si; pos[2] = c.z + lx * si + lz * co;
+        }
+        touched = true;
+      }
+    }
+    if (!touched) break;
+    const f2 = Math.max(groundAt(pos[0], pos[2]), info[1] + 0.05) + 0.35;
+    if (pos[1] < f2) pos[1] = f2;
+  }
+}
+
+// Choose a clear plaza-adjacent walk spawn that is not inside a house, well, tree or lamp.
+function pickWalkSpawn(sx, sz) {
+  const offs = [[4.0, 0.4], [4.8, -1.4], [3.2, 3.2], [-4.0, 0.8], [-3.6, -2.8], [0.0, 5.0], [5.2, 3.2], [-5.2, 3.0], [0.0, -5.2]];
+  for (const [ox, oz] of offs) {
+    const x = sx + ox, z = sz + oz;
+    const r = resolveCollisions(x, z);
+    if (Math.hypot(r[0] - x, r[1] - z) < 0.3 && Math.hypot(r[0] - sx, r[1] - sz) > 2.4 && groundAt(r[0], r[1]) > world.info[1] + 0.6) return r;
+  }
+  return resolveCollisions(sx + 4.0, sz + 0.4);
+}
+
 function updateCamera(dt) {
   const size = world.info[0];
   if (cam.mode === 'cine') {
@@ -3082,6 +3471,7 @@ function updateCamera(dt) {
     const dir = V3.norm(V3.sub(target, cam.pos));
     cam.yaw = Math.atan2(-dir[0], -dir[2]);
     cam.pitch = Math.asin(Math.max(-1, Math.min(1, dir[1])));
+    resolveCamera(cam.pos, 0.8, false);
   } else {
     const fwd = [-Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), -Math.cos(cam.yaw) * Math.cos(cam.pitch)];
     const flatFwd = V3.norm([fwd[0], 0, fwd[2]]);
@@ -3102,6 +3492,7 @@ function updateCamera(dt) {
         playerPrev[2] + (playerCur[2] - playerPrev[2]) * a,
       ];
       // Collision resolution already happened in the fixed-step simulation; rendering only interpolates.
+      cam.pos[1] = Math.max(cam.pos[1], Math.max(groundAt(cam.pos[0], cam.pos[2]), world.info[1] + 0.1) + 0.95);
     } else { // fly
       const speed = (keys.ShiftLeft || keys.ShiftRight) ? 75 : 22;
       cam.pos[0] += (mx * Math.cos(cam.pitch) + fwd[0] * 0) * speed * dt;
@@ -3112,12 +3503,9 @@ function updateCamera(dt) {
       // Forward/back also follow pitch in fly mode.
       if (keys.KeyW) { cam.pos[0] += fwd[0] * speed * dt * 0.0; cam.pos[1] += fwd[1] * speed * dt * 0.6; }
       if (keys.KeyS) { cam.pos[1] -= fwd[1] * speed * dt * 0.6; }
-      cam.pos[1] = Math.max(cam.pos[1], world.info[1] + 1.0);
     }
-    // Keep walk/fly user inside the world.
-    const half = size * 0.5 - 2;
-    cam.pos[0] = Math.max(-half, Math.min(half, cam.pos[0]));
-    cam.pos[2] = Math.max(-half, Math.min(half, cam.pos[2]));
+    // Keep walk/fly user inside the world; fly mode slides off buildings and never enters them.
+    resolveCamera(cam.pos, cam.mode === 'fly' ? 0.55 : 0.35, cam.mode === 'fly');
   }
 }
 
@@ -3216,6 +3604,8 @@ function render(time) {
   const tanHalf = Math.tan(cam.fov / 2);
   // Lamps, lit windows and halos wake up as the sun drops toward the ridge.
   const propGlow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
+  const duneOn = preset === 1 ? 1.0 : 0.0;
+  const swampOn = preset === 4 ? 1.0 : 0.0;
 
   computeShadow(cam.pos);
   const occMain = occEnabled && !location.search.includes('nocull');
@@ -3276,7 +3666,11 @@ function render(time) {
       gl.uniform1i(progTerrain.u.uRoadTex, 6);
       gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().albedo);
       gl.uniform1i(progTerrain.u.uAlbArr, 7);
+      gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().mat);
+      gl.uniform1i(progTerrain.u.uMatArr, 8);
       gl.uniform1f(progTerrain.u.uTexOn, texPack ? 1.0 : 0.0);
+      gl.uniform1f(progTerrain.u.uStyle, duneOn);
+      gl.uniform1f(progTerrain.u.uSwamp, swampOn);
     }
     const planes = cullPlanes || frustumPlanes(vp);
     const mainView = !shadowPass && !reflPass;
@@ -3381,11 +3775,19 @@ function render(time) {
       gl.uniform1i(progProps.u.uGrassClumpTex, 8);
       gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().albedo);
       gl.uniform1i(progProps.u.uAlbArr, 9);
+      gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().mat);
+      gl.uniform1i(progProps.u.uMatArr, 10);
+      gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, heightTex);
+      gl.uniform1i(progProps.u.uHeightTex, 11);
+      gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, waterPlantTex);
+      gl.uniform1i(progProps.u.uWaterPlant, 12);
       gl.uniform1f(progProps.u.uTexOn, texPack ? 1.0 : 0.0);
+      gl.uniform1f(progProps.u.uSize, size);
+      gl.uniform1f(progProps.u.uSwamp, swampOn);
       // Lanterns and lit windows glow as the sun drops toward the horizon.
       gl.uniform1f(progProps.u.uGlow, propGlow);
       gl.uniform1f(progProps.u.uSnowCover, world.info[2] < 80 ? 1.0 : 0.0);
-      gl.uniform1f(progProps.u.uStyle, preset === 1 ? 1.0 : 0.0);
+      gl.uniform1f(progProps.u.uStyle, duneOn);
     }
     for (const k of scene.props) {
       const meta = k.meta;
@@ -3634,6 +4036,7 @@ function render(time) {
     gl.uniform1f(progWater.u.uFogHeight, info[11]);
     gl.uniform3fv(progWater.u.uWaterCol, info.slice(25, 28));
     gl.uniform1f(progWater.u.uReflOn, reflUsed ? 1.0 : 0.0);
+    gl.uniform1f(progWater.u.uSwamp, swampOn);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
     gl.uniform1i(progWater.u.uHeightTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.reflTex);
@@ -3782,28 +4185,34 @@ function rebuildScene(preset, seed) {
     const sc = world.instances[o + 3], rot = world.instances[o + 4];
     const kind = Math.round(world.instances[o + 5]);
     if (kind === 7 || kind === 8) {
-      colliders.push({ t: 1, x, z, hx: (kind === 7 ? 2.47 : 3.77) * sc, hz: (kind === 7 ? 2.17 : 2.67) * sc, rot });
+      colliders.push({ t: 1, x, z, hx: (kind === 7 ? 2.47 : 3.77) * sc, hz: (kind === 7 ? 2.17 : 2.67) * sc, rot, top: (kind === 7 ? 5.75 : 6.85) * sc });
       const c = Math.cos(rot), sn = Math.sin(rot), off = (kind === 7 ? 2.7 : 3.1) * sc;
       lamps.push({ x: x + sn * off, y: y + (kind === 7 ? 2.6 : 3.0) * sc, z: z + c * off, i: 0.24 });
     } else if (kind === 12) {
       const c = Math.cos(rot), sn = Math.sin(rot);
-      colliders.push({ t: 0, x, z, r: 0.28 * sc });
+      colliders.push({ t: 0, x, z, r: 0.28 * sc, top: 3.2 * sc });
       lamps.push({ x: x + sn * 0.48 * sc, y: y + 2.48 * sc, z: z + c * 0.48 * sc, i: 0.88 });
     } else if (kind === 14) {
-      colliders.push({ t: 0, x, z, r: 2.15 * sc });
+      colliders.push({ t: 0, x, z, r: 2.15 * sc, top: 11.6 * sc });
       lamps.push({ x, y: y + 9.55 * sc, z, i: 1.0 });
     } else if (kind === 9) {
-      colliders.push({ t: 1, x, z, hx: 1.9 * sc, hz: 1.9 * sc, rot });
+      colliders.push({ t: 1, x, z, hx: 1.9 * sc, hz: 1.9 * sc, rot, top: 8.8 * sc });
     } else if (kind === 10) {
-      colliders.push({ t: 0, x, z, r: 1.42 * sc });
+      colliders.push({ t: 0, x, z, r: 1.42 * sc, top: 3.6 * sc });
     } else if (kind === 13) {
-      colliders.push({ t: 0, x, z, r: 1.15 * sc });
+      colliders.push({ t: 0, x, z, r: 1.15 * sc, top: 1.8 * sc });
     } else if (kind === 11) {
-      colliders.push({ t: 1, x, z, hx: 1.22 * sc, hz: 0.16 * sc, rot });
+      colliders.push({ t: 1, x, z, hx: 1.22 * sc, hz: 0.16 * sc, rot, top: 1.15 * sc });
     } else if (kind === 0 || kind === 1) {
-      colliders.push({ t: 0, x, z, r: (kind === 0 ? 0.34 : 0.42) * sc });
+      colliders.push({ t: 0, x, z, r: (kind === 0 ? 0.34 : 0.42) * sc, top: (kind === 0 ? 9.6 : 7.2) * sc });
     } else if (kind === 2 || kind === 3) {
-      colliders.push({ t: 0, x, z, r: 1.05 * sc });
+      colliders.push({ t: 0, x, z, r: (kind === 2 ? 0.85 : 1.10) * sc, top: (kind === 2 ? 1.4 : 2.6) * sc });
+    } else if (kind === 20) {
+      colliders.push({ t: 0, x, z, r: 0.42 * sc, top: 6.2 * sc });
+    } else if (kind === 22) {
+      colliders.push({ t: 0, x, z, r: 0.58 * sc, top: 8.5 * sc });
+    } else if (kind === 27) {
+      colliders.push({ t: 1, x, z, hx: 1.65 * sc, hz: 0.42 * sc, rot, top: 0.95 * sc });
     }
   }
   scene = {
@@ -3852,7 +4261,7 @@ function rebuildScene(preset, seed) {
   };
 }
 
-const DEFAULT_SEEDS = [42, 3, 1, 1337];
+const DEFAULT_SEEDS = [42, 3, 1, 1337, 2718];
 function setAniso(tex) {
   const ext = gl.getExtension('EXT_texture_filter_anisotropic');
   if (!ext) return;
@@ -3889,7 +4298,7 @@ function wireHud() {
       // Spawn on the main village plaza, facing the well and houses.
       const st = world.sites;
       const sx = st[0], sz = st[1];
-      const x = sx + 4.0, z = sz + 0.4;
+      const [x, z] = pickWalkSpawn(sx, sz);
       const fr = f32view(playerPtr, 8);
       const gy = groundAt(x, z);
       fr.set([x, gy, z, 0, 1, 0, 0, 0]);
@@ -4008,8 +4417,16 @@ function stepSim(fixedDt) {
     inp[5] = fixedDt;
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
     const st = f32view(playerPtr, 8);
-    const solved = resolveCollisions(st[0], st[2]);
+    let solved = resolveCollisions(st[0], st[2]);
+    if (!Number.isFinite(solved[0]) || !Number.isFinite(solved[1]) || !Number.isFinite(st[1])) {
+      const r = pickWalkSpawn(world.sites[0], world.sites[1]);
+      st[0] = r[0]; st[2] = r[1]; st[1] = groundAt(r[0], r[1]); st[3] = 0; st[4] = 1;
+      solved = r;
+    }
     st[0] = solved[0]; st[2] = solved[1];
+    // Never leave the player below the terrain / water surface even if a collider push nudged them.
+    const minY = Math.max(groundAt(st[0], st[2]) - 0.05, world.info[1] - 1.05);
+    if (st[1] < minY) { st[1] = minY; if (st[3] < 0) st[3] = 0; st[4] = 1; }
     playerCur = [st[0], st[1], st[2]];
   }
   simMs = performance.now() - t0;
@@ -4067,12 +4484,13 @@ async function start() {
   treeTex[0] = makeTreeImpostorTexture(0);
   treeTex[1] = makeTreeImpostorTexture(1);
   grassClumpTex = makeGrassClumpTexture();
+  waterPlantTex = makeWaterPlantTexture();
   puffTex = makePuffTexture();
   glowTex = makeGlowTexture();
   if (!location.search.includes('notex')) {
     loadTexturePack(gl).then((pack) => { if (pack) texPack = pack; }).catch(() => {});
   }
-  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex]) setAniso(t);
+  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex, waterPlantTex]) setAniso(t);
   buildGrassBlade();
   buildBirdMesh();
   resize();

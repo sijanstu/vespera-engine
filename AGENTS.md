@@ -16,11 +16,12 @@ canvas budget is 128 triangles / 256 strokes per frame, so it is for stylised/ve
 
 Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
 - `vespera_grid_size() -> u64` (513)
-- `vespera_preset_count() -> u64` (4: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin)
+- `vespera_preset_count() -> u64` (5: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty Mire)
 - `vespera_world_generate(seed: u64, preset: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64`
   — writes 513² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
   (`kind`: 0 conifer, 1 broadleaf, 2 rock, 3 boulder, 4 grass tuft, 7 house, 8 hall, 9 watchtower, 10 well,
-  11 fence, 12 lantern, 13 crates, 14 lighthouse, 15 bush; 5/6 are renderer-only far tree LODs). JS passes
+  11 fence, 12 lantern, 13 crates, 14 lighthouse, 15 bush, 20 dead snag, 22 swamp willow, 24 reeds, 25 lily pads,
+  26 ferns, 27 fallen log; 5/6 and 16–19/21/23 are renderer-only LOD or material ids). JS passes
   u64/i64 as BigInt, slice as `(ptr, len)`.
 - `vespera_sites(preset: i64, seed: u64, mut out: [f32]) -> u64` — writes 3 settlement records
   `(x, z, pad_height, pad_radius)` chosen on terrain-graded gentle lowland; the renderer builds roads/cobbles
@@ -59,8 +60,13 @@ Renderer visibility stack (keep these when adding geometry):
   impostors, puff/glow sprites); an optional CC0 Poly Haven albedo array (`retina/assets.js`, `?notex=1` disables)
   adds photographic surface detail; prop materials use `bumpNormal()` (derivative bump from procedural height in
   metres) and screen-space detail is budgeted — keep 60+ fps at 100% Retina when editing shaders.
-- FX: `buildFxVAOs` derives chimney smoke (kinds 7/8) and lantern/lighthouse glow (12/14) billboards from instances;
-  drawn with alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write.
+- FX: `buildFxVAOs` derives chimney smoke (kinds 7/8), lantern/lighthouse glow (12/14) and dusk fireflies from
+  instances; drawn with alpha blend (smoke) and additive blend (glow/fireflies) before water, depth test on, no depth
+  write. Fireflies use VS_FX mode 2 and pulse in FS_GLOW.
+- Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
+  `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
+- Lighting: `terrainHorizon` in terrain/props/grass marches the heightmap toward the sun so far ridges shade valleys;
+  keep it in sync with any new sun-lit shader. The fly camera ignores horizontal world bounds but stays above terrain.
 - Water: opacity ramps with depth (opaque past ~0.85 m), water writes depth for AO/DOF/fog, the reflection pass
   clips below-water geometry and only samples a fresh reflection (`uReflOn`), and seabed chunks deeper than 1 m
   are culled. Never let submerged terrain geometry show through deep water.

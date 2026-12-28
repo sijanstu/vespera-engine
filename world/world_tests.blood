@@ -12,7 +12,7 @@ test "noise and fbm stay in the unit range" {
 
 test "height_at is deterministic and bounded" {
     verify.property(seed: 11u64, trials: 120u64) { mut t =>
-        let p = world.preset((t.draw<u64>() % 4u64).to_i64(), 42u64)
+        let p = world.preset((t.draw<u64>() % 5u64).to_i64(), 42u64)
         let x: f32 = (t.draw<u64>() % 512u64).to_f32() - 256.0
         let z: f32 = (t.draw<u64>() % 512u64).to_f32() - 256.0
         let a: f32 = world.height_at(p, x, z)
@@ -37,16 +37,17 @@ test "scatter is deterministic, bounded and uses known kinds" {
         assert a[base] >= -half && a[base] <= half
         assert a[base + 2u64] >= -half && a[base + 2u64] <= half
         let kind: f32 = a[base + 5u64]
-        assert kind >= 0.0 && kind <= 15.0
+        let known: bool = (kind >= 0.0 && kind <= 4.0) || (kind >= 7.0 && kind <= 15.0) || kind == 20.0 || (kind >= 22.0 && kind <= 27.0)
+        assert known
         assert a[base + 3u64] > 0.0
     }
 }
 
 test "presets differ in mood and clamp out-of-range ids" {
-    assert world.preset_count() == 4i64
+    assert world.preset_count() == 5i64
     let p0 = world.preset(0i64, 1u64)
     let p1 = world.preset(1i64, 1u64)
-    let p2 = world.preset(-4i64, 1u64)
+    let p2 = world.preset(-5i64, 1u64)
     assert p0.sun_elev != p1.sun_elev
     assert p0.mountain_amp == p2.mountain_amp
     assert p0.seed == p2.seed

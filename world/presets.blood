@@ -32,6 +32,8 @@ pub struct Preset {
     pub tree_density: f32,
     pub rock_density: f32,
     pub grass_density: f32,
+    // Swamp strength (0 = none, 1 = flooded lowland marsh with pools and hummocks).
+    pub marsh: f32,
     // Carved meandering lowland river channel (width 0 = none, e.g. desert).
     pub river_x: f32,
     pub river_amp: f32,
@@ -72,11 +74,11 @@ fn river_x_for(s: u64) -> f32 {
     ((s >> 44u64) & 0x3ffu64).to_f32() / 1024.0 * 80.0 - 40.0
 }
 
-pub fn preset_count() -> i64 { 4i64 }
+pub fn preset_count() -> i64 { 5i64 }
 
 /// Deterministic preset table. `id` picks the world; `seed` shifts every noise field.
 pub fn preset(id: i64, seed: u64) -> Preset {
-    let k: i64 = ((id % 4i64) + 4i64) % 4i64
+    let k: i64 = ((id % 5i64) + 5i64) % 5i64
     let s: u64 = seed ^ (0x1000_0000u64 + k.to_u64() * 0x9e3779b9u64)
     let base = if k == 1i64 {
         // DUNE SEA — wind-carved sand and sandstone, hard warm light.
@@ -93,6 +95,7 @@ pub fn preset(id: i64, seed: u64) -> Preset {
             water_color: V3f { x: 0.05, y: 0.12, z: 0.12 },
             tree_color: V3f { x: 0.25, y: 0.24, z: 0.12 },
             tree_density: 0.22, rock_density: 0.85, grass_density: 0.28,
+            marsh: 0.0,
             river_x: 0.0, river_amp: 0.0, river_freq: 0.01, river_phase: 0.0, river_width: 0.0, river_depth: 0.0,
             sx0: 0.0, sz0: 0.0, sh0: 0.0, sx1: 0.0, sz1: 0.0, sh1: 0.0, sx2: 0.0, sz2: 0.0, sh2: 0.0,
         }
@@ -111,6 +114,7 @@ pub fn preset(id: i64, seed: u64) -> Preset {
             water_color: V3f { x: 0.02, y: 0.13, z: 0.16 },
             tree_color: V3f { x: 0.10, y: 0.30, z: 0.10 },
             tree_density: 0.8, rock_density: 0.4, grass_density: 1.0,
+            marsh: 0.0,
             river_x: river_x_for(s), river_amp: 42.0, river_freq: 0.012, river_phase: river_phase_for(s), river_width: 12.0, river_depth: 2.6,
             sx0: 0.0, sz0: 0.0, sh0: 0.0, sx1: 0.0, sz1: 0.0, sh1: 0.0, sx2: 0.0, sz2: 0.0, sh2: 0.0,
         }
@@ -129,7 +133,27 @@ pub fn preset(id: i64, seed: u64) -> Preset {
             water_color: V3f { x: 0.04, y: 0.09, z: 0.12 },
             tree_color: V3f { x: 0.08, y: 0.18, z: 0.14 },
             tree_density: 0.95, rock_density: 0.85, grass_density: 0.45,
+            marsh: 0.0,
             river_x: river_x_for(s) * 0.8, river_amp: 34.0, river_freq: 0.010, river_phase: river_phase_for(s), river_width: 9.0, river_depth: 2.2,
+            sx0: 0.0, sz0: 0.0, sh0: 0.0, sx1: 0.0, sz1: 0.0, sh1: 0.0, sx2: 0.0, sz2: 0.0, sh2: 0.0,
+        }
+    } else if k == 4i64 {
+        // MISTY MIRE — flooded lowland swamp: reed beds, willow hummocks, pools and heavy morning mist.
+        Preset {
+            seed: s, size: 512.0, island: 0.0, base_amp: 9.0, mountain_amp: 76.0, mountain_freq: 0.0037, lake_amp: 9.0,
+            water_level: 0.0, snow_line: 900.0, rock_slope: 0.72,
+            sun_elev: 22.0, sun_azim: 150.0, sun_intensity: 3.6,
+            sun_color: V3f { x: 1.0, y: 0.84, z: 0.62 },
+            fog_density: 0.0027, fog_height: 12.0, clouds: 0.50,
+            grass_color: V3f { x: 0.11, y: 0.21, z: 0.09 },
+            rock_color: V3f { x: 0.21, y: 0.23, z: 0.21 },
+            sand_color: V3f { x: 0.35, y: 0.31, z: 0.21 },
+            snow_color: V3f { x: 0.86, y: 0.90, z: 0.93 },
+            water_color: V3f { x: 0.022, y: 0.060, z: 0.042 },
+            tree_color: V3f { x: 0.070, y: 0.185, z: 0.060 },
+            tree_density: 1.08, rock_density: 0.35, grass_density: 1.25,
+            marsh: 1.0,
+            river_x: river_x_for(s) * 0.65, river_amp: 38.0, river_freq: 0.011, river_phase: river_phase_for(s), river_width: 14.0, river_depth: 1.8,
             sx0: 0.0, sz0: 0.0, sh0: 0.0, sx1: 0.0, sz1: 0.0, sh1: 0.0, sx2: 0.0, sz2: 0.0, sh2: 0.0,
         }
     } else {
@@ -147,6 +171,7 @@ pub fn preset(id: i64, seed: u64) -> Preset {
             water_color: V3f { x: 0.015, y: 0.065, z: 0.085 },
             tree_color: V3f { x: 0.05, y: 0.155, z: 0.07 },
             tree_density: 1.12, rock_density: 0.6, grass_density: 1.5,
+            marsh: 0.0,
             river_x: river_x_for(s), river_amp: 36.0, river_freq: 0.013, river_phase: river_phase_for(s), river_width: 10.0, river_depth: 2.4,
             sx0: 0.0, sz0: 0.0, sh0: 0.0, sx1: 0.0, sz1: 0.0, sh1: 0.0, sx2: 0.0, sz2: 0.0, sh2: 0.0,
         }
@@ -279,6 +304,16 @@ pub fn raw_height_at(p: Preset, x: f32, z: f32) -> f32 {
         let edge: f32 = smoothf((1.0 - d) * 2.6)
         let sunk: f32 = h * edge - (1.0 - edge) * 26.0
         h = h * (1.0 - p.island) + sunk * p.island
+    }
+    // Swamp shaping: flood lowland shelves into shallow pools separated by mossy hummocks.
+    if p.marsh > 0.0 {
+        let m_low: f32 = 1.0 - smoothf((h - 7.0) / 24.0)
+        let m_n: f32 = fbm(x * 0.008 + 9.1, z * 0.008 - 4.7, p.seed ^ 0x6d6172u64, 3u32, 2.0, 0.5)
+        let pools: f32 = fbm(x * 0.026 - 3.3, z * 0.026 + 8.2, p.seed ^ 0x706f6fu64, 2u32, 2.0, 0.5)
+        let hum: f32 = (vnoise(x * 0.085, z * 0.085, p.seed ^ 0x6875u64) - 0.5) * 1.5
+        let target: f32 = 0.95 + (m_n - 0.42) * 2.6 + (pools - 0.5) * 4.8 + hum
+        let mw: f32 = p.marsh * m_low
+        h = h + (target - h) * mw * 0.94
     }
     // Carved meandering river channel: cuts lowland/valley floors down below the water
     // surface so the global water plane fills a winding river from hills to sea.

@@ -1,11 +1,11 @@
 # Asset sources & licensing
 
-VESPERA ships a tiny CC0 PBR texture pack (see `retina/textures/README.md`) and loads it at runtime, falling back to
-its fully procedural materials when the pack is absent. If you add or replace assets, follow these rules:
+VESPERA ships a compact 16-set CC0 PBR texture pack (see `retina/textures/README.md`) and loads it at runtime,
+falling back to its fully procedural materials when the pack is absent. If you add or replace assets, follow these rules:
 
 - **Only permissive licenses** (CC0 / public domain preferred; CC-BY allowed with attribution in this file and in a
-  nearby `CREDITS`/`README`). No paid or redistribution-restricted assets (e.g. GameTextures subscriptions, most
-  Textures.com plans, Mixamo characters) in this repo.
+  nearby `CREDITS`/`README`). No paid or redistribution-restricted assets (e.g. GameTextures or Textures.com
+  subscriptions, Mixamo characters) in this repo.
 - **Record** source URL, author, license and any modifications next to the files.
 - **Keep it light**: 1K WebP for environment textures, 512–1K for props; run `cwebp`/`oxipng`; no multi-hundred-MB
   packs in git.
@@ -42,16 +42,24 @@ ambientCG cover ground, rock, snow, sand, plaster, stone, roofing, wood and bark
 
 ## How this repo uses Poly Haven
 
-`retina/assets.js` loads the 12 diffuse/albedo layers listed in `retina/textures/README.md` into a single WebGL2
-`TEXTURE_2D_ARRAY`:
+`retina/assets.js` loads the 16 texture sets listed in `retina/textures/README.md` through a small retry queue into
+two WebGL2 `TEXTURE_2D_ARRAY`s:
 
 | Array | Internal format | Contents |
 |---|---|---|
-| `uAlbArr` | `SRGB8_ALPHA8` | 512² albedo per material layer (12 layers, ~800 KB on disk) |
+| `uAlbArr` | `SRGB8_ALPHA8` | 1024² albedo per material layer (16 layers, ~3.6 MB on disk) |
+| `uMatArr` | `RGBA8` | 512² packed map per layer: R,G = OpenGL normal XY, B = roughness, A = AO (~3.6 MB on disk) |
 
-Terrain samples the dominant ground layer (grass / rock / sand / snow) and overlays road dirt/cobble layers,
-blending luminance-matched detail into the preset's biome palette. Buildings and trees sample plaster, stone wall,
-roof tiles, thatch, wood and bark layers over the procedural materials, keeping the procedural bump maps,
-roughness and snow/dusk lighting. Normal and ARM maps were evaluated but dropped from runtime to keep the shader
-light (one extra array fetch per pixel); their source URLs stay in `_sources.json` for anyone extending the pack.
-If the files are missing or `?notex=1` is used, the engine renders with the fully procedural fallback.
+Terrain samples the dominant ground layer (grass / rock / sand / snow, with Dense Sand for the Dune Sea) and adds
+forest-floor, mossy-rock and swamp-peat overlays from layers 12–14. Buildings and trees sample plaster (White Plaster
+Rough 01), stone wall, roof tiles, thatch, wood and bark layers over the procedural materials.
+
+The real material maps drive roughness, baked AO and normal perturbation in the terrain and prop shaders; the
+procedural bump maps, colour variation, snow/dusk lighting and biome tints stay on top. If the files are missing or
+`?notex=1` is used, the engine renders with the fully procedural fallback (a 1×1 neutral fallback array keeps every
+shader branch valid).
+
+**About Textures.com (`textures.com/library`)**: like GameTextures, it is a credit/subscription library. Its scans
+are useful as quality references, but the licence does not allow redistributing the files inside an open-source
+repo, so none are bundled here. Poly Haven, ambientCG, ShareTextures, 3DTextures and cgbookcase cover the same
+categories (terrain, rock, snow, sand, plaster, stone, roofs, wood, bark, forest floor, moss, marsh mud) under CC0.
