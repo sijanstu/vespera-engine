@@ -31,7 +31,7 @@ an engineered visibility stack.
 
 **Geometry, worlds and details are generated procedurally** — every tree, house, roof, chimney, cloud, drop of water,
 snowflake and star is built by code at startup. A **CC0 PBR texture pack** from
-[Poly Haven](https://polyhaven.com) (16 sets: 1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs, ~7 MB)
+[Poly Haven](https://polyhaven.com) (17 sets: 1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs, ~7.5 MB)
 layers real photographic surface detail, roughness, AO and normal maps over the procedural materials via two WebGL2
 `TEXTURE_2D_ARRAY`s, and falls back seamlessly to the fully procedural look when absent (`?notex=1`). See
 **[docs/ASSETS.md](docs/ASSETS.md)** for the curated list of CC0 asset sites we recommend.
@@ -97,8 +97,8 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 - **Engineered visibility.** Horizon-map occlusion culling, per-kind far LODs, sub-pixel and distance culling,
   front-to-back early-Z ordering, shadow-map caching and pass skipping keep the scene light at 100% resolution.
 - **Procedural core + real PBR material maps.** Startup generates 1024² terrain pattern maps, seamless cloud density,
-  foliage cards, tree impostors, grass clump cards, wetland atlas, smoke sprites and bump maps in code; **16 CC0 Poly
-  Haven sets** (including a scanned irregular **Stone Wall 04**) load as 1024² albedo layers plus packed 512²
+  foliage cards, tree impostors, grass clump cards, wetland atlas, smoke sprites and bump maps in code; **17 CC0 Poly
+  Haven sets** (including scanned **Stone Wall 04**, **White Plaster 02**, weathered **Roof 09** and **Rough Wood** timber) load as 1024² albedo layers plus packed 512²
   normal/roughness/AO maps that drive real shading, with a seamless procedural fallback (`?notex=1`) and zero visual
   dependency on them.
 - **Proximity-scattered forests.** Every tree is tested against already accepted trees with a squared-distance budget
@@ -161,12 +161,12 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   the fixed 60 Hz WASM tick — the renderer only reads the typed state arrays.
 
 ### Rendering (retina — raw WebGL2)
-- **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map at multiple scales, **16 CC0 Poly Haven
+- **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map at multiple scales, **17 CC0 Poly Haven
   albedo layers (1K) and packed normal/roughness/AO maps (512²)** luminance-matched into each preset palette, with
   extra forest-floor, mossy-rock and swamp-peat overlays; triplanar cliff grain, sand wind ripples, snow glints, wet
   pebble banks, irregular Voronoi cobblestones, dirt lanes, road-aware snow and per-vertex splatting (grass / stratified
   rock / sand / snow) with PBR lighting and real roughness/AO.
-- **Villages**: fully procedural geometry and materials — rough **White Plaster** limewash with soft trowel mottling
+- **Villages**: fully procedural geometry and materials — rough **White Plaster 02** limewash with soft trowel mottling
   and damp stains, irregular stone masonry with moss, timber framing with knots, staggered beveled roof shingles,
   layered thatch, plank doors with iron bands and studs, framed two-tier windows with linen curtains, slatted shutters
   hung clear of the joinery, timber **soffit boards** under every roof overhang, chimneys; **physical-scale projected
@@ -184,7 +184,7 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   ~1,400 static three-variant tussocks around settlements (two tapered cards each, wind sway, root shading, backlit
   translucency) plus lightweight 512² stroke clumps on hillsides; ferns and grass are skipped in Snow Basin. No blade
   field or tussock ring follows the camera, so grass stays put as you move. Silhouette-card tree impostors take over
-  past ~150–200 m. Dunes use the 1K Dense Sand set; winter worlds get frosted trees, snow caps and sparkle.
+  past ~150–200 m. Dunes use the 1K Aerial Beach 01 ripple set; winter worlds get frosted trees, snow caps and sparkle.
 - **Water**: multi-wave normals, Fresnel sky reflection, GGX sun glint + twinkling sparkle layer, layered shoreline
   foam, depth-based opacity (clear shallows → opaque deep), water depth writes, **clipped, softened planar
   reflections** that fade to analytic sky with distance.
@@ -362,7 +362,7 @@ are independent and can run side by side during development.
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
-- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`
+- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots)
 - Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion/player/teleport helpers plus
   `game()` (state, enemies, nodes, current interaction target)
 
@@ -390,16 +390,18 @@ make lint    # 0 findings
 
 ## Assets & credits
 
-- **Texture pack**: 16 CC0 materials from [Poly Haven](https://polyhaven.com) — Leafy Grass, Rock Face, Coast Sand 01,
-  Snow 02, Cobblestone Floor 08, Brown Mud 02, White Plaster Rough 01, Stone Wall 04, Clay Roof Tiles 02, Thatch
-  Roof Angled, Dark Wood (seamless semi-matte timber), Bark Brown 01, Forest Ground 04, Brown Mud Leaves 01, Mossy
-  Rock, Dense Sand. Ships as
-  1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs (~7.6 MB total), built in parallel by
+- **Texture pack**: 17 CC0 materials from [Poly Haven](https://polyhaven.com) — Leafy Grass, Rock Face 03, Coast Sand 01,
+  Snow 02, Cobblestone Floor 08, Brown Mud 02, White Plaster 02, Stone Wall 04, Roof 09, Thatch Roof Angled, Dark Wood
+  (doors/crates), Rough Wood (structural timber beams), Bark Brown 02, Forest Ground 04, Brown Mud Leaves 01, Mossy
+  Rock, Aerial Beach 01. Ships as 1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs (~7.5 MB total),
+  built in parallel by
   `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
 - **Full asset-source guide**: [`docs/ASSETS.md`](docs/ASSETS.md) — where to get more CC0 PBR textures, models,
-  HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…)
-  and the licensing rules for contributing them. Paid libraries such as **GameTextures.com** and
+  HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…),
+  a Poly Haven audit (why each bundled texture set won, CC0 model references and per-realm **HDRI** picks such as
+  `the_sky_is_on_fire`, `cape_hill`, `kiara_1_dawn`, `goegap`, `snowy_field` and `spruit_sunrise`) and the licensing
+  rules for contributing them. Paid libraries such as **GameTextures.com** and
   **Textures.com/library** are quality references only and cannot be redistributed in an open-source repo — use the
   CC0 equivalents above.
 - Everything else (geometry, shaders, textures generated at startup, HUD, audio-free FX) is original MIT code.

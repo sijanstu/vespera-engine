@@ -98,7 +98,9 @@ Renderer visibility stack (keep these when adding geometry):
 - Material UVs: building/wood/stone/plaster/roof/thatch use `projUV(vLocal, vLocalN, scale)` (local-space per-facet
   projection; `vLocalN` is passed from VS_PROPS) — never revert material texture sampling to raw face `vUv`, which
   stretches one 0..1 tile across walls/beams and makes wood/walls blurry. Bark wraps cylindrically; layout details
-  (door bands, shutter slats, windows, roof rows) still use `vUv`. Layer 10 is seamless Dark Wood grain (not planks).
+  (door bands, shutter slats, windows, roof rows) still use `vUv`. Layer 10 is Dark Wood (doors/crates/shutters);
+  layer 16 is Rough Wood (structural timber beams/frames, material 6). Keep their luminance means (0.043 / 0.129) in
+  sync if the wood sets change.
 - Gameplay props: kind 29 (material 31, herb cards) and kind 30 (material 32, bramble slime blob + ember-eye vertices
   with `uv.x = 1`). They live in two dynamic buckets appended to `scene.props` with `shadow: false`; `syncGameplayProps()`
   rebuilds their 7-word instance arrays each frame from Blood state (`iParams.z` = hit flash read as `vAux` for slime).

@@ -120,10 +120,10 @@ Why two cores:
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, 1024² tileable meadow/rock pattern
   maps (clumps, strands, cracks, strata, flecks) plus a 512² six-octave detail map at multiple scales, triplanar
   cliff grain, sand wind-ripple normals, wet pebble riverbanks, snow glints, slope cavity AO, PBR sun + hemisphere
-  ambient. A CC0 PBR pack (16 Poly Haven sets: 1024² albedo in one `TEXTURE_2D_ARRAY`, packed 512² normal XY /
+  ambient. A CC0 PBR pack (17 Poly Haven sets: 1024² albedo in one `TEXTURE_2D_ARRAY`, packed 512² normal XY /
   roughness / AO in a second; `?notex=1` disables) is luminance-matched into the palette and supplies real normal
   perturbation, roughness and baked AO. Extra layers overlay forest-floor litter, mossy rock and swamp peat; the Dune
-  Sea uses the Dense Sand set. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
+  Sea uses the Aerial Beach 01 wind-ripple set. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
   sites via terrain-cost-routed splines and shore lanes) blends packed dirt, Voronoi-jittered cobblestones and packed-snow lanes into the terrain
   splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
 - **Vegetation**: conifers are bark trunks with root flare plus ten tiers of four crossed needle-bough cards (40
@@ -155,7 +155,8 @@ Why two cores:
   masonry with moss, timber grain and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron,
   curtained leaded glass, painted shutters) with **screen-space derivative bump mapping** from procedural height
   fields plus real normal/roughness/AO samples from the packed Poly Haven material array (tangent frame derived from
-  UV derivatives; Stone Wall 04 drives plinths, masonry and foundations; Dark Wood drives timber, doors and crates),
+  UV derivatives; Stone Wall 04 drives plinths, masonry and foundations; Rough Wood drives structural timber
+  beams/frames/soffits, Dark Wood drives doors, crates and shutters),
   PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea,
   and warm emissive windows/lanterns at dusk. Front façades use clean layered joinery: door centred with
   jambs/lintel/step, windows spaced clear of the door, shutters hung outside the frame. The two nearest lamps

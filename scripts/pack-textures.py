@@ -25,21 +25,22 @@ from PIL import Image
 
 LAYERS = [
     ("leafy_grass", "grass"),
-    ("rock_face", "rock"),
+    ("rock_face_03", "rock"),
     ("coast_sand_01", "sand"),
     ("snow_02", "snow"),
     ("cobblestone_floor_08", "cobble"),
     ("brown_mud_02", "dirt"),
-    ("white_plaster_rough_01", "plaster"),
+    ("white_plaster_02", "plaster"),
     ("stone_wall_04", "stone"),
-    ("clay_roof_tiles_02", "roof"),
+    ("roof_09", "roof"),
     ("thatch_roof_angled", "thatch"),
     ("dark_wood", "wood"),
-    ("bark_brown_01", "bark"),
+    ("bark_brown_02", "bark"),
     ("forest_ground_04", "forest"),
     ("brown_mud_leaves_01", "marsh"),
     ("mossy_rock", "mossrock"),
-    ("dense_sand", "dunesand"),
+    ("aerial_beach_01", "dunesand"),
+    ("rough_wood", "timber"),
 ]
 
 

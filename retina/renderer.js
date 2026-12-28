@@ -436,7 +436,7 @@ void main(){
   vec4 realMat = texture(uMatArr, vec3(tUv, tLayer));
   float lReal = max(dot(realAlb, vec3(0.2126, 0.7152, 0.0722)), 0.002);
   float lProc = max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.002);
-  float tMean = tLayer < 0.5 ? 0.239 : (tLayer < 1.5 ? 0.072 : (tLayer < 2.5 ? 0.178 : (tLayer < 3.5 ? 0.379 : 0.227)));
+  float tMean = tLayer < 0.5 ? 0.239 : (tLayer < 1.5 ? 0.158 : (tLayer < 2.5 ? 0.178 : (tLayer < 3.5 ? 0.379 : 0.244)));
   vec3 texMatched = realAlb * (lProc / lReal);
   vec3 lumMod = albedo * clamp(lReal / tMean, 0.40, 2.1);
   float texK = uTexOn * 0.72;
@@ -857,7 +857,7 @@ void main(){
     if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.42), vec3(0.70, 0.51, 0.32), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2 + 0.05 * trowel), 0.92);
     vec3 plA = texAlb(6.0, wuv);
     float plL = max(dot(plA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
-    vec3 plT = mix(albedo * clamp(plL / 0.17, 0.72, 1.32), lumMatch(albedo, plA), 0.30) * 1.03;
+    vec3 plT = mix(albedo * clamp(plL / 0.247, 0.72, 1.32), lumMatch(albedo, plA), 0.30) * 1.03;
     albedo = mix(albedo, plT, uTexOn * 0.84);
     gMatUv = wuv; gMatLayer = 6.0; gMatK = 0.58;
     if (uStyle > 0.5) albedo = mix(albedo, albedo * vec3(1.06, 0.86, 0.62), 0.6);
@@ -895,11 +895,11 @@ void main(){
     albedo = mix(vec3(0.115, 0.072, 0.042), vec3(0.285, 0.185, 0.105), g1 * 0.55 + g2 * 0.45);
     albedo *= 0.86 + 0.28 * vVar;
     albedo = mix(albedo, albedo * 0.58, knot * 0.50);
-    vec3 tbA = texAlb(10.0, wuv);
+    vec3 tbA = texAlb(16.0, wuv);
     float tbL = max(dot(tbA, vec3(0.2126, 0.7152, 0.0722)), 0.008);
-    float tbK = clamp(tbL / 0.043, 0.42, 2.1);
+    float tbK = clamp(tbL / 0.129, 0.42, 2.1);
     albedo = mix(albedo, mix(albedo * tbK, tbA * 0.55 + albedo * tbK * 0.45, 0.25), uTexOn * 0.92);
-    gMatUv = wuv; gMatLayer = 10.0; gMatK = 0.62;
+    gMatUv = wuv; gMatLayer = 16.0; gMatK = 0.62;
     heightM = g1 * 0.005 + g2 * 0.003;
     rough = 0.80;
     bumpy = true;
@@ -4436,6 +4436,7 @@ function makeGameplayBucket(kind, cap) {
 function syncGameplayProps() {
   if (!scene || !scene.gameplay || !wasm) return;
   const gp = scene.gameplay;
+  const noFoes = location.search.includes('nofoes');
   const st = gameState();
   const nd = f32view(gameNodesPtr, gp.nodeCount * GAME_NODE_WORDS);
   const en = f32view(gameEnemiesPtr, gp.enemyCount * GAME_ENEMY_WORDS);
@@ -4456,7 +4457,7 @@ function syncGameplayProps() {
   hb.n = hn;
   const sb = gp.slimeBucket;
   let sn = 0;
-  for (let i = 0; i < gp.enemyCount; i++) {
+  if (!noFoes) for (let i = 0; i < gp.enemyCount; i++) {
     const o = i * GAME_ENEMY_WORDS;
     if (en[o + 6] < 0.5) continue;
     const b = sn * 7;
