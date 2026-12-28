@@ -1,0 +1,80 @@
+namespace bridge
+
+/// WASM boundary: the Blood world generator exposing world data to any GPU backend.
+/// Slices are bounds-checked by Blood, so a backend can never read or write out of range.
+@export("vespera_preset_count")
+pub fn preset_count() -> u64 { world.preset_count().to_u64() }
+@export("vespera_grid_size")
+pub fn grid_size() -> u64 { 257u64 }
+@export("vespera_height_at")
+pub fn height_at(x: f32, z: f32, seed: u64, preset_id: i64) -> f32 {
+    let p = world.preset(preset_id, seed)
+    world.height_at(p, x, z)
+}
+
+/// Writes the packed preset descriptor into `out` (40 f32 words) and returns the word count.
+/// Layout: [size, water, snow_line, rock_slope, sun_elev, sun_azim, sun_intensity,
+///          sun rgb, fog_density, fog_height, clouds,
+///          grass rgb, rock rgb, sand rgb, snow rgb, water rgb, tree rgb,
+///          tree_density, rock_density, grass_density, island]
+@export("vespera_preset_info")
+pub fn preset_info(preset_id: i64, mut out: [f32]) -> u64 {
+    let p = world.preset(preset_id, 0u64)
+    let n: u64 = 35u64
+    if out.len() < n { return 0u64 }
+    out[0u64] = p.size
+    out[1u64] = p.water_level
+    out[2u64] = p.snow_line
+    out[3u64] = p.rock_slope
+    out[4u64] = p.sun_elev
+    out[5u64] = p.sun_azim
+    out[6u64] = p.sun_intensity
+    out[7u64] = p.sun_color.x
+    out[8u64] = p.sun_color.y
+    out[9u64] = p.sun_color.z
+    out[10u64] = p.fog_density
+    out[11u64] = p.fog_height
+    out[12u64] = p.clouds
+    out[13u64] = p.grass_color.x
+    out[14u64] = p.grass_color.y
+    out[15u64] = p.grass_color.z
+    out[16u64] = p.rock_color.x
+    out[17u64] = p.rock_color.y
+    out[18u64] = p.rock_color.z
+    out[19u64] = p.sand_color.x
+    out[20u64] = p.sand_color.y
+    out[21u64] = p.sand_color.z
+    out[22u64] = p.snow_color.x
+    out[23u64] = p.snow_color.y
+    out[24u64] = p.snow_color.z
+    out[25u64] = p.water_color.x
+    out[26u64] = p.water_color.y
+    out[27u64] = p.water_color.z
+    out[28u64] = p.tree_color.x
+    out[29u64] = p.tree_color.y
+    out[30u64] = p.tree_color.z
+    out[31u64] = p.tree_density
+    out[32u64] = p.rock_density
+    out[33u64] = p.grass_density
+    out[34u64] = p.island
+    n
+}
+
+/// Generates the full terrain heightfield and scatter list for a world.
+/// `heights` must hold grid_size()² f32 values; `inst` holds 8 f32 words per instance.
+/// Returns the number of instances written.
+@export("vespera_world_generate")
+pub fn world_generate(seed: u64, preset_id: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64 {
+    let p = world.preset(preset_id, seed)
+    let grid: u64 = 257u64
+    if heights.len() < grid * grid { return 0u64 }
+    let half: f32 = p.size * 0.5
+    for gx in 0..grid {
+        for gz in 0..grid {
+            let x: f32 = (gx.to_f32() / (grid - 1u64).to_f32() - 0.5) * 2.0 * half
+            let z: f32 = (gz.to_f32() / (grid - 1u64).to_f32() - 0.5) * 2.0 * half
+            heights[gx * grid + gz] = world.height_at(p, x, z)
+        }
+    }
+    world.scatter_into(p, mut inst, max_inst)
+}
