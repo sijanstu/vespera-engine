@@ -55,8 +55,12 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
 /// Sun elevation (deg) and azimuth (deg) driven by the time-of-day slider.
 pub fn sun_for(preset_id: i64, seed: u64, hour: f32, mut out: [f32]) -> u64 {
     let p = world.preset(preset_id, seed)
-    let elev: f32 = std.f32.clamp(p.sun_elev + (hour - 7.2) * 12.0, 2.0, 78.0)
-    let azim: f32 = p.sun_azim + (hour - 7.2) * 9.0
+    // Solar arc across the day slider (4h..21h): low dawn/dusk, high noon, azimuth sweeps east to west.
+    let day_t: f32 = std.f32.clamp((hour - 4.0) / 17.0, 0.0, 1.0)
+    let s: f32 = std.f32.sin(day_t * 3.14159265)
+    let arc: f32 = s * s
+    let elev: f32 = std.f32.clamp(2.0 + arc * (p.sun_elev * 0.7 + 58.0), 2.0, 78.0)
+    let azim: f32 = p.sun_azim + (day_t - 0.188) * 150.0
     out[0] = elev
     out[1] = azim
     2u64
