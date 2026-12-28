@@ -1,0 +1,57 @@
+namespace render
+
+/// Compact 5x7 vector font for canvas HUDs and in-scene labels.
+/// Each glyph is 7 rows of 5 bits packed into a u64 (low 5 bits = top row).
+pub fn glyph_rows(ch: u8) -> u64 {
+    match ch {
+        65u8 => 0x4631fc62eu64,
+        66u8 => 0x7a31f463eu64,
+        67u8 => 0x3a308422eu64,
+        68u8 => 0x7a318c63eu64,
+        69u8 => 0x7e10f421fu64,
+        70u8 => 0x4210f421fu64,
+        71u8 => 0x3a31bc22eu64,
+        72u8 => 0x4631fc631u64,
+        73u8 => 0x38842108eu64,
+        74u8 => 0x325210847u64,
+        75u8 => 0x4654c5251u64,
+        76u8 => 0x7e1084210u64,
+        77u8 => 0x4631ad771u64,
+        78u8 => 0x46319d731u64,
+        79u8 => 0x3a318c62eu64,
+        80u8 => 0x4210f463eu64,
+        81u8 => 0x36558c62eu64,
+        82u8 => 0x4654f463eu64,
+        83u8 => 0x78217420fu64,
+        84u8 => 0x10842109fu64,
+        85u8 => 0x3a318c631u64,
+        86u8 => 0x11518c631u64,
+        87u8 => 0x4775ac631u64,
+        88u8 => 0x462a22a31u64,
+        89u8 => 0x108422a31u64,
+        90u8 => 0x7e082083fu64,
+        48u8 => 0x3a39ace2eu64,
+        49u8 => 0x388421184u64,
+        50u8 => 0x7e083062eu64,
+        51u8 => 0x78217043eu64,
+        52u8 => 0x085f928c2u64,
+        53u8 => 0x3a210fa1fu64,
+        54u8 => 0x3a31f4106u64,
+        55u8 => 0x21082083fu64,
+        56u8 => 0x3a317462eu64,
+        57u8 => 0x30417c62eu64,
+        32u8 => 0x000000000u64,
+        45u8 => 0x0000f8000u64,
+        46u8 => 0x318000000u64,
+        58u8 => 0x018c03180u64,
+        47u8 => 0x410820841u64,
+        43u8 => 0x0084f9080u64,
+        183u8 => 0x000471000u64,
+        _ => 0u64,
+    }
+}
+
+pub fn glyph_bit(rows: u64, col: u64, row: u64) -> bool {
+    if col >= 5u64 || row >= 7u64 { return false }
+    ((rows >> (row * 5u64 + col)) & 1u64) == 1u64
+}

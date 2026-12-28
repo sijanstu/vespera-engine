@@ -1,0 +1,87 @@
+namespace render
+
+pub fn Frame.quad3(mut f: Frame, cam: Camera, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, color: u32, light: math.Vec3, alpha: f32) {
+    Frame.tri3(mut f, cam, a, b, c, color, light, alpha)
+    Frame.tri3(mut f, cam, a, c, d, color, light, alpha)
+}
+
+fn face_visible(cam: Camera, center: math.Vec3, normal: math.Vec3) -> bool {
+    math.Vec3.dot(normal, math.Vec3.sub(cam.pos, center)) > 0i64
+}
+
+/// Oriented box with backface culling and Lambertian face shading.
+pub fn Frame.box3(mut f: Frame, cam: Camera, center: math.Vec3, half: math.Vec3, color: u32, light: math.Vec3, alpha: f32) {
+    let hx: i64 = half.x
+    let hy: i64 = half.y
+    let hz: i64 = half.z
+    let p000: math.Vec3 = math.Vec3.of(center.x - hx, center.y - hy, center.z - hz)
+    let p100: math.Vec3 = math.Vec3.of(center.x + hx, center.y - hy, center.z - hz)
+    let p110: math.Vec3 = math.Vec3.of(center.x + hx, center.y + hy, center.z - hz)
+    let p010: math.Vec3 = math.Vec3.of(center.x - hx, center.y + hy, center.z - hz)
+    let p001: math.Vec3 = math.Vec3.of(center.x - hx, center.y - hy, center.z + hz)
+    let p101: math.Vec3 = math.Vec3.of(center.x + hx, center.y - hy, center.z + hz)
+    let p111: math.Vec3 = math.Vec3.of(center.x + hx, center.y + hy, center.z + hz)
+    let p011: math.Vec3 = math.Vec3.of(center.x - hx, center.y + hy, center.z + hz)
+
+    // Top (+z)
+    if face_visible(cam, math.Vec3.of(center.x, center.y, center.z + hz), math.Vec3.of(0i64, 0i64, math.ONE)) {
+        Frame.quad3(mut f, cam, p001, p101, p111, p011, tint(color, 1.18), light, alpha)
+    }
+    // Bottom (-z)
+    if face_visible(cam, math.Vec3.of(center.x, center.y, center.z - hz), math.Vec3.of(0i64, 0i64, -math.ONE)) {
+        Frame.quad3(mut f, cam, p000, p010, p110, p100, tint(color, 0.55), light, alpha)
+    }
+    // +x, -x, +y, -y
+    if face_visible(cam, math.Vec3.of(center.x + hx, center.y, center.z), math.Vec3.of(math.ONE, 0i64, 0i64)) {
+        Frame.quad3(mut f, cam, p100, p110, p111, p101, color, light, alpha)
+    }
+    if face_visible(cam, math.Vec3.of(center.x - hx, center.y, center.z), math.Vec3.of(-math.ONE, 0i64, 0i64)) {
+        Frame.quad3(mut f, cam, p000, p001, p011, p010, color, light, alpha)
+    }
+    if face_visible(cam, math.Vec3.of(center.x, center.y + hy, center.z), math.Vec3.of(0i64, math.ONE, 0i64)) {
+        Frame.quad3(mut f, cam, p010, p011, p111, p110, tint(color, 0.9), light, alpha)
+    }
+    if face_visible(cam, math.Vec3.of(center.x, center.y - hy, center.z), math.Vec3.of(0i64, -math.ONE, 0i64)) {
+        Frame.quad3(mut f, cam, p000, p100, p101, p001, tint(color, 0.75), light, alpha)
+    }
+}
+
+/// Point on a horizontal ring of `sides` segments, rotated by `phase` Q8 radians.
+pub fn ring_point(cx: i64, cy: i64, cz: i64, radius: i64, step: u64, sides: u64, phase: i64) -> math.Vec3 {
+    let angle: f64 = (step.to_f64() / sides.to_f64()) * 6.283185307179586 + phase.to_f64() / math.ONE.to_f64()
+    let x: i64 = (std.f64.cos(angle) * radius.to_f64()).to_i64()
+    let y: i64 = (std.f64.sin(angle) * radius.to_f64()).to_i64()
+    math.Vec3.of(cx + x, cy + y, cz)
+}
+
+/// Faceted crystal / bipyramid: versatile primitive for characters, pylons, projectiles.
+pub fn Frame.crystal(mut f: Frame, cam: Camera, center: math.Vec3, radius: i64, height: i64, sides: u64, phase: i64, color: u32, light: math.Vec3, alpha: f32) {
+    let top: math.Vec3 = math.Vec3.of(center.x, center.y, center.z + height)
+    let bottom: math.Vec3 = math.Vec3.of(center.x, center.y, center.z - height)
+    for i in 0..sides {
+        let a: math.Vec3 = ring_point(center.x, center.y, center.z, radius, i, sides, phase)
+        let b: math.Vec3 = ring_point(center.x, center.y, center.z, radius, (i + 1u64) % sides, sides, phase)
+        Frame.tri3(mut f, cam, a, b, top, tint(color, 1.1), light, alpha)
+        Frame.tri3(mut f, cam, b, a, bottom, tint(color, 0.7), light, alpha)
+    }
+}
+
+/// Glowing horizontal ring rendered as light strokes.
+pub fn Frame.ring3(mut f: Frame, cam: Camera, center: math.Vec3, radius: i64, sides: u64, phase: i64, color: u32, width: f32, alpha: f32) {
+    let prev = ring_point(center.x, center.y, center.z, radius, 0u64, sides, phase)
+    for i in 1..=sides {
+        let next = ring_point(center.x, center.y, center.z, radius, i % sides, sides, phase)
+        Frame.line3(mut f, cam, prev, next, color, width, alpha)
+        prev = next
+    }
+}
+
+/// Horizon grid of thin lines on a plane.
+pub fn Frame.grid3(mut f: Frame, cam: Camera, z: i64, extent: i64, step: i64, color: u32, alpha: f32) {
+    let i: i64 = -extent
+    while i <= extent {
+        Frame.line3(mut f, cam, math.Vec3.of(i, -extent, z), math.Vec3.of(i, extent, z), color, 0.8, alpha)
+        Frame.line3(mut f, cam, math.Vec3.of(-extent, i, z), math.Vec3.of(extent, i, z), color, 0.8, alpha)
+        i = i + step
+    }
+}

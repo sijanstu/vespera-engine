@@ -1,0 +1,49 @@
+namespace render.tests
+
+fn cam() -> render.Camera {
+    render.Camera.look_at(math.Vec3.from_int(0i64, -1000i64, 200i64), math.Vec3.zero(), 60i64)
+}
+
+test "camera maps the look target to the viewport centre" {
+    let p = render.Camera.project(cam(), 800.0, 600.0, math.Vec3.zero()) ?? render.Projected { x: -1.0, y: -1.0, depth: 0i64, scale: 0.0 }
+    assert p.depth > 0i64
+    assert p.x > 399.0 && p.x < 401.0
+    assert p.y > 299.0 && p.y < 301.0
+}
+
+test "camera culls behind the near plane" {
+    let c = render.Camera.project(cam(), 800.0, 600.0, math.Vec3.from_int(0i64, -1000i64, 200i64))
+    assert c.is_none()
+}
+
+test "depth sort puts farthest triangles first" {
+    let f = render.Frame.new(800.0, 600.0, 0u32)
+    f.tris.push(render.GTri { a: render.Point { x: 0.0, y: 0.0 }, b: render.Point { x: 1.0, y: 0.0 }, c: render.Point { x: 0.0, y: 1.0 }, ca: 0u32, cb: 0u32, cc: 0u32, depth: 100i64, alpha: 1.0 })
+    f.tris.push(render.GTri { a: render.Point { x: 0.0, y: 0.0 }, b: render.Point { x: 1.0, y: 0.0 }, c: render.Point { x: 0.0, y: 1.0 }, ca: 0u32, cb: 0u32, cc: 0u32, depth: 900i64, alpha: 1.0 })
+    f.tris.push(render.GTri { a: render.Point { x: 0.0, y: 0.0 }, b: render.Point { x: 1.0, y: 0.0 }, c: render.Point { x: 0.0, y: 1.0 }, ca: 0u32, cb: 0u32, cc: 0u32, depth: 400i64, alpha: 1.0 })
+    render.Frame.sort(mut f)
+    assert f.tris[0u64].depth == 900i64
+    assert f.tris[1u64].depth == 400i64
+    assert f.tris[2u64].depth == 100i64
+}
+
+test "shade and tint stay in range" {
+    let light = math.Vec3.of(0i64, 0i64, math.ONE)
+    let s = render.shade(math.Vec3.of(0i64, 0i64, math.ONE), light)
+    assert s > 0.95 && s <= 1.0
+    verify.property(seed: 17u64, trials: 200u64) { mut t =>
+        let k: f32 = (t.draw<u64>() % 2000u64).to_f32() / 1000.0
+        let c: u32 = render.tint(0x6b8afdu32, k)
+        c <= 0xffffffu32
+    }
+}
+
+test "box and crystal emit shaded 3D geometry" {
+    let f = render.Frame.new(800.0, 600.0, 0u32)
+    let light = math.Vec3.of(0i64, 0i64, math.ONE)
+    render.Frame.box3(mut f, cam(), math.Vec3.zero(), math.Vec3.from_int(20i64, 20i64, 20i64), 0x6b8afdu32, light, 1.0)
+    assert f.tris.len() > 0u64
+    let before: u64 = f.tris.len()
+    render.Frame.crystal(mut f, cam(), math.Vec3.from_int(100i64, 0i64, 0i64), 25600i64, 51200i64, 6u64, 0i64, 0xf2b65cu32, light, 1.0)
+    assert f.tris.len() > before
+}

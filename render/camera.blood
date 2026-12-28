@@ -1,0 +1,49 @@
+namespace render
+
+/// Perspective camera in Q8 world coordinates. The boundary to screen space (f32 points)
+/// happens only in `project`, so all simulation and scene math stays integer-exact.
+@derive(Copy, Eq)
+pub struct Camera {
+    pub pos: math.Vec3,
+    pub target: math.Vec3,
+    pub fov_deg: i64,
+    pub near: i64,
+    pub far: i64,
+}
+
+@derive(Copy)
+pub struct Basis { pub right: math.Vec3, pub up: math.Vec3, pub forward: math.Vec3 }
+
+@derive(Copy)
+pub struct Projected { pub x: f32, pub y: f32, pub depth: i64, pub scale: f32 }
+
+pub fn Camera.look_at(pos: math.Vec3, target: math.Vec3, fov_deg: i64) -> Camera {
+    Camera { pos, target, fov_deg, near: 32i64, far: 1_000_000i64 }
+}
+
+pub fn Camera.basis(c: Camera) -> Basis {
+    let forward: math.Vec3 = math.Vec3.norm(math.Vec3.sub(c.target, c.pos))
+    let world_up: math.Vec3 = math.Vec3.of(0i64, 0i64, math.ONE)
+    let cr: math.Vec3 = math.Vec3.cross(forward, world_up)
+    let right: math.Vec3 = if math.Vec3.len2(cr) == 0i64 { math.Vec3.of(math.ONE, 0i64, 0i64) } else { math.Vec3.norm(cr) }
+    let up: math.Vec3 = math.Vec3.cross(right, forward)
+    Basis { right, up, forward }
+}
+
+pub fn Camera.focal(c: Camera, viewport_h: f32) -> f32 {
+    let half: f32 = c.fov_deg.to_f32() * 0.5 * 0.0174532925
+    (viewport_h * 0.5) / (std.f32.sin(half) / std.f32.cos(half))
+}
+
+/// Projects a Q8 world point; returns None outside the near/far planes.
+pub fn Camera.project(c: Camera, w: f32, h: f32, p: math.Vec3) -> Option<Projected> {
+    let b: Basis = Camera.basis(c)
+    let rel: math.Vec3 = math.Vec3.sub(p, c.pos)
+    let depth: i64 = math.Vec3.dot(rel, b.forward) / math.ONE
+    if depth < c.near || depth > c.far { return Option.None }
+    let sx: i64 = math.Vec3.dot(rel, b.right) / math.ONE
+    let sy: i64 = math.Vec3.dot(rel, b.up) / math.ONE
+    let focal: f32 = Camera.focal(c, h)
+    let inv: f32 = focal / depth.to_f32()
+    Option.Some(Projected { x: w * 0.5 + sx.to_f32() * inv, y: h * 0.5 - sy.to_f32() * inv, depth, scale: inv })
+}

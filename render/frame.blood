@@ -1,0 +1,89 @@
+namespace render
+
+/// Renderer-agnostic geometry: plain f32 screen points and packed 0xRRGGBB colours.
+/// `studio` paints these into `ui.canvas.Ctx`; another backend could send them to a GPU.
+@derive(Copy)
+pub struct Point { pub x: f32, pub y: f32 }
+
+@derive(Copy)
+pub struct GTri {
+    pub a: Point,
+    pub b: Point,
+    pub c: Point,
+    pub ca: u32,
+    pub cb: u32,
+    pub cc: u32,
+    pub depth: i64,
+    pub alpha: f32,
+}
+
+@derive(Copy)
+pub struct GLine { pub a: Point, pub b: Point, pub color: u32, pub width: f32, pub alpha: f32, pub depth: i64 }
+
+pub struct Frame {
+    pub w: f32,
+    pub h: f32,
+    pub bg: u32,
+    pub tris: Vec<GTri>,
+    pub lines: Vec<GLine>,
+}
+
+pub fn Frame.new(w: f32, h: f32, bg: u32) -> Frame {
+    Frame { w, h, bg, tris: [], lines: [] }
+}
+
+pub fn Frame.clear(mut f: Frame) {
+    f.tris = []
+    f.lines = []
+}
+
+/// Computes Lambertian shade in [0.15, 1.0] from a Q8 face normal and light direction.
+pub fn shade(normal: math.Vec3, light: math.Vec3) -> f32 {
+    let n: math.Vec3 = math.Vec3.norm(normal)
+    let l: math.Vec3 = math.Vec3.norm(light)
+    let d: i64 = std.num.max(math.Vec3.dot(n, l), 0i64)
+    0.18 + 0.82 * (d.to_f32() / (math.ONE * math.ONE).to_f32())
+}
+
+/// Scales a packed 0xRRGGBB colour by a brightness factor.
+pub fn tint(color: u32, k: f32) -> u32 {
+    let r: u32 = std.num.clamp(((color >> 16u32) & 255u32).to_f32() * k, 0.0, 255.0).to_u32()
+    let g: u32 = std.num.clamp(((color >> 8u32) & 255u32).to_f32() * k, 0.0, 255.0).to_u32()
+    let b: u32 = std.num.clamp((color & 255u32).to_f32() * k, 0.0, 255.0).to_u32()
+    (r << 16u32) | (g << 8u32) | b
+}
+
+/// Projects a 3D triangle and submits it with per-vertex Gouraud colours.
+pub fn Frame.tri3(mut f: Frame, cam: Camera, p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, color: u32, light: math.Vec3, alpha: f32) {
+    let a = Camera.project(cam, f.w, f.h, p0) ?? return
+    let b = Camera.project(cam, f.w, f.h, p1) ?? return
+    let c = Camera.project(cam, f.w, f.h, p2) ?? return
+    let area: f32 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    if area > -0.5 && area < 0.5 { return }
+    let normal: math.Vec3 = math.Vec3.cross(math.Vec3.sub(p1, p0), math.Vec3.sub(p2, p0))
+    let k: f32 = shade(normal, light)
+    let depth: i64 = (a.depth + b.depth + c.depth) / 3i64
+    // Slight vertex tint variation gives depth even on a flat face.
+    f.tris.push(GTri {
+        a: Point { x: a.x, y: a.y },
+        b: Point { x: b.x, y: b.y },
+        c: Point { x: c.x, y: c.y },
+        ca: tint(color, k * 1.06),
+        cb: tint(color, k),
+        cc: tint(color, k * 0.92),
+        depth,
+        alpha,
+    })
+}
+
+pub fn Frame.line3(mut f: Frame, cam: Camera, p0: math.Vec3, p1: math.Vec3, color: u32, width: f32, alpha: f32) {
+    let a = Camera.project(cam, f.w, f.h, p0) ?? return
+    let b = Camera.project(cam, f.w, f.h, p1) ?? return
+    f.lines.push(GLine { a: Point { x: a.x, y: a.y }, b: Point { x: b.x, y: b.y }, color, width, alpha, depth: (a.depth + b.depth) / 2i64 })
+}
+
+/// Painter's sort: farthest triangles first.
+pub fn Frame.sort(mut f: Frame) {
+    std.Vec.sort_by(mut f.tris, { (x: GTri, y: GTri) -> Ordering => y.depth.cmp(x.depth) })
+    std.Vec.sort_by(mut f.lines, { (x: GLine, y: GLine) -> Ordering => y.depth.cmp(x.depth) })
+}
