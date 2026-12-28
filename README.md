@@ -41,9 +41,9 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 
 <div align="center">
 
-<img src="docs/media/tour.gif" alt="Guided tour: dusk village, midday alpine valley, snow basin, dune hamlet with birds, Misty Mire pool with lily pads and reeds, mire village at dusk with fireflies, and the coast at sunset" width="560" />
+<img src="docs/media/tour.gif" alt="Guided tour: dusk village, midday alpine valley, snow basin, dune hamlet with birds, Misty Mire pool, mire village at dusk, a moving-sun timelapse over the coast and the lighthouse" width="560" />
 
-*Guided tour — dusk plaza, midday alpine valley, Snow Basin, Dune Sea, Misty Mire by day and dusk, and the coast at sunset. Rendered live in the engine.*
+*Guided tour — dusk plaza, midday alpine valley, Snow Basin, Dune Sea, Misty Mire by day and dusk, a live **moving-sun timelapse** over the coast, and the lighthouse. Rendered live in the engine.*
 
 </div>
 
@@ -52,15 +52,19 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 <table>
 <tr>
 <td width="50%"><img src="docs/media/alpine-village.webp" alt="Alpine village at midday with limewash cottages, clean framed windows and shutters, cobbled plaza and a thatched longhouse" /></td>
-<td width="50%"><img src="docs/media/snow-village.webp" alt="Snow Basin village with snow-capped roofs, frosted pines and birds wheeling in a cloud-dotted sky" /></td>
+<td width="50%"><img src="docs/media/snow-village.webp" alt="Snow Basin village with snow-capped roofs, timber soffits, frosted pines and birds wheeling in a cloud-dotted sky" /></td>
 </tr>
 <tr>
 <td><img src="docs/media/coastal-lighthouse.webp" alt="Coastal Isles outpost with a stone lighthouse, plaza, pines and the open sea behind" /></td>
-<td><img src="docs/media/dune-village.webp" alt="Dune Sea hamlet with adobe walls, terracotta roofs, sunlit grass and a mixed flock of birds overhead" /></td>
+<td><img src="docs/media/dune-village.webp" alt="Dune Sea hamlet with adobe walls, terracotta roofs, sunlit sand and a mixed flock of birds overhead" /></td>
 </tr>
 <tr>
-<td><img src="docs/media/misty-mire.webp" alt="Misty Mire swamp pool: dark green water, reflections, lily pads, cattails, buttressed swamp trees and morning mist" /></td>
-<td><img src="docs/media/misty-mire-dusk.webp" alt="Misty Mire village at dusk with glowing windows, campfire-like firefly lights drifting between mossy trunks and low fog" /></td>
+<td><img src="docs/media/misty-mire.webp" alt="Misty Mire swamp pool: dark green water, reflections, lily pads, cattails, buttressed swamp trees and cool morning mist" /></td>
+<td><img src="docs/media/misty-mire-dusk.webp" alt="Misty Mire village at dusk with glowing windows, soft dusk mist and mossy swamp trees" /></td>
+</tr>
+<tr>
+<td><img src="docs/media/forest-tree.webp" alt="A full-crowned broadleaf tree with root flare and layered leaf sprays beside a hamlet cottage, mountains behind and birds overhead" /></td>
+<td><img src="docs/media/meadow-tussocks.webp" alt="World-fixed lush grass tussocks scattered around a village edge, cleared from the dirt lane, with a cottage and forest behind" /></td>
 </tr>
 <tr>
 <td><img src="docs/media/alpine-island.webp" alt="Cinematic orbit of Alpine Dawn showing the island, snow peak, forests and mirrored sea reflection" /></td>
@@ -89,11 +93,21 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
   front-to-back early-Z ordering, shadow-map caching and pass skipping keep the scene light at 100% resolution.
 - **Procedural core + real PBR material maps.** Startup generates 1024² terrain pattern maps, seamless cloud density,
   foliage cards, tree impostors, grass clump cards, wetland atlas, smoke sprites and bump maps in code; **16 CC0 Poly
-  Haven sets** load as 1024² albedo layers plus packed 512² normal/roughness/AO maps that drive real shading, with a
-  seamless procedural fallback (`?notex=1`) and zero visual dependency on them.
+  Haven sets** (including a scanned irregular **Stone Wall 04**) load as 1024² albedo layers plus packed 512²
+  normal/roughness/AO maps that drive real shading, with a seamless procedural fallback (`?notex=1`) and zero visual
+  dependency on them.
+- **Proximity-scattered forests.** Every tree is tested against already accepted trees with a squared-distance budget
+  that scales with both trunk/root sizes, so woodland grows as a real stand instead of intersecting copies. Snags,
+  ferns, logs and boulders likewise keep clear of trunks and of each other.
+- **Leaves, grass & birds with volume.** Leaf cards are double-sided with bent canopy normals, crown-depth AO and
+  proximity light bouncing between inner leaves; 1K leaf/fern atlases sit on 13 small clusters per broadleaf crown
+  and 13 on swamp willows. Grass is **world-fixed**: three-variant lush tussocks scattered around every settlement
+  (wind-bent, backlit, root-shaded, cleared from lanes by the road mask) plus lightweight stroke clumps on hillsides —
+  nothing follows the camera and winter worlds stay grass-free. Birds carry alpha-feathered three-segment wings and
+  fingered primaries, wheel in loose per-species formation rings and bank into their turns.
 - **Biomes with character.** A Blood forest-density field carves dense woods against open meadows and plains; the fifth
   realm, **Misty Mire**, floods lowlands into peat pools dotted with lily pads, cattail beds, dead snags and swollen
-  swamp willows under low mist and drifting fireflies.
+  swamp willows under cool low-lying mist.
 - **Grounded camera & player.** Oriented-box and cylinder colliders keep walkers out of houses, fences, trunks, rocks
   and lamps; the fly camera lands on roofs or slides around walls instead of clipping inside them, and no camera mode
   can drop below terrain or water.
@@ -110,7 +124,7 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 | **Dune Sea** | Wind-carved desert coast | Sand ripples, sandstone crags, olive/broadleaf trees, adobe cottages with terracotta roofs |
 | **Coastal Isles** | Lush island archipelago | Bright beaches, dense mixed forest, river, dirt roads, watchtower hamlets and a **coastal lighthouse** |
 | **Snow Basin** | Frozen mountain basin | Snow-capped roofs, frosted pines, packed-snow lanes, cold mist and a watchtower outpost |
-| **Misty Mire** | Flooded lowland swamp | Peat-dark pools with reflections, lily pads and cattails, buttressed swamp willows, dead snags, morning mist and fireflies at dusk |
+| **Misty Mire** | Flooded lowland swamp | Peat-dark pools with reflections, lily pads and cattails, buttressed swamp willows, dead snags and cool morning mist — shown in cinematic orbit too without a gray washout |
 
 Every world is seeded — press **New world** in the HUD for a fresh island, settlement layout, road network and forest.
 
@@ -125,9 +139,12 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   best-candidate reserve.
 - **Scatter** emits settlements first — timber cottages, thatched longhouses, wells, fence runs, lantern posts,
   crate stacks, watchtowers and coastal lighthouses — then clusters conifer/broadleaf/bush forests by a forest-density
-  field so dense woods alternate with open meadows and plains. Forest floors get fern clumps, fallen logs and dead
-  snags; **Misty Mire** adds ~700 swamp willows plus cattail beds, lily pads and snags; rocks, boulders and grass
-  tufts fill the rest, keeping pads and future road corridors clear.
+  field so dense woods alternate with open meadows and plains. **Proximity scattering** rejects a tree candidate when
+  any accepted tree lies inside a trunk/root exclusion radius that scales with both scales; snags, ferns, logs and
+  boulders check trees and each other the same way. Forest floors get fern clumps, fallen logs and dead snags;
+  **Misty Mire** adds swamp willows plus cattail beds, lily pads and snags; rocks and static grass fill the rest —
+  roughly 1,800 lush world-fixed tussocks around the three settlements (cleared from lanes by the road mask) and
+  lightweight hillside clumps, both skipped in Snow Basin. No grass pass follows the camera.
 - **Road mask** (513² RGBA) is built from the Blood sites in JS: terrain-cost-routed lanes between villages, short
   lanes toward the shore, and cobbled village plazas.
 - **Live runtime** (fixed 60 Hz): 140-bird three-species flocking around the main village, first-person player
@@ -142,28 +159,38 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 - **Villages**: fully procedural geometry and materials — rough **White Plaster** limewash with soft trowel mottling
   and damp stains, irregular stone masonry with moss, timber framing with knots, staggered beveled roof shingles,
   layered thatch, plank doors with iron bands and studs, framed two-tier windows with linen curtains, slatted shutters
-  hung clear of the joinery, chimneys; **real normal maps + roughness/AO** combined with procedural bump mapping;
+  hung clear of the joinery, timber **soffit boards** under every roof overhang, chimneys; **real normal maps +
+  roughness/AO** combined with procedural bump mapping;
   desert adobe tinting; snow caps in winter; emissive windows and lanterns at dusk. Buildings switch to box/gable far
   LODs beyond ~135 m.
-- **Nature & biomes**: 10-tier conifers built from 30 crossed needle-bough cards, branching broadleaf crowns with 24
-  leaf-spray cards, buttressed **swamp willows** with drooping olive sprays, dead snags, fern undergrowth, fallen mossy
-  logs, cattail/reeds and lily pads with a water-lily flower; smooth noise-displaced boulders/rocks; **silhouette-card
-  tree impostors** past ~150–200 m; **two-ring grass** (dense 96² multi-row blades with wildflowers + cheaper 88² far
-  ring) and scattered hillside grass clumps. Dunes use the 1K Dense Sand set; winter worlds get frosted trees, snow
-  caps and sparkle.
+- **Nature & biomes**: 1K needle/leaf atlases drawn as distinct leaves and sprays on 10-tier conifers (40 bough
+  cards), 13-cluster broadleaf crowns (39 leaf cards, sturdy tapered trunk with root flare and radial boughs) and
+  buttressed **swamp willows** with drooping olive foliage. Leaf cards are double-sided, lit with **bent canopy
+  normals**, crown-depth AO and **proximity light scattering** (inner leaves bounce sky light, outer tips glow
+  backlit), with per-card wind flutter in colour and shadow passes. Understory adds a dedicated 1K arching **fern
+  atlas**, dead snags, fallen mossy logs, cattails and lily pads with a water-lily flower. **Grass is world-fixed**:
+  ~1,800 static three-variant tussocks around settlements (two tapered cards each, wind sway, root shading, backlit
+  translucency) plus lightweight 512² stroke clumps on hillsides; ferns and grass are skipped in Snow Basin. No blade
+  field or tussock ring follows the camera, so grass stays put as you move. Silhouette-card tree impostors take over
+  past ~150–200 m. Dunes use the 1K Dense Sand set; winter worlds get frosted trees, snow caps and sparkle.
 - **Water**: multi-wave normals, Fresnel sky reflection, GGX sun glint + twinkling sparkle layer, layered shoreline
   foam, depth-based opacity (clear shallows → opaque deep), water depth writes, **clipped, softened planar
   reflections** that fade to analytic sky with distance.
 - **Sky & atmosphere**: corrected zenith-to-horizon gradient, sun disk with a tight warm corona, an equirectangular
-  cloud dome (360° seamless wrap, no planar projection pinch or flat zenith), sparse puffy clouds with shaded cores
-  and sunlit edges sampled from a seamless 512² multi-channel density texture, moving cloud shadows, height fog with
-  Henyey-Greenstein scattering, and sun shafts gated by real depth occlusion.
+  cloud dome (360° seamless wrap using integer azimuth scales, so no vertical sky seam, planar pinch or flat zenith),
+  sparse puffy clouds with shaded cores and sunlit edges sampled from a seamless 512² multi-channel density texture,
+  moving cloud shadows, height fog with Henyey-Greenstein scattering, and sun shafts gated by real depth occlusion.
+  Fog and aerial perspective use a sun-free `skyFog()` (no disk/corona), so looking toward the sun never paints a
+  bright sun spot onto distant mountains, snow or roofs; Misty Mire uses cooler, lower-lying blue mist instead of a
+  flat gray washout.
 - **Post**: depth-of-field bokeh, volumetric height fog, half-res SSAO, energy-clamped soft-capped bloom chain, ACES
   filmic tonemap, cool-shadow/warm-highlight grade, vignette, subtle film grain, 2-tap crispness unsharp and FXAA.
-- **Effects**: wispy **chimney smoke** eroded by noise, additive **lantern/lighthouse halos** and drifting, pulsing
-  **fireflies** over marsh pools at dusk, a mixed Blood flock of **swifts, gulls and soaring raptors** with
-  glide/flutter wing cycles, per-card **leaf flutter** and sway on foliage (main + shadow passes), wind on grass and
-  reeds, wildflower variation, drifting clouds and moving water reflections.
+- **Effects**: wispy **chimney smoke** eroded by noise, additive **lantern/lighthouse halos** at dusk, a mixed Blood
+  flock of **swifts, gulls and soaring raptors** that circles the village on separate species orbits with individual
+  slots on a rotating formation ring (spread out instead of swarming), banked turns, clamped climb angles, tail fans
+  and alpha-textured three-segment wings with secondary fans, fingered primaries and species tinting; per-card **leaf
+  flutter** and sway on foliage (main + shadow passes), wind on tussocks and reeds, wildflower variation, drifting
+  clouds and moving water reflections.
 - **Physics & camera safety**: fixed 60 Hz Blood heightfield movement with sprint and jump, plus oriented-box
   building/fence/log and cylinder tree/rock/lamp collision resolved inside the fixed step and written back to the
   Blood player state. Spawn picks a clear plaza spot every visit. The fly camera uses a collision sphere that slides
@@ -184,7 +211,7 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 | **Seabed chunk culling + reflection clipping** | Skips fully submerged chunks and keeps underwater geometry out of reflections |
 | **Shadow-map caching + caster range** | Skips the depth pass when the light matrix and sun are unchanged; drops far/non-casting props |
 | **Sky-pixel early-outs** in SSAO / DOF / fog | Skips expensive loops on empty sky |
-| **Two-ring grass LOD + horizon/road culling** | Dense blades only near the camera, cheap quads further out, nothing on roads, plazas, snow or water |
+| **World-fixed grass scatter + road-mask culling** | Lush tussocks live only around settlements (≈31 m), lightweight clumps up to 125 m, and both are cleared from lanes, plazas, snow and water; nothing pops in around the camera |
 | **Boid compaction** | Uploads and draws only on-screen birds |
 | **Adaptive resolution (safety net)** | Internal targets scale 100% → 75% floor only on genuinely slow GPUs; canvas never resizes |
 
@@ -192,13 +219,20 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 
 | View | FPS | Triangles | Draw calls | Culled |
 |---|---|---|---|---|
-| Cinematic orbit (Alpine Dawn) | **120** | 69k | 21 | 415 |
-| Alpine village (midday) | **98** | 112k | 29 | 79 |
-| Alpine village (dusk + lamps) | **89** | 112k | 30 | 79 |
-| Misty Mire (midday, textured) | **106** | 100k | 45 | 38 |
-| Misty Mire (dusk + fireflies + lamps) | **60** | 100k | 44 | 38 |
+| Cinematic orbit (Alpine Dawn) | **120** | 80k | 16 | 425 |
+| Alpine village (midday) | **89** | 114k | 31 | 73 |
+| Alpine village (dusk + lamps) | **60** | 114k | 32 | 73 |
+| Misty Mire (midday, textured) | **60** | 109k | 47 | 38 |
+| Misty Mire (dusk + lamps) | **60** | 109k | 47 | 38 |
+| First-person walk (Misty Mire) | **60** | 42k | 35 | 22 |
 
-All five presets hold 60+ fps at 100% resolution (measured on a quiet 120 Hz Retina display, vsync-capped at 120 fps);
+All five presets hold 60+ fps at 100% Retina (60 fps entries are vsync-capped on the test pass; the engine also hit 120
+fps in cinematic orbit). The Blood runtime tick stays around **0.1–0.3 ms** with 3,178 props in Alpine Dawn and 5,871
+in Misty Mire; background browser windows can skew quick measurements, so use one foreground tab with `?res=1&gpu=1`.
+
+All five presets hold 60+ fps at 100% resolution on Retina (measured on a quiet 120 Hz display; `?gpu=1` timer enabled
+during the run); the Blood runtime tick stays around **0.1–0.3 ms** with 1,694 props in Alpine Dawn and 3,471 in
+Misty Mire.All five presets hold 60+ fps at 100% resolution (measured on a quiet 120 Hz Retina display, vsync-capped at 120 fps);
 the Blood runtime tick stays around **0.1–0.2 ms** with 6,029 props in Misty Mire.
 
 ---
@@ -265,18 +299,25 @@ cd retina && python3 -m http.server 5181
 
 ```sh
 make desktop   # dedicated GPU app window; opens straight into a village-ready world
-make check test lint world
+make dev-check # runs check + test + lint + world build in parallel on all CPU cores
+make check test lint world   # or: make -j$(sysctl -n hw.ncpu) check test lint world
+make textures PH_SRC=/path/to/polyhaven-jpgs   # parallel 1024² albedo + packed mat pack (uses every core)
 make run-studio   # native Blood pkg/ui vector showcase
 ```
 
+**Using all cores locally:** this repo defaults `JOBS` to `sysctl -n hw.ncpu` (11 logical cores on the M3 Pro), so
+`make dev-check` runs `blood check/test/lint` and the WASM build concurrently, `make textures` encodes all 32 WebPs
+with a `ProcessPoolExecutor`, and `scripts/pack-textures.py --jobs N` can be tuned per machine. Texture/asset jobs,
+tests and preview captures are independent, so run them in parallel during development.
+
 ### Controls
-- **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin
+- **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
 - **Cinematic** — automatic orbit camera with focus-pull DOF
 - **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
-- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocclusion`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`
+- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`
 - Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion helpers
 
 ---
@@ -304,9 +345,10 @@ make lint    # 0 findings
 ## Assets & credits
 
 - **Texture pack**: 16 CC0 materials from [Poly Haven](https://polyhaven.com) — Leafy Grass, Rock Face, Coast Sand 01,
-  Snow 02, Cobblestone Floor 08, Brown Mud 02, White Plaster Rough 01, Byzantine Stone Wall, Clay Roof Tiles 02, Thatch
+  Snow 02, Cobblestone Floor 08, Brown Mud 02, White Plaster Rough 01, Stone Wall 04, Clay Roof Tiles 02, Thatch
   Roof Angled, Dark Planks, Bark Brown 01, Forest Ground 04, Brown Mud Leaves 01, Mossy Rock, Dense Sand. Ships as
-  1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs (~7 MB total). Authors and source URLs:
+  1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs (~7.6 MB total), built in parallel by
+  `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
 - **Full asset-source guide**: [`docs/ASSETS.md`](docs/ASSETS.md) — where to get more CC0 PBR textures, models,
   HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…)
@@ -320,7 +362,7 @@ make lint    # 0 findings
 This is a serious, complete engine foundation and a genuinely playable world showcase — not a finished AAA title.
 It already delivers deterministic procedural worlds, clustered forests and plains, a full swamp realm, villages,
 roads, rivers, snow, deserts, wildflowers, a solar day cycle, horizon-accurate low sun, dusk lighting, water
-reflections, fireflies, effects and 60–120 fps at full resolution.
+reflections, effects and 60–120 fps at full resolution.
 The art direction is **stylised-realistic procedural with real CC0 PBR materials**: trees, rocks, buildings, birds and
 props are still original generated geometry and painted sprites, so it is not photoreal AAA. Reaching that last mile
 needs hero meshes, 4K texture sets, rigged characters, animation, audio, gameplay systems and netcode — the dual-core
@@ -330,7 +372,9 @@ split is designed so each can be added without touching the simulation or render
 - [ ] Cascaded sun shadows + screen-space global illumination / reflections for buildings
 - [ ] Character controller with skeletal animation (Blood-driven)
 - [x] PBR material maps for terrain and buildings + heightfield horizon sun shadows
-- [x] Forest/plains clustering, Misty Mire swamp realm, understory props and fireflies
+- [x] Proximity-aware scatter, bent-normal leaf cards, lush grass tufts, fern atlas and feathered bird wings
+- [x] Forest/plains clustering, Misty Mire swamp realm, understory props, world-fixed grass and feathered birds
+- [x] Moving-sun timelapse in the tour GIF
 - [ ] Weather system (rain, wet surfaces, snow accumulation over time)
 - [ ] Gameplay layer: interaction, inventory, quests, combat prototype
 - [ ] Headless deterministic replay + netcode transport

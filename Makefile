@@ -1,9 +1,18 @@
 BLOOD ?= blood
 RETINA_PORT ?= 5181
+# Local Apple-silicon box: use every logical core for independent checks, tests and texture jobs.
+JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 
-.PHONY: check test lint world serve desktop run-studio all
+.PHONY: check test lint world serve desktop run-studio all dev-check textures
 
 all: check test lint world
+
+dev-check:
+	@$(MAKE) -j$(JOBS) check test lint world
+
+# Rebuild the CC0 Poly Haven pack in parallel. Point PH_SRC at a folder of 1K source JPGs.
+textures:
+	JOBS=$(JOBS) python3 scripts/pack-textures.py --src "$(PH_SRC)" --jobs $(JOBS)
 
 check:
 	$(BLOOD) check

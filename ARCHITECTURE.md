@@ -53,9 +53,16 @@ Why two cores:
    streams:
    - **Trees/bushes** are accepted against a fractal forest-density field so dense woods alternate with open
      meadows and plains (desert favours broadleaf/olive, temperate/alpine conifers, Misty Mire swamp willows).
+   - **Proximity scattering**: every accepted tree is kept in the emit order; each candidate is rejected if its squared
+     distance to any earlier tree is below `(1.75 + 0.48*(scale+prevScale))²` (smaller for bushes). Snags, ferns,
+     logs and rocks apply the same proximity test against trees, snags, ferns/logs and earlier rocks, so root flares,
+     trunks and boulders never intersect.
    - **Understory**: dead snags, fern clumps and fallen mossy logs cluster in forests; Misty Mire adds cattail beds
      along wet margins and floating lily pads on shallow pools.
-   - Rocks, boulders and hillside grass tufts fill the rest, all excluded from village pads and road corridors.
+   - Rocks, boulders and lightweight grass tufts fill the rest, all excluded from village pads and road corridors.
+   - **Static lush grass** (kind 28): 1,300 / 650 / 450 tries on rings around the main village, hamlet and outpost
+     (max radius 31 / 27 / 25 m), rejected under water/snow and inside the plaza; ferns and grass are skipped in Snow
+     Basin (`snow_line < 80`) so winter villages stay clean.
    Each instance is 8 f32 words: x, y, z, scale, rotY, kind, variation, pad. Kinds: 0 conifer, 1 broadleaf, 2 rock,
    3 boulder, 4 grass tuft, 5/6 far tree LODs (runtime-only), 7 house, 8 hall, 9 watchtower, 10 well, 11 fence,
    12 lantern, 13 crates, 14 lighthouse, 15 bush, 20 dead snag, 22 swamp willow, 24 reeds/cattails, 25 lily pads,
@@ -68,9 +75,12 @@ Why two cores:
 
 - **Sky**: analytic zenith→horizon gradient (fixed blend order), sun disk with tight warm corona, and clouds sampled
   from a seamless 512² procedural cloud-density texture (tileable lattice noise baked at startup) through an
-  equirectangular sky-dome mapping: 360° wrap, no planar pinch or flat pole looking straight up. Coverage thresholds
-  scale with the preset's cloud value and the cloud colour separates shaded cores from sunlit edges. Shared
-  `skyColor()` also colours fog and water reflections so terrain/sea blend seamlessly into the horizon.
+  equirectangular sky-dome mapping: 360° wrap, no planar pinch or flat pole looking straight up. Cloud azimuth scales
+  are integers (2× / 5×) so the 360° texture wrap is seamless (non-integer u offsets produced a hard vertical sky
+  seam). Coverage thresholds scale with the preset's cloud value and cloud colour separates shaded cores from sunlit
+  edges. `skyFog()` returns the gradient + clouds **without** the sun disk/corona and is used for all fog/aerial
+  perspective; `skyColor()` adds the direct sun disk/corona (attenuated by cloud cover) only for real sky pixels and
+  water reflections. This prevents a sun spot bleeding through fog onto distant mountains, snow or roofs.
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, 1024² tileable meadow/rock pattern
   maps (clumps, strands, cracks, strata, flecks) plus a 512² six-octave detail map at multiple scales, triplanar
@@ -81,27 +91,36 @@ Why two cores:
   Sea uses the Dense Sand set. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
   sites via terrain-cost-routed splines and shore lanes) blends packed dirt, Voronoi-jittered cobblestones and packed-snow lanes into the terrain
   splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
-- **Vegetation**: conifers are slim bark trunks plus ten tiers of three crossed needle-bough cards (30 cards); broadleaf
-  crowns use eight leaf-spray clusters with three planes each (24 cards) and pointed, lobed leaves painted with midribs
-  and lit halves; bushes have their own card clusters. Swamp willows add buttressed trunks and drooping olive canopy
-  cards; dead snags, fern undergrowth, fallen logs, cattail beds and lily pads (from a 1024×512 wetland atlas) round
-  out the biomes. Beyond the near LOD (~150–200 m) trees switch to **three crossed silhouette-card impostors** with
-  canvas-painted conifer/broadleaf silhouettes (6 tris, alpha-tested). Foliage is custom-lit (wrap sun, upward sky
-  fill, height AO, backlit translucency), flutters per card at high frequency and sways in wind (main + shadow
-  passes), and takes a winter dusting.
-- **Grass**: a two-ring shader field wraps the camera — a dense 96² near ring of 5-row curved blades with wildflower
-  heads (white/butter/lilac) and a cheaper 88² far ring of single-quad blades — with world-cell randomness, wind
-  waves, road/plaza suppression, water/snow-line exclusion and a near-lens fade so blades never fill the screen.
-  Scattered hillside grass clumps (kind 4, crossed alpha cards) fill mid/far slopes within 150 m.
+- **Vegetation**: conifers are bark trunks with root flare plus ten tiers of four crossed needle-bough cards (40
+  cards); broadleaf crowns use 13 leaf-spray clusters with three planes each (39 cards) on a sturdy tapered trunk with
+  root flare and radial boughs; bushes have their own card clusters. Swamp willows add buttressed trunks and drooping
+  olive canopy cards; dead snags, fallen logs, a 512² arching **fern atlas**, cattail beds and lily pads (from a
+  1024×512 wetland atlas) round out the biomes. Leaf and needle atlases are 1024² painted with distinct leaves/sprays.
+  Beyond the near LOD (~150–200 m) trees switch to **three crossed silhouette-card impostors** with canvas-painted
+  conifer/broadleaf silhouettes (6 tris, alpha-tested). Foliage cards are double-sided with **bent canopy normals**
+  computed in the vertex shader (radial around each crown), wrap sun lighting, crown-depth AO and **proximity
+  scattering**: inner leaves pass extra sky fill between neighbours, while outer leaves and tips carry bright backlit
+  translucency and rim light. Per-card wind flutter runs in both colour and shadow passes; winter adds a dusting.
+- **Grass (world-fixed, no camera-following passes)**: grass is scattered once by Blood and rendered with ordinary
+  prop buckets, so it never appears to follow the player:
+  - **Lush tussocks (kind 28, material 30)**: ~1,900 static two-card trapezoid tussocks around the three settlements
+    (13.6 m to 25–31 m from each site), sampling a 3-variant medium-density 1024×512 tuft atlas (variant picked per
+    instance; seed heads, wildflowers), wind sway, root shading and backlit foliage lighting. `maxDist` 62 m, cleared
+    from dirt/cobble lanes by the road-mask filter, skipped in Snow Basin.
+  - **Hillside stroke clumps (kind 4, material 17)**: lightweight 512² sparse stroke atlas, two crossed trapezoid cards,
+    low alpha coverage, `maxDist` 125 m; skipped in Snow Basin.
+  The old camera-locked tuft-card ring and curved-blade shader field were removed (they visibly popped in around the
+  player and the dense ring cost 20–40 ms GPU per frame). `?nograss=1` skips both grass buckets.
 - **Villages & landmarks**: timber-frame cottages and thatched longhouses built from procedural geometry (stone
-  plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang and ridge beam, chimneys,
-  framed doors with iron bands/studs/handles, framed windows with mullions and **slatted shutters**) plus wells,
+  plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang, ridge beam and **timber
+  soffit boards** under every eave, chimneys, framed doors with iron bands/studs/handles, framed windows with
+  mullions and **slatted shutters**) plus wells,
   fence runs, street lanterns, crate/barrel stacks, a stone watchtower and a coastal lighthouse. Materials are
   fully procedural in the prop shader (softly mottled limewash plaster without contour-line cracks, irregular stone
   masonry with moss, timber grain and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron,
   curtained leaded glass, painted shutters) with **screen-space derivative bump mapping** from procedural height
   fields plus real normal/roughness/AO samples from the packed Poly Haven material array (tangent frame derived from
-  UV derivatives), PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea,
+  UV derivatives; Stone Wall 04 drives plinths, masonry and foundations), PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea,
   and warm emissive windows/lanterns at dusk. Front façades use clean layered joinery: door centred with
   jambs/lintel/step, windows spaced clear of the door, shutters hung outside the frame. The two nearest lamps
   (lanterns, lit homes or the lighthouse) feed a small point-light loop in the terrain and prop shaders at dusk. Each
@@ -130,14 +149,18 @@ Why two cores:
 - **Sun & time**: Blood's `sun_for` drives a full **solar arc** across the time slider (4h–21h): low warm dawn,
   high noon, low dusk with rotating azimuth (east to west), driving lighting, sky, shadows, water glint and the
   dusk lamp/window glow. Sky ambient is lifted with the horizon and sun colour so shaded plaster stays readable.
+  Misty Mire uses a light, low-lying cool-blue mist (fog density 0.0017, height 9 m) and blue-gray sky palette so its
+  cinematic orbit stays readable instead of turning into a flat gray washout.
 - **Effects**: instanced billboard **chimney smoke** rises and drifts from every cottage/longhouse, eroded by a detail
   layer into ragged wisps lit by sun/sky and fogged; additive **lantern and lighthouse glow halos** fade in as the sun
-  drops; the Blood flock mixes **swifts, gulls and soaring raptors** wheeling over the main village, with glide cycles,
-  flutter bursts, nose pitch and species colours; pulsing **fireflies** drift over marsh pools and forest edges at
-  dusk (simulated in VS_FX, drawn additively in the glow pass); wind sways grass, reeds and foliage with per-card
-  flutter. Camera safety: the fly camera uses a collision sphere against oriented boxes/cylinders (sliding around
-  walls/trunks or landing on roofs), walk/cinematic cameras clamp above terrain/water, and walk spawns are chosen
-  clear of every collider.
+  drops; the Blood flock mixes **swifts, gulls and soaring raptors** on separate species orbits around the main
+  village, each bird holding a slot on a slowly rotating formation ring (spread across the sky instead of swarming).
+  Wings are feather-textured three-segment cards (512×256 alpha atlas of secondary fans and fingered primaries, species
+  tinted dark-slate/grey/warm-brown), with species glide ratios (raptors soar most, swifts flutter most), banked
+  turns, clamped climb angles and tail fans. Wind sways tussocks, reeds and foliage with per-card flutter. Fireflies
+  and their dotted glow were removed. Camera safety: the fly camera uses a collision sphere against oriented
+  boxes/cylinders (sliding around walls/trunks or landing on roofs), walk/cinematic cameras clamp above terrain/water,
+  and walk spawns are chosen clear of every collider.
 - **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
   chain (bright pass energy clamped, bloom soft-capped before compositing), 6-step radial sun-shaft march toward the
@@ -179,11 +202,12 @@ Why two cores:
   resolution. The launcher keeps browser vsync/frame pacing on (forcing `--disable-gpu-vsync` /
   `--disable-frame-rate-limit` on macOS shows partial composited frames), and the HUD avoids `backdrop-filter`
   blur over the live canvas.
-- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro after the PBR material, open-biome
-  and Misty Mire upgrade — cinematic orbit 120 fps (69k tris, 21 draws, 415 culled), Alpine village midday 98 fps
-  (112k tris, 29 draws), Alpine dusk + lamps 89 fps, Misty Mire midday 106 fps (100k tris, 45 draws, 6,029 props),
-  Misty Mire dusk + fireflies + lamps 60 fps (vsync-limited). All five presets hold 60+ fps at 100%; Blood runtime tick
-  0.1–0.2 ms with fixed 60 Hz stepping and render interpolation identical on 60/120 Hz displays.
+- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro after the final grass, sky and
+  bird-behaviour pass — cinematic orbit 120 fps (80k tris, 16 draws, 425 culled), Alpine village midday 89 fps
+  (114k tris, 31 draws), Alpine dusk + lamps 60 fps (vsync-capped), Misty Mire midday 60 fps (109k tris, 47 draws,
+  5,871 props), Misty Mire dusk 60 fps, Misty Mire walk 42k tris 60 fps. All five presets hold 60+ fps at 100%.
+  Blood runtime tick is 0.1–0.3 ms with fixed 60 Hz stepping. Measurements are sensitive to background GPU load
+  (other browser windows); use one foreground tab with `?res=1&gpu=1`.
 
 ## Extending
 
@@ -196,3 +220,11 @@ Why two cores:
   `vespera_tick(input)` entry; the retina loop calls it in the fixed-step accumulator.
 - **Author art pipeline**: replace procedural shader details with sampled albedo/normal/roughness maps fed as
   textures — the PBR lighting model already consumes roughness and normal.
+
+## Local development on this machine
+
+`JOBS` defaults to `sysctl -n hw.ncpu` (11 logical cores on the Apple M3 Pro). `make dev-check` runs `blood check`,
+`blood test`, `blood lint` and the WASM build through `make -j$(JOBS)`; `make textures PH_SRC=...` runs
+`scripts/pack-textures.py`, which uses a `ProcessPoolExecutor` with `--jobs` workers to encode all 32 WebP maps in
+parallel. Multi-tab/host rendering and test jobs can run concurrently, but do performance measurements with a single
+foreground tab and `?res=1&gpu=1` so the timer is not polluted by background browsers.

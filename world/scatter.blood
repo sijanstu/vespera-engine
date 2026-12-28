@@ -22,6 +22,7 @@ pub const KIND_REEDS: f32 = 24.0
 pub const KIND_LILY: f32 = 25.0
 pub const KIND_FERN: f32 = 26.0
 pub const KIND_LOG: f32 = 27.0
+pub const KIND_GRASS_LUSH: f32 = 28.0
 
 fn in_site(p: Preset, x: f32, z: f32, r: f32) -> bool {
     let hit: bool = false
@@ -130,7 +131,10 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
 
     // Conifers, broadleaf and swamp trees clustered by a forest-density field:
     // dense woods alternate with open meadows, plains and marsh glades.
-    let tree_tries: u64 = (area * 0.0122 * p.tree_density).to_u64()
+    // Proximity scattering: every forest tree checks squared distance to previously accepted trees
+    // (Poisson-like rejection), so trunks and root flares never grow through each other.
+    let tree_start: u64 = count
+    let tree_tries: u64 = (area * 0.0148 * p.tree_density).to_u64()
     let trng = math.Rng.new(p.seed ^ 0x7ee5u64)
     for _ in 0..tree_tries {
         let x: f32 = (rand01(mut trng) * 2.0 - 1.0) * half
@@ -156,12 +160,26 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
                 else if variation < 0.32 { KIND_BROADLEAF } else { KIND_TREE }
                 let wet_ok: bool = p.marsh < 0.5 || kind == KIND_SWAMP_TREE || h >= p.water_level + 0.12
                 if wet_ok {
-                    put(mut out, count, x, h, z, scale, rot, kind, variation)
-                    count = count + 1u64
+                    let prox_ok: bool = true
+                    for j in tree_start..count {
+                        let bo: u64 = j * 8u64
+                        let dx: f32 = out[bo] - x
+                        let dz: f32 = out[bo + 2u64] - z
+                        let ps: f32 = out[bo + 3u64]
+                        let pk: f32 = out[bo + 5u64]
+                        let md: f32 = if kind == KIND_BUSH || pk == KIND_BUSH { 0.95 + 0.30 * (scale + ps) } else { 1.75 + 0.48 * (scale + ps) }
+                        if dx * dx + dz * dz < md * md { prox_ok = false }
+                    }
+                    if prox_ok {
+                        put(mut out, count, x, h, z, scale, rot, kind, variation)
+                        count = count + 1u64
+                    }
                 }
             }
         }
     }
+
+    let tree_end: u64 = count
 
     // Dead snags: bare weathered trunks in forests and along marsh pools.
     let snag_tries: u64 = (area * (0.00038 + 0.00062 * p.marsh) * (0.5 + p.tree_density * 0.5)).to_u64()
@@ -177,11 +195,24 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
             if h > p.water_level - 0.25 && h < p.snow_line - 4.0 && slope < 0.78 && !in_site(p, x, z, 15.0) {
-                put(mut out, count, x, h, z, scale, rot, KIND_SNAG, variation)
-                count = count + 1u64
+                let prox_ok: bool = true
+                for j in tree_start..count {
+                    let bo: u64 = j * 8u64
+                    let dx: f32 = out[bo] - x
+                    let dz: f32 = out[bo + 2u64] - z
+                    let ps: f32 = out[bo + 3u64]
+                    let md: f32 = if j < tree_end { 1.15 + 0.25 * ps } else { 1.55 + 0.40 * (scale + ps) }
+                    if dx * dx + dz * dz < md * md { prox_ok = false }
+                }
+                if prox_ok {
+                    put(mut out, count, x, h, z, scale, rot, KIND_SNAG, variation)
+                    count = count + 1u64
+                }
             }
         }
     }
+
+    let snag_end: u64 = count
 
     // Forest understory: fern clumps (dense in woods, sparse in the open).
     let fern_tries: u64 = (area * 0.0092 * p.tree_density).to_u64()
@@ -194,17 +225,31 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         let scale: f32 = 0.62 + rand01(mut frng) * 0.68
         let keep: f32 = rand01(mut frng)
         let forest: f32 = smoothf((fbm(x * 0.006 + 4.1, z * 0.006 - 7.3, p.seed ^ 0x0f0e57u64, 3u32, 2.0, 0.5) - 0.36) * 2.8)
-        if count < max_inst && forest > 0.40 && keep < 0.86 {
+        if count < max_inst && p.snow_line > 80.0 && forest > 0.40 && keep < 0.86 {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
             if h > p.water_level + 0.35 && h < p.snow_line - 3.0 && slope < 0.72 && !in_site(p, x, z, 14.0) {
-                put(mut out, count, x, h, z, scale, rot, KIND_FERN, variation)
-                count = count + 1u64
+                let prox_ok: bool = true
+                for j in tree_start..count {
+                    let bo: u64 = j * 8u64
+                    let dx: f32 = out[bo] - x
+                    let dz: f32 = out[bo + 2u64] - z
+                    let ps: f32 = out[bo + 3u64]
+                    let md: f32 = if j < snag_end { 0.62 + 0.30 * ps } else { 0.42 + 0.36 * (scale + ps) }
+                    if dx * dx + dz * dz < md * md { prox_ok = false }
+                }
+                if prox_ok {
+                    put(mut out, count, x, h, z, scale, rot, KIND_FERN, variation)
+                    count = count + 1u64
+                }
             }
         }
     }
 
+    let fern_end: u64 = count
+
     // Fallen mossy logs on the forest floor.
+    let log_start: u64 = count
     let log_tries: u64 = (area * 0.00046 * p.tree_density).to_u64()
     let lrng = math.Rng.new(p.seed ^ 0x1065u64)
     for _ in 0..log_tries {
@@ -218,15 +263,28 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
             if h > p.water_level + 0.30 && h < p.snow_line - 5.0 && slope < 0.44 && !in_site(p, x, z, 14.0) {
-                put(mut out, count, x, h, z, scale, rot, KIND_LOG, variation)
-                count = count + 1u64
+                let prox_ok: bool = true
+                for j in tree_start..count {
+                    let bo: u64 = j * 8u64
+                    let dx: f32 = out[bo] - x
+                    let dz: f32 = out[bo + 2u64] - z
+                    let ps: f32 = out[bo + 3u64]
+                    let md: f32 = if j < tree_end { 2.05 + 0.35 * ps } else if j < fern_end { if j < snag_end { 1.35 + 0.25 * ps } else { 0.55 } } else { 1.55 + 0.45 * (scale + ps) }
+                    if dx * dx + dz * dz < md * md { prox_ok = false }
+                }
+                if prox_ok {
+                    put(mut out, count, x, h, z, scale, rot, KIND_LOG, variation)
+                    count = count + 1u64
+                }
             }
         }
     }
 
+    let log_end: u64 = count
+
     // Swamp dressing: cattail beds along wet margins and lily pads on shallow pools.
     if p.marsh > 0.2 {
-        let reed_tries: u64 = (area * 0.021 * p.marsh).to_u64()
+        let reed_tries: u64 = (area * 0.016 * p.marsh).to_u64()
         let wrng = math.Rng.new(p.seed ^ 0xfeed5u64)
         for _ in 0..reed_tries {
             let x: f32 = (rand01(mut wrng) * 2.0 - 1.0) * half
@@ -262,7 +320,7 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         }
     }
 
-    // Rocks and boulders.
+    // Rocks and boulders (proximity-checked against trees, snags, logs and earlier rocks).
     let rock_tries: u64 = (area * 0.0026 * p.rock_density).to_u64()
     let rrng = math.Rng.new(p.seed ^ 0x70ccu64)
     for _ in 0..rock_tries {
@@ -275,14 +333,28 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
             let h: f32 = height_at(p, x, z)
             if h > p.water_level + 0.1 && !in_site(p, x, z, 16.0) {
                 let kind: f32 = if variation > 0.78 { KIND_BOULDER } else { KIND_ROCK }
-                put(mut out, count, x, h, z, scale, rot, kind, variation)
-                count = count + 1u64
+                let prox_ok: bool = true
+                for j in tree_start..count {
+                    let bo: u64 = j * 8u64
+                    let dx: f32 = out[bo] - x
+                    let dz: f32 = out[bo + 2u64] - z
+                    let ps: f32 = out[bo + 3u64]
+                    let md: f32 = if j < tree_end { 1.55 + 0.46 * ps }
+                        else if j < snag_end { 1.25 + 0.30 * ps }
+                        else if j < log_end { if (j >= log_start && j < fern_end) || j >= log_start { 0.35 } else { 1.0 } }
+                        else { 1.10 + 0.52 * (scale + ps) }
+                    if dx * dx + dz * dz < md * md { prox_ok = false }
+                }
+                if prox_ok {
+                    put(mut out, count, x, h, z, scale, rot, kind, variation)
+                    count = count + 1u64
+                }
             }
         }
     }
 
     // Grass tufts.
-    let grass_tries: u64 = (area * 0.026 * p.grass_density).to_u64()
+    let grass_tries: u64 = (area * 0.011 * p.grass_density).to_u64()
     let grng = math.Rng.new(p.seed ^ 0x67a5u64)
     for _ in 0..grass_tries {
         let x: f32 = (rand01(mut grng) * 2.0 - 1.0) * half
@@ -293,9 +365,35 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         if count < max_inst {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
-            if h > p.water_level + 0.3 && h < p.snow_line - 1.0 && slope < 0.9 && !in_site(p, x, z, 16.0) {
+            if p.snow_line > 80.0 && h > p.water_level + 0.3 && h < p.snow_line - 1.0 && slope < 0.9 && !in_site(p, x, z, 16.0) {
                 put(mut out, count, x, h, z, scale, rot, KIND_GRASS, variation)
                 count = count + 1u64
+            }
+        }
+    }
+
+    // Static lush grass tussocks around every settlement (world-fixed instances, no camera-following ring).
+    // Kept outside cobbled plazas and house plots; JS clears them from dirt/cobble lanes via the road mask.
+    for si in 0..SITE_COUNT {
+        let st: Site = site_at(p, si)
+        let lrng = math.Rng.new(p.seed ^ (0x6c7573u64 + si.wrapping_mul(0x9e3779b97f4a7c15u64)))
+        let tries: u64 = if si == 0u64 { 1300u64 } else if si == 1u64 { 650u64 } else { 450u64 }
+        let maxr: f32 = if si == 0u64 { 31.0 } else if si == 1u64 { 27.0 } else { 25.0 }
+        for _ in 0..tries {
+            if count < max_inst && p.snow_line > 80.0 {
+                let ang: f32 = rand01(mut lrng) * 6.2831853
+                let rr: f32 = 13.6 + std.f32.sqrt(rand01(mut lrng)) * (maxr - 13.6)
+                let x: f32 = st.x + std.f32.cos(ang) * rr
+                let z: f32 = st.z + std.f32.sin(ang) * rr
+                let rot: f32 = rand01(mut lrng) * 6.2831853
+                let variation: f32 = rand01(mut lrng)
+                let scale: f32 = 0.78 + rand01(mut lrng) * 0.56
+                let h: f32 = height_at(p, x, z)
+                let slope: f32 = slope_at(p, x, z)
+                if h > p.water_level + 0.28 && h < p.snow_line - 1.0 && slope < 0.78 {
+                    put(mut out, count, x, h - 0.02, z, scale, rot, KIND_GRASS_LUSH, variation)
+                    count = count + 1u64
+                }
             }
         }
     }

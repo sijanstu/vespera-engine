@@ -1,6 +1,7 @@
 // Optional CC0 PBR texture pack (Poly Haven) loaded into two WebGL2 TEXTURE_2D_ARRAYs:
 //   albedo: 16 sRGB layers, 1024² each (photographic surface detail, luminance-matched into presets)
 //   mat:    packed 512² layers — R,G = OpenGL normal XY, B = roughness, A = ambient occlusion
+// Built in parallel by scripts/pack-textures.py (make textures).
 // The renderer stays fully procedural when this fails or when ?notex=1 is used.
 // Layer order must match the indices used in renderer.js and docs/ASSETS.md.
 
@@ -12,7 +13,7 @@ export const TEX_LAYERS = [
   { id: 'cobblestone_floor_08', role: 'cobble' },    // 4
   { id: 'brown_mud_02', role: 'dirt' },              // 5
   { id: 'white_plaster_rough_01', role: 'plaster' }, // 6
-  { id: 'byzantine_stone_wall', role: 'stone' },     // 7
+  { id: 'stone_wall_04', role: 'stone' },            // 7
   { id: 'clay_roof_tiles_02', role: 'roof' },        // 8
   { id: 'thatch_roof_angled', role: 'thatch' },      // 9
   { id: 'dark_planks', role: 'wood' },               // 10

@@ -157,32 +157,32 @@ const GLSL_SKY = `
 uniform vec3 uSunDir, uSunColor, uZenith, uHorizon;
 uniform float uClouds, uTime;
 uniform sampler2D uCloudTex;
-vec3 skyColor(vec3 d) {
+// Sky dome WITHOUT the direct sun disk/corona: used for fog and aerial perspective so distant
+// geometry, snow slopes and roofs never have a bright sun spot painted onto them through fog.
+vec3 skyFog(vec3 d, out float cloudCov) {
   float y = max(d.y, 0.0);
-  // Deep zenith to pale horizon with a soft haze band just above the ridge line.
   vec3 col = mix(uZenith, uHorizon, pow(1.0 - y, 3.0));
   float haze = exp(-y * 9.0);
   col = mix(col, uHorizon * 1.06, haze * 0.22);
   float sd = max(dot(d, uSunDir), 0.0);
   float sunUp = smoothstep(-0.08, 0.02, uSunDir.y);
-  // Sun: tight disk, warm inner halo and broad Mie glow (energy is kept low so bloom stays controlled).
-  col += uSunColor * (pow(sd, 1800.0) * 6.0 + pow(sd, 260.0) * 0.55 + pow(sd, 24.0) * 0.13) * sunUp;
+  cloudCov = 0.0;
   if (d.y > 0.015) {
     float cover = clamp(uClouds, 0.0, 1.0);
     if (cover > 0.01) {
-      // Equirectangular sky dome: seamless 360° wrap, no planar-projection singularity overhead.
       float az = atan(d.x, d.z) * 0.15915494 + 0.13;
       float el = asin(clamp(d.y, -1.0, 1.0)) * 0.31830989;
       vec2 base = vec2(az, el);
       vec2 drift = vec2(uTime * 0.0024, uTime * 0.0010);
-      vec4 c1 = textureLod(uCloudTex, base * 2.35 + drift, 0.0);
-      vec4 c2 = textureLod(uCloudTex, base * 5.30 + vec2(0.37, 0.19) - drift * 0.6, 0.0);
-      // Low-frequency banks with high-frequency erosion, kept as one mean-0.5 density field.
+      // Integer azimuth scales keep the 360° equirect wrap seamless (non-integer u jumps caused a vertical sky seam).
+      vec4 c1 = textureLod(uCloudTex, vec2(base.x * 2.0, base.y * 2.35) + drift, 0.0);
+      vec4 c2 = textureLod(uCloudTex, vec2(base.x * 5.0 + 0.37, base.y * 5.30 + 0.19) - drift * 0.6, 0.0);
       float n = c1.r * 0.60 + c1.g * 0.28 + c1.b * 0.12;
       float m = c2.r * 0.50 + c2.g * 0.32 + c2.b * 0.18;
       float dens = n * 0.76 + m * 0.24 + (c1.b - 0.5) * 0.04;
       float th = 0.678 - 0.185 * smoothstep(0.0, 0.7, cover);
       float cov = smoothstep(th, th + 0.075, dens) * smoothstep(0.015, 0.09, d.y);
+      cloudCov = cov;
       if (cov > 0.001) {
         float rim = 1.0 - smoothstep(th, th + 0.15, dens);
         float thick = smoothstep(th + 0.04, th + 0.20, dens);
@@ -192,14 +192,26 @@ vec3 skyColor(vec3 d) {
         lightC = mix(lightC, (uHorizon + vec3(0.16)) * 0.72, (1.0 - sunUp) * 0.50);
         vec3 ccol = mix(shadowC, lightC, lit);
         ccol = mix(ccol, shadowC * 0.86, thick * 0.28);
-        // Forward scattering: thinner edges toward the sun glow warm, thick cores stay shaded.
-        ccol += uSunColor * pow(sd, 14.0) * 0.42 * sunUp * (1.0 - thick * 0.55);
+        ccol += uSunColor * pow(sd, 16.0) * 0.30 * sunUp * (1.0 - thick * 0.60);
         col = mix(col, ccol, cov * 0.90);
       }
     }
   }
   vec3 below = mix(uHorizon * 0.62, vec3(0.015, 0.02, 0.026), smoothstep(0.0, 0.30, -d.y));
   col = mix(below, col, smoothstep(-0.02, 0.02, d.y));
+  return col;
+}
+vec3 skyFog(vec3 d) {
+  float cc;
+  return skyFog(d, cc);
+}
+vec3 skyColor(vec3 d) {
+  float cc = 0.0;
+  vec3 col = skyFog(d, cc);
+  float sd = max(dot(d, uSunDir), 0.0);
+  float sunUp = smoothstep(-0.08, 0.02, uSunDir.y);
+  // Direct sun disk + tight corona + broad Mie glow, attenuated when opaque cloud covers it.
+  col += uSunColor * (pow(sd, 1800.0) * 6.0 + pow(sd, 260.0) * 0.55 + pow(sd, 24.0) * 0.13) * sunUp * (1.0 - cc * 0.78);
   return col;
 }
 `;
@@ -567,7 +579,7 @@ void main(){
   float hf = exp(-max(h - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
-  vec3 fogCol = skyColor(vdir);
+  vec3 fogCol = skyFog(vdir);
   col = mix(col, fogCol, clamp(fog, 0.0, 0.92));
   o = vec4(col, 1.0);
 }`;
@@ -588,7 +600,7 @@ uniform sampler2D uFoliage0, uFoliage1, uTreeTex0, uTreeTex1;
 void main(){
   int m = int(vMat + 0.5);
   if (m == 1) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
-  else if (m == 2 || m == 21 || m == 23) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
+  else if (m == 2 || m == 23) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
   else if (m == 15) { if (texture(uTreeTex0, vUv).a < 0.45) discard; }
   else if (m == 16) { if (texture(uTreeTex1, vUv).a < 0.45) discard; }
 }`;
@@ -606,6 +618,7 @@ out vec3 vPos, vNormal;
 out vec4 vShadow;
 out float vMat, vVar, vLocalY;
 out vec2 vUv;
+out vec3 vLeafN, vLocal;
 void main(){
   float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
@@ -613,6 +626,12 @@ void main(){
   vec3 ln = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
   // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
   float m = aMat;
+  // Bent (spherical) canopy normals for leaf cards: shading flows across the crown instead of per flat card.
+  vec3 lnLeaf = ln;
+  if ((m > 0.5 && m < 2.5) || (m > 20.5 && m < 24.5)) {
+    vec3 rad = normalize(vec3(aPos.x, 0.66 + max(aPos.y - 1.8, 0.0) * 0.11, aPos.z) + vec3(0.0, 0.001, 0.0));
+    lnLeaf = normalize(vec3(rad.x * c - rad.z * s, rad.y, rad.x * s + rad.z * c));
+  }
   float leaf = ((m > 0.5 && m < 2.5) || m > 14.5) ? 1.0 : 0.0;
   float sway = leaf > 0.5 ? (m > 14.5 ? 0.55 : 1.0) : (m < 0.5 ? 0.18 : 0.0);
   float hLocal = max(aPos.y, 0.0);
@@ -631,6 +650,8 @@ void main(){
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
   vUv = aUv;
+  if (m > 29.5 && m < 30.5) vUv = vec2((floor(fract(variation * 9.71) * 2.999) + clamp(aUv.x, 0.015, 0.985)) / 3.0, aUv.y);
+  vLeafN = normalize(lnLeaf); vLocal = aPos;
   vShadow = uLightVP * vec4(world + normalize(ln) * 0.12, 1.0);
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
@@ -673,8 +694,9 @@ in vec3 vPos, vNormal;
 in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
+in vec3 vLeafN, vLocal;
 out vec4 o;
-uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex, uWaterPlant;
+uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex, uWaterPlant, uFernTex, uGrassTuftTex;
 uniform sampler2DArray uAlbArr, uMatArr;
 uniform sampler2D uHeightTex;
 uniform float uTexOn, uSwamp, uSize;
@@ -728,7 +750,7 @@ void main(){
   vec3 emit = vec3(0.0);
   float heightM = 0.0;
   bool bumpy = false;
-  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23);
+  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30);
   vec3 bp = vPos;
   vec2 gMatUv = vec2(0.0);
   float gMatLayer = 0.0, gMatK = 0.0;
@@ -774,14 +796,15 @@ void main(){
     vec3 tintF = mix(vec3(1.00, 1.02, 0.90), vec3(1.32, 1.08, 0.58), smoothstep(0.70, 0.95, vVar));
     albedo = treeNat * tintF * tl * (0.76 + 0.36 * vVar);
     rough = 0.88;
-  } else if (m == 17) { // hillside grass clump card
+  } else if (m == 17) { // lush grass tuft card (3-variant atlas, palette-matched)
     vec4 tx = texture(uGrassClumpTex, vUv);
-    if (tx.a < 0.40) discard;
+    if (tx.a < 0.34) discard;
     float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
-    albedo = mix(uGrassCol, uGrassCol * vec3(1.14, 1.10, 0.80), 0.26) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r) * 0.72;
-    albedo = mix(albedo, albedo * vec3(1.26, 1.14, 0.76), smoothstep(0.42, 0.85, patchN0) * 0.5);
-    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 0.86;
-    if (uSwamp > 0.5) albedo *= vec3(0.72, 0.82, 0.62);
+    float lr = max(dot(tx.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.01);
+    float hgt = 1.0 - vUv.y;
+    vec3 tint = mix(uGrassCol, uGrassCol * vec3(1.22, 1.11, 0.78), smoothstep(0.42, 0.85, patchN0) * 0.52);
+    albedo = tint * (0.17 + 1.12 * lr) * mix(vec3(1.0), tx.rgb / lr, 0.18) * (0.82 + 0.34 * vVar) * mix(0.66, 1.04, smoothstep(0.0, 0.58, hgt));
+    if (uSwamp > 0.5) albedo *= vec3(0.74, 0.84, 0.66);
     rough = 0.92;
   } else if (m == 3) { // rock
     vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
@@ -960,8 +983,8 @@ void main(){
     if (tx.a < 0.40) discard;
     albedo = tx.rgb * vec3(0.70, 0.92, 0.66) * (0.86 + 0.30 * vVar);
     rough = 0.30;
-  } else if (m == 21) { // forest fern / undergrowth spray
-    vec4 tx = texture(uFoliage1, vUv);
+  } else if (m == 21) { // forest fern clump
+    vec4 tx = texture(uFernTex, vUv);
     if (tx.a < 0.36) discard;
     float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.42, 0.0, 1.35);
     albedo = treeNat * vec3(0.86, 1.08, 0.80) * tl * (0.80 + 0.40 * vVar) * mix(0.62, 1.04, smoothstep(0.05, 0.95, vLocalY));
@@ -973,6 +996,16 @@ void main(){
     vec3 tintS = mix(vec3(0.78, 0.92, 0.72), vec3(1.04, 0.94, 0.56), smoothstep(0.66, 0.96, vVar));
     albedo = treeNat * tintS * tl * (0.80 + 0.36 * vVar) * mix(0.56, 1.06, smoothstep(1.5, 6.2, vLocalY));
     rough = 0.90;
+  } else if (m == 30) { // world-fixed lush grass tussock (3-variant atlas)
+    vec4 tx = texture(uGrassTuftTex, vUv);
+    if (tx.a < 0.34) discard;
+    float lr = max(dot(tx.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.01);
+    float hgt = 1.0 - vUv.y;
+    float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
+    vec3 tint = mix(uGrassCol, uGrassCol * vec3(1.16, 1.09, 0.82), smoothstep(0.42, 0.85, patchN0) * 0.42);
+    albedo = tint * (0.17 + 1.12 * lr) * mix(vec3(1.0), tx.rgb / lr, 0.18) * (0.84 + 0.30 * vVar) * mix(0.66, 1.04, smoothstep(0.0, 0.58, hgt));
+    if (uSwamp > 0.5) albedo *= vec3(0.78, 0.88, 0.70);
+    rough = 0.92;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
@@ -1001,15 +1034,26 @@ void main(){
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.25, 36.0);
   vec3 col;
   if (foliage) {
-    // Leaf cards: wrap-lit canopy with upward sky fill, height AO and backlit translucency.
-    vec3 Nf = normalize(vec3(N.x * 0.45, 0.78, N.z * 0.45));
-    float ndl = clamp(dot(Nf, uSunDir) * 0.72 + 0.28, 0.0, 1.0);
+    // Leaf cards: wrap-lit canopy with bent normals, upward sky fill, height AO and backlit translucency.
+    vec3 Nf = normalize(vLeafN + vec3(0.0, 0.18, 0.0));
+    float ndl = clamp(dot(Nf, uSunDir) * 0.70 + 0.30, 0.0, 1.0);
     float sunUp = 0.58 + 0.42 * clamp(uSunDir.y + 0.28, 0.0, 1.0);
-    float aoF = m == 17 ? 0.94 : (m >= 15 ? 0.93 : 0.70 + 0.30 * smoothstep(0.6, 7.0, vLocalY));
-    col = albedo * (uSunColor * ndl * sh * sunUp * 0.92 + uSkyAmb * (0.46 + 0.16 * Nf.y) + uGroundAmb * 0.34) * aoF;
-    float back = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.4);
+    float rCan = length(vLocal.xz);
+    float outer = smoothstep(0.18, 2.30, rCan);
+    float heightT = smoothstep(0.4, 7.0, vLocalY);
+    float aoF;
+    if (m == 17 || m == 19 || m == 30) aoF = mix(0.78, 1.04, smoothstep(0.0, 1.4, vLocalY));
+    else if (m == 21) aoF = mix(0.68, 1.02, smoothstep(0.05, 0.95, vLocalY));
+    else if (m == 15 || m == 16) aoF = 0.93;
+    else aoF = mix(0.52, 1.0, outer) * mix(0.70, 1.0, heightT);
+    col = albedo * (uSunColor * ndl * sh * sunUp * 0.90 + uSkyAmb * (0.42 + 0.20 * Nf.y) + uGroundAmb * 0.34) * aoF;
+    // Proximity scattering: shaded inner leaves bounce warm sky light between neighbours, while outer
+    // leaves and tips carry the bright backlit silhouette.
+    float inner = (m == 17 || m == 19 || m == 21 || m >= 15) ? 0.0 : (1.0 - outer) * (1.0 - heightT * 0.35);
+    col += albedo * uSkyAmb * inner * 0.17 + albedo * uGroundAmb * (1.0 - heightT) * 0.12;
+    float back = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.3);
     float rimV = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.0);
-    col += albedo * uSunColor * (back * 0.46 + rimV * 0.12) * sh * (0.40 + 0.60 * smoothstep(0.6, 7.0, vLocalY));
+    col += albedo * uSunColor * (back * (0.28 + 0.42 * outer) + rimV * (0.08 + 0.08 * outer)) * sh * mix(0.48, 1.0, max(heightT, outer));
     col += lampLight(albedo, N, vPos);
   } else {
     col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
@@ -1020,7 +1064,7 @@ void main(){
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
-  vec3 fogCol = skyColor(vdir);
+  vec3 fogCol = skyFog(vdir);
   col = mix(col, fogCol, clamp(fog, 0.0, 0.92));
   o = vec4(col, 1.0);
 }`;
@@ -1028,12 +1072,14 @@ void main(){
 const VS_BIRDS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=4) in vec2 aWing; // x = wing weight (0 root .. 1 tip), y = tone (0 back .. 1 belly)
+layout(location=5) in vec2 aUv;   // >= 0: feathered wing atlas; < 0: solid body/tail facet
 layout(location=1) in vec3 iPos;
 layout(location=2) in vec3 iVel;
 layout(location=3) in vec2 iMisc; // wing phase, kind (0 swift, 1 gull, 2 raptor)
 uniform mat4 uViewProj;
 out vec3 vWorld;
 out float vKind, vWing, vTone;
+out vec2 vUv;
 void main(){
   float phase = iMisc.x, kind = iMisc.y;
   vec3 v = iVel; float vy = v.y; v.y = 0.0;
@@ -1042,23 +1088,28 @@ void main(){
   float c = v.z, s = v.x; // yaw so local +z aligns with velocity
   float wing = aWing.x;
   // Long glides with occasional flutter bursts; raptors soar, swifts flutter more.
-  float glideWave = sin(phase * 0.19 + iPos.x * 0.13 + kind * 2.1);
+  float glideWave = sin(phase * 0.17 + iPos.x * 0.13 + kind * 2.1);
   float glide = smoothstep(-0.10, 0.55, glideWave);
-  float glideAmt = mix(0.88, 0.52, clamp(kind * 0.5, 0.0, 1.0));
+  // Swifts flutter in short bursts, gulls alternate, raptors spend most of the cycle soaring.
+  float glideAmt = mix(0.62, 0.95, clamp(kind * 0.5, 0.0, 1.0));
   float flutter = 1.0 - glide * glideAmt;
-  float flap = sin(phase - wing * 0.85) * (0.56 + 0.10 * kind) * flutter;
-  // Raised dihedral during glides, curved wing tip (inner wing flaps a beat behind the hand).
-  float dihedral = 0.08 + 0.17 * glide + 0.04 * kind;
+  float flap = sin(phase - wing * 1.05) * (0.56 + 0.05 * kind) * flutter;
+  // Raised dihedral during glides; outer wing lags the inner wing for a natural whip.
+  float dihedral = 0.06 + 0.20 * glide + 0.05 * kind;
   float ly = aPos.y + (flap + dihedral) * wing * 1.15;
   vec3 lp = vec3(aPos.x, ly, aPos.z + wing * abs(aPos.x) * 0.10);
-  // Nose follows the climb angle.
-  float pa = clamp(vy * 0.07, -0.35, 0.35);
+  // Gentle bank into the circling turn (roll around the forward axis), strongest in glides.
+  float bank = sin(phase * 0.13 + iPos.x * 0.08 + kind * 1.7) * (0.20 + 0.06 * kind) * (0.45 + 0.55 * glide);
+  float cb = cos(bank), sb = sin(bank);
+  lp = vec3(lp.x * cb - lp.y * sb, lp.x * sb + lp.y * cb, lp.z);
+  // Nose follows a clamped climb angle so birds never point straight up or divebomb.
+  float pa = clamp(vy * 0.055, -0.22, 0.22);
   float cp = cos(pa), sp = sin(pa);
   lp = vec3(lp.x, lp.y * cp + lp.z * sp, -lp.y * sp + lp.z * cp);
-  float scale = 0.34 + kind * 0.15;
+  float scale = 0.42 + kind * 0.15;
   vec3 rp = vec3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c) * scale;
   vec3 world = iPos + rp;
-  vWorld = world; vKind = kind; vWing = wing; vTone = aWing.y;
+  vWorld = world; vKind = kind; vWing = wing; vTone = aWing.y; vUv = aUv;
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
 
@@ -1066,122 +1117,33 @@ const FS_BIRDS = `#version 300 es
 precision highp float;
 in vec3 vWorld;
 in float vKind, vWing, vTone;
+in vec2 vUv;
 out vec4 o;
+uniform sampler2D uBirdTex;
 uniform vec3 uCamPos, uSkyAmb;
 uniform float uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 void main(){
-  // Three readable silhouettes: dark swifts, pale gulls with grey wings, brown soaring raptors.
+  // Three readable species: dark swifts, pale gulls with grey wings, warm brown soaring raptors.
   vec3 swiftC = mix(vec3(0.040, 0.046, 0.064), vec3(0.40, 0.41, 0.45), smoothstep(0.45, 0.95, vTone) * 0.55);
   vec3 gullC = mix(vec3(0.36, 0.40, 0.45), vec3(0.78, 0.80, 0.83), smoothstep(0.30, 0.72, vTone));
   vec3 hawkC = mix(vec3(0.24, 0.16, 0.095), vec3(0.58, 0.45, 0.28), smoothstep(0.30, 0.90, vTone) * 0.85);
   vec3 base = vKind < 0.5 ? swiftC : (vKind < 1.5 ? gullC : hawkC);
-  // Soft wing-tip highlight and belly bounce keep them from reading as black cutouts.
-  base *= 1.0 + 0.22 * smoothstep(0.55, 1.0, vWing);
+  if (vUv.x >= 0.0) {
+    vec4 t = texture(uBirdTex, vec2(clamp(vUv.x, 0.01, 0.49), clamp(vUv.y, 0.01, 0.99)));
+    if (t.a < 0.30) discard;
+    vec3 speciesTint = vKind < 0.5 ? vec3(0.30, 0.32, 0.38) : (vKind < 1.5 ? vec3(0.80, 0.83, 0.86) : vec3(1.0, 0.76, 0.50));
+    // White wing bars on gulls, dark shoulders on swifts.
+    base = t.rgb * speciesTint;
+  }
+  base *= 1.0 + 0.20 * smoothstep(0.55, 1.0, vWing);
   float sunAmt = clamp(uSunDir.y * 1.3 + 0.2, 0.18, 1.0);
   vec3 col = base * (uSkyAmb * 0.85 + uSunColor * (0.10 + 0.16 * sunAmt) * (0.55 + 0.45 * vTone));
   float dist = length(vWorld - uCamPos);
   float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf) * 1.25);
-  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.88));
-  o = vec4(col, 1.0);
-}`;
-
-const VS_GRASS = `#version 300 es
-layout(location=0) in vec3 aBlade;
-uniform mat4 uViewProj, uLightVP;
-uniform sampler2D uHeightTex, uRoadTex;
-uniform vec3 uCamPos;
-uniform float uSize, uWaterLevel, uSnowLine, uTime, uGridN, uCell, uRadius, uFar;
-out vec3 vWorld, vNormal;
-out float vH, vVar, vFlower;
-out vec4 vShadow;
-float h11(float n){ return fract(sin(n) * 43758.5453); }
-void main(){
-  float id = float(gl_InstanceID);
-  float gx = mod(id, uGridN);
-  float gz = floor(id / uGridN);
-  vec2 camCell = floor(uCamPos.xz / uCell);
-  vec2 ccell = camCell + vec2(gx - floor(uGridN * 0.5), gz - floor(uGridN * 0.5));
-  vec2 wpos2 = (ccell + 0.5) * uCell;
-  float seed = ccell.x * 127.1 + ccell.y * 311.7;
-  float r1 = h11(seed + 0.7), r2 = h11(seed + 3.1), r3 = h11(seed + 5.3), r4 = h11(seed + 9.7);
-  wpos2 += (vec2(r1, r2) - 0.5) * uCell * 0.95;
-  vec2 d = wpos2 - uCamPos.xz;
-  float dist = length(d);
-  float inside = step(dist, uRadius);
-  if (uFar > 0.5) inside *= step(6.4, dist);
-  vec2 huv = wpos2 / uSize + 0.5;
-  float ground = textureLod(uHeightTex, clamp(huv, 0.001, 0.999), 0.0).r;
-  float inWorld = step(0.002, huv.x) * step(huv.x, 0.998) * step(0.002, huv.y) * step(huv.y, 0.998);
-  vec3 road = textureLod(uRoadTex, clamp(huv, 0.001, 0.999), 0.0).rgb;
-  float roadCut = 1.0 - smoothstep(0.15, 0.55, road.b);
-  float ok = inside * inWorld * roadCut
-    * smoothstep(uWaterLevel + 0.22, uWaterLevel + 0.85, ground)
-    * (1.0 - smoothstep(uSnowLine - 2.0, uSnowLine + 1.0, ground));
-  float fade = smoothstep(0.0, 1.6, uRadius - dist);
-  // Blades right at the lens are faded out so nothing ever fills the screen.
-  float camFade = smoothstep(0.65, 2.1, dist);
-  float clump = h11(floor(wpos2.x * 0.55) * 7.1 + floor(wpos2.y * 0.55) * 13.7);
-  float height = (0.12 + 0.25 * r3 + 0.11 * clump) * ok * fade * camFade * (1.0 + uFar * 0.28);
-  float width = (0.007 + 0.006 * r4) * ok * camFade * (1.0 + uFar * 1.25);
-  float ang = r1 * 6.2831;
-  float lean = 0.22 + 0.6 * r2;
-  float wind = sin(uTime * 1.9 + wpos2.x * 0.35 + wpos2.y * 0.28) * 0.5 + sin(uTime * 3.3 + wpos2.x * 0.9 + wpos2.y * 0.5) * 0.25;
-  float h = aBlade.y;
-  float bend = h * h;
-  float flower = (uFar < 0.5 && r4 > 0.952) ? 1.0 : 0.0;
-  vec3 up = vec3(sin(ang) * lean * (0.22 + 0.78 * bend) + wind * (0.14 + 0.36 * bend), 1.0, cos(ang) * lean * (0.22 + 0.78 * bend) + wind * (0.08 + 0.22 * bend));
-  vec3 side = vec3(cos(ang), 0.0, -sin(ang)) * width * (1.0 - h * 0.88);
-  if (flower > 0.5) side *= 1.0 + smoothstep(0.72, 0.98, h) * 2.6;
-  vec3 world = vec3(wpos2.x, ground - 0.02, wpos2.y) + side * aBlade.x + up * h * height;
-  vWorld = world; vH = h; vVar = r4; vFlower = flower;
-  vNormal = normalize(vec3(cos(ang) * 0.35, 1.0, -sin(ang) * 0.35));
-  vShadow = uLightVP * vec4(world + vec3(0.0, 0.06, 0.0), 1.0);
-  gl_Position = uViewProj * vec4(world, 1.0);
-}`;
-
-const FS_GRASS = `#version 300 es
-precision highp float;
-in vec3 vWorld, vNormal;
-in float vH, vVar, vFlower;
-in vec4 vShadow;
-out vec4 o;
-uniform sampler2D uShadow, uHeightTex;
-uniform vec3 uSkyAmb, uGroundAmb, uGrassCol, uCamPos;
-uniform float uFogDensity, uFogHeight, uWaterLevel, uSize;
-${GLSL_NOISE}
-${GLSL_SKY}
-${GLSL_CLOUD_SHADOW}
-${GLSL_TERRAIN_SHADOW}
-void main(){
-  vec3 N = normalize(vNormal);
-  vec3 V = normalize(uCamPos - vWorld);
-  vec3 proj = vShadow.xyz / vShadow.w * 0.5 + 0.5;
-  float sh = 1.0;
-  if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z < 1.0) {
-    sh = proj.z - 0.0014 <= texture(uShadow, proj.xy).r ? 1.0 : 0.0;
-  }
-  sh *= cloudShadow(vWorld) * terrainHorizon(vWorld + vec3(0.0, 0.2, 0.0), 36.0);
-  float patchN = vnoise(vWorld.xz * 0.11 + 4.0);
-  vec3 base = uGrassCol * (0.62 + 0.42 * vVar);
-  base = mix(base, base * vec3(1.24, 1.12, 0.74), smoothstep(0.42, 0.85, patchN) * 0.55);
-  base *= mix(0.42, 1.02, vH);
-  base *= 0.82 + 0.32 * vnoise(vWorld.xz * 24.0 + vVar * 30.0);
-  if (vFlower > 0.5 && vH > 0.72) {
-    float k = fract(vVar * 37.0);
-    vec3 petal = k < 0.4 ? vec3(0.96, 0.94, 0.84) : (k < 0.75 ? vec3(0.96, 0.78, 0.24) : vec3(0.72, 0.55, 0.92));
-    base = mix(base, petal, smoothstep(0.72, 0.86, vH));
-  }
-  float ndl = max(dot(N, uSunDir), 0.0) * 0.6 + 0.4;
-  vec3 col = base * (uSunColor * ndl * sh * 0.84 + uSkyAmb * 0.42 + uGroundAmb * 0.32);
-  col += base * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.28 * sh;
-  col += base * uSunColor * 0.08 * vH * sh;
-  float dist = length(vWorld - uCamPos);
-  float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
-  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
-  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.9));
+  col = mix(col, skyFog(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.88));
   o = vec4(col, 1.0);
 }`;
 
@@ -1209,16 +1171,6 @@ void main(){
     vec3 side = normalize(vec3(uCamRight.x, 0.0, uCamRight.z) + vec3(0.0001, 0.0, 0.0));
     vec3 world = center + side * c.x * size * grow + vec3(0.0, 1.0, 0.0) * c.y * size * grow * 1.15;
     vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(rise, iMisc.y, mode, iMisc.w);
-    gl_Position = uViewProj * vec4(world, 1.0);
-  } else if (mode < 2.5) {
-    // Fireflies: slow wandering drift and a soft pulsing blink over water and forest edges.
-    float ph = iMisc.y * 6.2831 + iMisc.z * 11.0;
-    center.x += sin(uTime * 0.55 + ph) * 1.8 + sin(uTime * 1.25 + ph * 2.0) * 0.45;
-    center.z += cos(uTime * 0.48 + ph * 1.3) * 1.8 + cos(uTime * 1.05 + ph) * 0.40;
-    center.y += sin(uTime * 0.90 + ph * 1.7) * 0.65 + sin(uTime * 2.1 + ph) * 0.18;
-    float blink = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(uTime * (1.6 + iMisc.z * 1.7) + ph * 3.0), 3.0);
-    vec3 world = center + (uCamRight * c.x + uCamUp * c.y) * size * (0.8 + 0.3 * blink);
-    vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(blink, iMisc.y, mode, iMisc.w);
     gl_Position = uViewProj * vec4(world, 1.0);
   } else {
     vec3 world = center + uCamRight * c.x * size + uCamUp * c.y * size;
@@ -1262,11 +1214,9 @@ uniform sampler2D uGlowTex;
 uniform float uGlow;
 void main(){
   float g = texture(uGlowTex, vUv).a;
-  float ff = step(1.5, vMisc.z);
-  float k = uGlow * vMisc.w * mix(1.0, vMisc.x, ff);
+  float k = uGlow * vMisc.w;
   if (k < 0.01) discard;
-  vec3 col = mix(vec3(1.0, 0.62, 0.28) * 1.15, vec3(0.66, 1.0, 0.34) * 2.4, ff);
-  o = vec4(col * g * k, 1.0);
+  o = vec4(vec3(1.0, 0.62, 0.28) * 1.15 * g * k, 1.0);
 }`;
 
 const VS_WATER = `#version 300 es
@@ -1340,7 +1290,7 @@ void main(){
   // Sun specular streak (GGX-ish tight lobe).
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(N, H), 0.0);
-  float spec = pow(ndh, 1200.0) * 26.0 + pow(ndh, 420.0) * 0.05 + pow(ndh, 90.0) * 0.012;
+  float spec = pow(ndh, 1200.0) * 17.0 + pow(ndh, 420.0) * 0.04 + pow(ndh, 90.0) * 0.010;
 
   vec3 shallow = uWaterCol * 1.15 + vec3(0.012, 0.045, 0.045);
   vec3 deep = uWaterCol * 0.35 + vec3(0.008, 0.028, 0.038);
@@ -1353,7 +1303,7 @@ void main(){
   // Sun glint: tight specular streak plus a sparkle layer that twinkles across wave crests.
   float spN = vnoise(vPos.xz * 4.2 + vec2(uTime * 0.55, -uTime * 0.75));
   float glint = pow(max(0.0, spN - 0.58) * 2.4, 4.0) * pow(max(ndh, 0.0), 90.0);
-  spec += glint * 30.0;
+  spec += glint * 17.0;
   vec3 col = mix(body, refl, fres) + uSunColor * spec * smoothstep(0.0, 0.15, uSunDir.y) * clamp(0.25 + 2.2 * fres, 0.25, 1.0);
   // Layered shoreline foam: animated lace bands rolling toward the beach.
   float shore = 1.0 - smoothstep(0.0, 0.34, depth);
@@ -1368,7 +1318,7 @@ void main(){
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
-  vec3 fogCol = skyColor(vdir);
+  vec3 fogCol = skyFog(vdir);
   col = mix(col, fogCol, clamp(fog, 0.0, 0.96));
   // Depth-based clarity: clear shallows over the sand, fully opaque once deeper than ~0.85 m.
   // Deep water never reveals the submerged terrain mesh, so its square rim cannot show through.
@@ -1505,7 +1455,7 @@ void main(){
     float hg = (1.0 - g * g) / (12.566 * pow(max(1.0 + g * g - 2.0 * g * cosSun, 0.02), 1.5));
     hg = min(hg, 1.1);
     vec3 scatterColor = uSunColor * (0.14 + hg * 0.50) + uHorizon * 0.24;
-    float dens = uFogDensity * 3.2;
+    float dens = uFogDensity * 2.2;
     for (int i = 0; i < 5; i++) {
       float t = startT + float(i) * stepLen;
       if (t > maxDist) break;
@@ -1515,7 +1465,7 @@ void main(){
     }
     float T = exp(-optical);
     // Height fog dims contrast with distance; in-scatter is kept gentle so low sun never washes the frame white.
-    col = col * mix(1.0, T, 0.50) + scatterColor * (1.0 - T) * 0.075;
+    col = col * mix(1.0, T, 0.45) + scatterColor * (1.0 - T) * 0.055;
   }
 
   col *= mix(0.48, 1.0, texture(uAO, vUv).r);
@@ -1606,7 +1556,6 @@ const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
 const progBirds = program(VS_BIRDS, FS_BIRDS);
 const progSmoke = program(VS_FX, FS_SMOKE);
 const progGlow = program(VS_FX, FS_GLOW);
-const progGrass = program(VS_GRASS, FS_GRASS);
 const progWater = program(VS_WATER, FS_WATER);
 const progAO = program(VS_FULL, FS_AO);
 const progBright = program(VS_FULL, FS_BRIGHT);
@@ -1625,108 +1574,177 @@ const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN', 
 let foliageTex = [null, null];
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 function makeFoliageTexture(kind) {
-  const size = 512;
+  const size = 1024;
   const cv = document.createElement('canvas'); cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, size, size);
   let seed = kind === 0 ? 987654321 : 123456789;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough: drooping woody sprays with dense, individually lit needles.
+    // Conifer bough spray: drooping woody stems with dense, individually lit 1K needles.
     const boughs = 12;
     for (let b = 0; b < boughs; b++) {
-      const y0 = 0.03 + b * 0.080;
+      const y0 = 0.035 + b * 0.078;
       const dir = b % 2 === 0 ? 1 : -1;
-      const reach = 0.30 + b * 0.017;
-      // Soft shadow pass under each bough gives the spray depth.
-      for (let i = 0; i < 260; i++) {
+      const reach = 0.30 + b * 0.015;
+      // soft shadow pass under each bough for depth
+      for (let i = 0; i < 420; i++) {
         const t = Math.pow(rnd(), 0.72);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.06;
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.055;
         const py = y0 + 0.065 * t + 0.026 + (rnd() - 0.5) * 0.045;
-        ctx.strokeStyle = `rgba(18,40,22,${0.30 + rnd() * 0.25})`;
-        ctx.lineWidth = 2.0 + rnd() * 2.2;
+        ctx.strokeStyle = `rgba(14,34,18,${0.26 + rnd() * 0.26})`;
+        ctx.lineWidth = 3.0 + rnd() * 3.2;
         ctx.beginPath(); ctx.moveTo(px * size, py * size);
-        ctx.lineTo((px + dir * (0.03 + rnd() * 0.05)) * size, (py + (rnd() - 0.3) * 0.05) * size);
+        ctx.lineTo((px + dir * (0.028 + rnd() * 0.045)) * size, (py + (rnd() - 0.3) * 0.045) * size);
         ctx.stroke();
       }
-      ctx.strokeStyle = 'rgba(104,84,62,0.95)'; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(98,78,56,0.96)'; ctx.lineWidth = 5.2; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(size * 0.5, y0 * size);
-      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 8, size * (0.5 + dir * reach), (y0 + 0.068) * size);
+      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 16, size * (0.5 + dir * reach), (y0 + 0.066) * size);
       ctx.stroke();
-      for (let w = 0; w < 6; w++) {
-        const t = 0.20 + w * 0.14;
-        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.068 * t * size;
-        ctx.lineWidth = 1.7;
-        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 13 + (rnd() - 0.5) * 10, sy0 + 17 + rnd() * 11); ctx.stroke();
+      for (let w = 0; w < 8; w++) {
+        const t = 0.16 + w * 0.11;
+        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.066 * t * size;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 24 + (rnd() - 0.5) * 18, sy0 + 30 + rnd() * 20); ctx.stroke();
       }
-      for (let i = 0; i < 760; i++) {
-        const t = Math.pow(rnd(), 0.70);
+      for (let i = 0; i < 1050; i++) {
+        const t = Math.pow(rnd(), 0.68);
         const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.060;
-        const py = y0 + 0.068 * t + 0.024 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.044;
-        const ang = Math.PI * 0.5 + dir * (0.20 + rnd() * 1.05);
-        const len = 0.013 + rnd() * 0.034;
-        const lit = (0.34 + 0.66 * Math.min(1, t * 1.18)) * (0.62 + rnd() * 0.52);
-        const gg = Math.floor(80 + lit * 132);
-        ctx.strokeStyle = `rgba(${Math.floor(gg * 0.86)},${gg + 8},${Math.floor(gg * 0.74)},${0.72 + rnd() * 0.28})`;
-        ctx.lineWidth = 1.1 + rnd() * 1.7;
+        const py = y0 + 0.066 * t + 0.024 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.044;
+        const ang = Math.PI * 0.5 + dir * (0.18 + rnd() * 1.08);
+        const len = 0.017 + rnd() * 0.040;
+        const lit = (0.32 + 0.68 * Math.min(1, t * 1.18)) * (0.60 + rnd() * 0.55);
+        const gg = Math.floor(70 + lit * 116);
+        ctx.strokeStyle = `rgba(${Math.floor(gg * 0.82)},${gg + 6},${Math.floor(gg * 0.70)},${0.74 + rnd() * 0.26})`;
+        ctx.lineWidth = 1.7 + rnd() * 2.5;
         ctx.beginPath(); ctx.moveTo(px * size, py * size);
         ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
         ctx.stroke();
-        if (rnd() > 0.72) {
-          // Sun-catching needle tip.
-          ctx.strokeStyle = `rgba(${Math.floor(gg * 1.08)},${gg + 44},${Math.floor(gg * 0.80)},0.78)`;
-          ctx.lineWidth = 1.0;
-          ctx.beginPath(); ctx.moveTo((px + Math.cos(ang) * len * 0.55) * size, (py + Math.sin(ang) * len * 0.55) * size);
+        if (rnd() > 0.66) {
+          ctx.strokeStyle = `rgba(${Math.floor(gg * 1.06)},${gg + 38},${Math.floor(gg * 0.78)},0.80)`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo((px + Math.cos(ang) * len * 0.50) * size, (py + Math.sin(ang) * len * 0.50) * size);
           ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size); ctx.stroke();
         }
       }
     }
   } else {
-    // Broadleaf spray: clusters of pointed, lobed leaves with a dark core, mid greens and sunlit tips.
+    // Broadleaf spray: arching branchlets carrying distinct pointed leaves (halves, midribs, soft outlines).
     const leaf = (x, y, L, W, ang, lit, warm) => {
-      const r0 = Math.floor(38 + lit * 62 + warm * 28), g0 = Math.floor(70 + lit * 96), b0 = Math.floor(24 + lit * 42);
+      const r0 = Math.floor(30 + lit * 58 + warm * 30), g0 = Math.floor(72 + lit * 84), b0 = Math.floor(24 + lit * 36);
       L *= size; W *= size;
       ctx.save(); ctx.translate(x * size, y * size); ctx.rotate(ang);
-      ctx.fillStyle = `rgba(${r0},${g0},${b0},${0.90 + rnd() * 0.10})`;
+      // lower (shaded) half
+      ctx.fillStyle = `rgba(${r0},${g0},${b0},${0.93 + rnd() * 0.07})`;
       ctx.beginPath(); ctx.moveTo(-L, 0);
-      ctx.quadraticCurveTo(-L * 0.15, -W, L, 0); ctx.quadraticCurveTo(-L * 0.15, W, -L, 0); ctx.fill();
-      // upper half catches light
-      ctx.fillStyle = `rgba(${r0 + 38},${g0 + 34},${b0 + 14},${0.55 + lit * 0.35})`;
+      ctx.quadraticCurveTo(-L * 0.10, W, L, 0); ctx.quadraticCurveTo(-L * 0.15, W * 0.62, -L, 0); ctx.fill();
+      // upper half catches the light
+      ctx.fillStyle = `rgba(${Math.min(255, r0 + 28)},${Math.min(255, g0 + 26)},${b0 + 12},${0.94 + rnd() * 0.06})`;
       ctx.beginPath(); ctx.moveTo(-L, 0);
-      ctx.quadraticCurveTo(-L * 0.15, -W, L, 0); ctx.quadraticCurveTo(-L * 0.10, -W * 0.22, -L, 0); ctx.fill();
-      ctx.strokeStyle = `rgba(${Math.floor(r0 * 0.58)},${Math.floor(g0 * 0.62)},${Math.floor(b0 * 0.52)},0.50)`; ctx.lineWidth = 0.9; ctx.stroke();
-      // midrib
-      ctx.strokeStyle = `rgba(${r0 + 54},${g0 + 48},${b0 + 24},0.50)`; ctx.lineWidth = 1.1;
-      ctx.beginPath(); ctx.moveTo(-L * 0.92, 0); ctx.lineTo(L * 0.86, 0); ctx.stroke();
+      ctx.quadraticCurveTo(-L * 0.12, -W, L, 0); ctx.quadraticCurveTo(-L * 0.15, -W * 0.62, -L, 0); ctx.fill();
+      // sunlit rim along the top edge
+      ctx.strokeStyle = `rgba(${Math.min(255, r0 + 56)},${Math.min(255, g0 + 46)},${b0 + 22},${0.35 + lit * 0.30})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(-L * 0.94, 0); ctx.quadraticCurveTo(-L * 0.12, -W, L * 0.96, 0); ctx.stroke();
+      // soft dark outline + midrib
+      ctx.strokeStyle = `rgba(${Math.floor(r0 * 0.52)},${Math.floor(g0 * 0.58)},${Math.floor(b0 * 0.50)},0.46)`; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(-L, 0);
+      ctx.quadraticCurveTo(-L * 0.10, W, L, 0); ctx.quadraticCurveTo(-L * 0.12, -W, -L, 0); ctx.stroke();
+      ctx.strokeStyle = `rgba(${r0 + 52},${g0 + 46},${b0 + 20},0.55)`; ctx.lineWidth = 1.7;
+      ctx.beginPath(); ctx.moveTo(-L * 0.94, 0); ctx.lineTo(L * 0.90, 0); ctx.stroke();
       ctx.restore();
     };
-    const clusters = 17;
-    for (let c = 0; c < clusters; c++) {
-      const ca = (c / clusters) * Math.PI * 2 + rnd() * 0.5, cr = Math.pow((c + 0.5) / clusters, 0.60) * 0.345;
-      const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.92;
-      const core = Math.min(1, cr / 0.33);
-      // twig fan inside the spray
-      ctx.strokeStyle = 'rgba(60,46,30,0.46)'; ctx.lineWidth = 2.0; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(size * 0.5, size * 0.5); ctx.lineTo(cx * size, cy * size); ctx.stroke();
-      const nLeaves = 108;
-      for (let i = 0; i < nLeaves; i++) {
-        const r = Math.pow(rnd(), 0.58) * 0.112, a = rnd() * Math.PI * 2;
-        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.92;
-        const ang = a + (rnd() - 0.5) * 1.5 + Math.PI * 0.5;
-        const L = 0.019 + rnd() * 0.019, W = 0.0095 + rnd() * 0.009;
-        const lit = clamp01((0.28 + 0.72 * core) * (0.55 + rnd() * 0.62) * (0.72 + 0.28 * Math.max(0, Math.cos(a - 0.9))));
-        leaf(x, y, L, W, ang, lit, rnd() > 0.88 ? 1 : 0);
+    // woody twigs radiating from the spray centre
+    ctx.lineCap = 'round';
+    const sprays = 16;
+    const tips = [];
+    for (let sp = 0; sp < sprays; sp++) {
+      const a = (sp / sprays) * Math.PI * 2 + rnd() * 0.35;
+      const endR = 0.215 + rnd() * 0.155;
+      const bend = (rnd() - 0.5) * 0.5;
+      const x0 = 0.5 + Math.cos(a) * 0.02, y0 = 0.5 + Math.sin(a) * 0.02;
+      const x1 = 0.5 + Math.cos(a + bend * 0.35) * endR * 0.55, y1 = 0.5 + Math.sin(a + bend * 0.35) * endR * 0.55;
+      const x2 = 0.5 + Math.cos(a + bend * 0.55) * endR, y2 = 0.5 + Math.sin(a + bend * 0.55) * endR;
+      ctx.strokeStyle = 'rgba(62,46,28,0.72)'; ctx.lineWidth = 3.6;
+      ctx.beginPath(); ctx.moveTo(x0 * size, y0 * size); ctx.quadraticCurveTo(x1 * size, y1 * size, x2 * size, y2 * size); ctx.stroke();
+      tips.push([x2, y2, a, endR]);
+      // paired leaves along the twig
+      const pairs = 9 + Math.floor(rnd() * 5);
+      for (let k = 0; k < pairs; k++) {
+        const t = 0.28 + (k / pairs) * 0.72;
+        const q = 1 - t;
+        const bx = q * q * x0 + 2 * q * t * x1 + t * t * x2, by = q * q * y0 + 2 * q * t * y1 + t * t * y2;
+        const side = k % 2 === 0 ? 1 : -1;
+        const la = a + side * (0.78 + rnd() * 0.34);
+        const lit = clamp01((0.32 + 0.68 * endR / 0.35) * (0.56 + rnd() * 0.58) * (0.74 + 0.26 * t));
+        const L = 0.030 + rnd() * 0.028, W = 0.014 + rnd() * 0.011;
+        leaf(bx + Math.cos(la) * L * 0.85, by + Math.sin(la) * L * 0.85, L, W, la, lit, rnd() > 0.90 ? 1 : 0);
       }
-      // crisp outer leaves break up the silhouette edge
-      for (let i = 0; i < 20; i++) {
-        const a = rnd() * Math.PI * 2, r = 0.092 + rnd() * 0.032;
-        leaf(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.92, 0.022 + rnd() * 0.016, 0.010 + rnd() * 0.008, a, 0.58 + rnd() * 0.42, 0);
-      }
+      // terminal leaf at each twig tip
+      leaf(x2, y2, 0.034 + rnd() * 0.024, 0.015 + rnd() * 0.011, a + (rnd() - 0.5) * 0.5, 0.68 + rnd() * 0.32, rnd() > 0.86 ? 1 : 0);
+    }
+    // crisp stray leaves break up the outer silhouette
+    for (let i = 0; i < 68; i++) {
+      const a = rnd() * Math.PI * 2, r = 0.265 + rnd() * 0.125;
+      leaf(0.5 + Math.cos(a) * r, 0.5 + Math.sin(a) * r, 0.034 + rnd() * 0.026, 0.015 + rnd() * 0.011, a + (rnd() - 0.5) * 0.9, 0.58 + rnd() * 0.42, rnd() > 0.86 ? 1 : 0);
     }
   }
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
+// Woodland fern clump (512²): arching fronds with paired leaflets, used by forest understory cards.
+let fernTex = null;
+function makeFernTexture() {
+  const S = 512;
+  const cv = document.createElement('canvas'); cv.width = cv.height = S;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, S, S);
+  let seed = 55443322;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  const fronds = 9;
+  for (let f = 0; f < fronds; f++) {
+    const spread = ((f / (fronds - 1)) - 0.5) * 2.0;
+    const lean = spread * 0.95 + (rnd() - 0.5) * 0.25;
+    const length = (0.62 + rnd() * 0.30) * S;
+    const x0 = S * 0.5 + spread * 14, y0 = S - 8;
+    const x1 = x0 + lean * length * 0.34, y1 = y0 - length * 0.62;
+    const x2 = x0 + lean * length * 0.78, y2 = y0 - length * (0.86 + 0.10 * (1 - Math.abs(spread)));
+    ctx.strokeStyle = 'rgba(58,86,38,0.92)'; ctx.lineWidth = 4.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(x1, y1, x2, y2); ctx.stroke();
+    const pinnae = 19;
+    for (let k = 1; k <= pinnae; k++) {
+      const t = k / (pinnae + 0.5);
+      const q = 1 - t;
+      const bx = q * q * x0 + 2 * q * t * x1 + t * t * x2, by = q * q * y0 + 2 * q * t * y1 + t * t * y2;
+      const dx = 2 * q * (x1 - x0) + 2 * t * (x2 - x1), dy = 2 * q * (y1 - y0) + 2 * t * (y2 - y1);
+      const ta = Math.atan2(dy, dx);
+      const len = (1.0 - t * 0.82) * (36 + rnd() * 12) * (0.78 + 0.28 * Math.abs(spread));
+      const lit = 0.35 + 0.55 * t + rnd() * 0.25;
+      for (const sd of [-1, 1]) {
+        const la = ta + sd * (1.08 + (rnd() - 0.5) * 0.2);
+        const mx = bx + Math.cos(la) * len * 0.55, my = by + Math.sin(la) * len * 0.55;
+        const ex = bx + Math.cos(la) * len, ey = by + Math.sin(la) * len;
+        ctx.strokeStyle = `rgba(${Math.floor(40 + lit * 44)},${Math.floor(84 + lit * 68)},${Math.floor(30 + lit * 30)},0.95)`;
+        ctx.lineWidth = 3.4 + rnd() * 2.4; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(mx, my, ex, ey); ctx.stroke();
+        ctx.strokeStyle = `rgba(${Math.floor(86 + lit * 54)},${Math.floor(132 + lit * 64)},${Math.floor(58 + lit * 34)},0.55)`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ex, ey); ctx.stroke();
+      }
+    }
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -2460,6 +2478,10 @@ function pushGable(out, baseY, w, d, rise, roofMat, gableMat, trimMat, overhang)
   const ow = hw + overhang, od = hd + overhang, eaveY = baseY - 0.14;
   pushQuad(out, [-ow, eaveY, -od], [-ow, eaveY, od], [0, ridgeY, od], [0, ridgeY, -od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
   pushQuad(out, [ow, eaveY, od], [ow, eaveY, -od], [0, ridgeY, -od], [0, ridgeY, od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  // Timber soffit boards under the roof (seen from below/eaves instead of a dark back-facing slab).
+  const soffitY = eaveY - 0.055, soffitRidge = ridgeY - 0.055;
+  pushQuad(out, [-ow, soffitY, -od], [0, soffitRidge, -od], [0, soffitRidge, od], [-ow, soffitY, od], trimMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushQuad(out, [ow, soffitY, -od], [ow, soffitY, od], [0, soffitRidge, od], [0, soffitRidge, -od], trimMat, [0, 0], [0, 1], [1, 1], [1, 0]);
   pushBox(out, 0, ridgeY + 0.03, 0, 0.16, 0.14, od * 2 + 0.08, trimMat);
 }
 function pushDwelling(out, w, d, baseH, wallH, rise, overhang, roofMat, opts = {}) {
@@ -2535,30 +2557,41 @@ function buildPropGeos() {
   for (let t = 0; t < cTiers; t++) {
     const frac = t / (cTiers - 1);
     const cy = 1.45 + frac * 7.05;
-    const halfW = (2.55 - frac * 1.92) * (1.0 + 0.08 * Math.sin(t * 2.1));
-    const halfH = 1.06 - frac * 0.44;
-    for (let k = 0; k < 3; k++) {
-      const a = (k / 3) * Math.PI + t * 0.62;
+    const halfW = (2.45 - frac * 1.86) * (1.0 + 0.07 * Math.sin(t * 2.1));
+    const halfH = 1.00 - frac * 0.42;
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI + t * 0.55;
       const tx = Math.cos(a), tz = Math.sin(a);
       pushQuad(g, [-tx * halfW, cy - halfH, -tz * halfW], [tx * halfW, cy - halfH, tz * halfW],
         [tx * halfW, cy + halfH, tz * halfW], [-tx * halfW, cy + halfH, -tz * halfW], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
   geos[0] = makeGeo(g);
-  // --- Broadleaf (near): trunk + 7 crossed leaf clusters ---
+  // --- Broadleaf (near): sturdy trunk with root flare, radial boughs and a full rounded leaf crown ---
   g = [];
-  cylinderGeo(g, 0, 0.7, 0.30, 0.19, 7, 0);
-  cylinderGeo(g, 0.7, 2.6, 0.19, 0.085, 7, 0);
-  branchGeo(g, [0, 1.7, 0], [1.35, 3.6, 0.35], 0.11, 0.045, 5, 0);
-  branchGeo(g, [0, 1.9, 0], [-1.25, 3.7, -0.4], 0.11, 0.045, 5, 0);
-  branchGeo(g, [0, 2.3, 0], [0.25, 5.0, -0.3], 0.10, 0.04, 5, 0);
-  const bClusters = [[0, 4.7, 0, 1.9], [1.45, 3.9, 0.4, 1.6], [-1.35, 4.0, -0.45, 1.55], [0.2, 5.6, -0.3, 1.5], [-0.3, 3.3, 1.3, 1.35], [1.0, 4.8, -1.0, 1.35], [-1.2, 4.9, 0.9, 1.3], [0.9, 5.5, 0.7, 1.25]];
+  cylinderGeo(g, 0, 1.0, 0.42, 0.27, 8, 0);
+  cylinderGeo(g, 1.0, 3.6, 0.27, 0.12, 7, 0);
+  for (const [rx, rz] of [[0.56, 0.15], [-0.48, 0.34], [-0.14, -0.56], [0.34, -0.42]]) {
+    branchGeo(g, [rx * 0.45, 0.58, rz * 0.45], [rx, 0.02, rz], 0.13, 0.06, 5, 0);
+  }
+  branchGeo(g, [0, 2.85, 0], [1.55, 4.25, 0.50], 0.14, 0.05, 5, 0);
+  branchGeo(g, [0, 2.95, 0], [-1.50, 4.30, -0.45], 0.14, 0.05, 5, 0);
+  branchGeo(g, [0, 2.75, 0], [0.30, 4.05, -1.45], 0.13, 0.05, 5, 0);
+  branchGeo(g, [0, 2.80, 0], [-0.30, 4.25, 1.42], 0.13, 0.045, 5, 0);
+  branchGeo(g, [0.03, 3.35, 0], [0.15, 5.70, -0.10], 0.12, 0.05, 5, 0);
+  branchGeo(g, [0.02, 3.10, 0], [1.15, 5.35, 0.28], 0.09, 0.035, 5, 0);
+  branchGeo(g, [0.0, 3.15, 0], [-1.15, 5.30, -0.25], 0.09, 0.035, 5, 0);
+  const bClusters = [[0.10, 5.55, -0.05, 1.72], [1.55, 4.42, 0.52, 1.58], [-1.50, 4.48, -0.46, 1.58], [0.30, 4.20, -1.42, 1.50],
+    [-0.32, 4.38, 1.40, 1.50], [1.25, 5.38, 0.34, 1.42], [-1.22, 5.32, -0.32, 1.42], [0.92, 3.62, 0.95, 1.30],
+    [-0.98, 3.66, -0.98, 1.30], [1.78, 3.70, -0.28, 1.22], [-1.72, 3.74, 0.25, 1.22], [0.30, 6.42, -0.25, 1.25],
+    [-0.42, 5.95, 0.52, 1.22]];
   for (let c = 0; c < bClusters.length; c++) {
     const [cx, cy, cz, rr] = bClusters[c];
     for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI / 3 + c * 0.65;
+      const a = k * Math.PI / 3 + c * 0.81;
       const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
-      pushQuad(g, [cx - dx, cy - rr, cz - dz], [cx + dx, cy - rr, cz + dz], [cx + dx, cy + rr, cz + dz], [cx - dx, cy + rr, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
+      const tilt = Math.sin(c * 1.7) * 0.16;
+      pushQuad(g, [cx - dx, cy - rr + tilt * 0.2, cz - dz], [cx + dx, cy - rr + tilt * 0.2, cz + dz], [cx + dx, cy + rr + tilt, cz + dz], [cx - dx, cy + rr + tilt, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
   geos[1] = makeGeo(g);
@@ -2568,8 +2601,8 @@ function buildPropGeos() {
   // Hillside grass clump: two crossed alpha cards.
   g = [];
   for (let k = 0; k < 2; k++) {
-    const a = (k / 2) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
-    pushQuad(g, [-tx * 0.55, 0.0, -tz * 0.55], [tx * 0.55, 0.0, tz * 0.55], [tx * 0.55, 0.8, tz * 0.55], [-tx * 0.55, 0.8, -tz * 0.55], 17, [0, 1], [1, 1], [1, 0], [0, 0]);
+    const a = (k / 2) * Math.PI + 0.17; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.26, 0.0, -tz * 0.26], [tx * 0.26, 0.0, tz * 0.26], [tx * 0.48, 1.02, tz * 0.48], [-tx * 0.48, 1.02, -tz * 0.48], 17, [0, 1], [1, 1], [1, 0], [0, 0]);
   }
   geos[4] = makeGeo(g);
   // Far LOD trees: three crossed silhouette cards (6 tris).
@@ -2714,14 +2747,15 @@ function buildPropGeos() {
   branchGeo(g, [0.05, 2.9, 0], [1.55, 4.5, 0.45], 0.14, 0.05, 5, 0);
   branchGeo(g, [0.02, 3.1, 0], [-1.45, 4.55, -0.40], 0.14, 0.05, 5, 0);
   branchGeo(g, [0.06, 3.6, 0], [0.30, 6.0, -0.35], 0.12, 0.045, 5, 0);
-  const sClusters = [[0, 5.35, 0, 2.25], [1.65, 4.35, 0.45, 1.95], [-1.55, 4.45, -0.45, 1.95], [0.25, 6.35, -0.35, 1.8], [-0.35, 3.7, 1.55, 1.75], [1.15, 5.45, -1.15, 1.7], [-1.25, 5.5, 1.05, 1.65]];
+  const sClusters = [[0, 5.15, 0, 1.72], [1.58, 4.18, 0.42, 1.50], [-1.48, 4.25, -0.42, 1.50], [0.25, 6.08, -0.34, 1.46], [-0.32, 3.55, 1.50, 1.34],
+    [1.12, 5.24, -1.10, 1.34], [-1.20, 5.28, 1.02, 1.32], [1.90, 3.35, -0.20, 1.24], [-1.82, 3.42, 0.22, 1.24], [0.16, 3.80, -1.60, 1.26],
+    [0.88, 5.98, 0.62, 1.20], [-0.82, 5.88, -0.86, 1.18], [-1.97, 4.55, 0.55, 1.14]];
   for (let c = 0; c < sClusters.length; c++) {
     const [cx, cy, cz, rr] = sClusters[c];
     for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI / 3 + c * 0.55;
+      const a = k * Math.PI / 3 + c * 0.77;
       const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
-      // Canopy cards hang a little lower than wide to read as drooping willow sprays.
-      pushQuad(g, [cx - dx, cy - rr * 1.12, cz - dz], [cx + dx, cy - rr * 1.12, cz + dz], [cx + dx, cy + rr * 0.92, cz + dz], [cx - dx, cy + rr * 0.92, cz - dz], 23, [0, 1], [1, 1], [1, 0], [0, 0]);
+      pushQuad(g, [cx - dx, cy - rr * 1.22, cz - dz], [cx + dx, cy - rr * 1.22, cz + dz], [cx + dx, cy + rr * 0.88, cz + dz], [cx - dx, cy + rr * 0.88, cz - dz], 23, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
   geos[22] = makeGeo(g);
@@ -2743,7 +2777,7 @@ function buildPropGeos() {
   g = [];
   for (let k = 0; k < 3; k++) {
     const a = (k / 3) * Math.PI + 0.2; const tx = Math.cos(a), tz = Math.sin(a);
-    pushQuad(g, [-tx * 0.82, 0.04, -tz * 0.82], [tx * 0.82, 0.04, tz * 0.82], [tx * 0.82, 1.08, tz * 0.82], [-tx * 0.82, 1.08, -tz * 0.82], 21, [0.04, 0.96], [0.96, 0.96], [0.96, 0.04], [0.04, 0.04]);
+    pushQuad(g, [-tx * 0.92, 0.03, -tz * 0.92], [tx * 0.92, 0.03, tz * 0.92], [tx * 0.92, 1.10, tz * 0.92], [-tx * 0.92, 1.10, -tz * 0.92], 21, [0.03, 0.98], [0.97, 0.98], [0.97, 0.02], [0.03, 0.02]);
   }
   geos[26] = makeGeo(g);
 
@@ -2765,49 +2799,116 @@ function buildPropGeos() {
     }
   }
   geos[27] = makeGeo(g);
+
+  // --- World-fixed lush grass tussock (kind 28): three tapered cards, one per atlas variant ---
+  g = [];
+  for (let k = 0; k < 2; k++) {
+    const a = (k / 2) * Math.PI + 0.2; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.24, 0.0, -tz * 0.24], [tx * 0.24, 0.0, tz * 0.24], [tx * 0.47, 0.64, tz * 0.47], [-tx * 0.47, 0.64, -tz * 0.47], 30, [0.015, 1], [0.985, 1], [0.985, 0], [0.015, 0]);
+  }
+  geos[28] = makeGeo(g);
   return geos;
 }
 
 let propGeos = null;
-let grassVAO = null;
-let grassCount = 0;
 let birdVAO = null, birdCount = 0, birdInstBuf = null;
 const birdTmp = new Float32Array(BOIDS_N * 8);
+let birdAtlasTex = null;
+function makeBirdAtlasTexture() {
+  // Feathered wing card (512×256; wings sample the left 256 px half): secondary fan + fingered primaries.
+  const W = 512, H = 256;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  const feather = (x0, y0, x1, y1, w0, w1, tone, darkTip) => {
+    const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L, ny = dx / L;
+    // rounded tapered feather silhouette
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    const c0 = Math.round(150 + tone * 70), c1 = Math.round(198 + tone * 48);
+    g.addColorStop(0, `rgba(${c0},${c0 + 2},${c0 + 4},0.97)`);
+    g.addColorStop(0.72, `rgba(${c1},${c1 + 2},${c1 + 4},0.97)`);
+    if (darkTip > 0.01) g.addColorStop(Math.max(0.55, 1.0 - darkTip * 0.34), `rgba(${c1},${c1 + 2},${c1 + 4},0.97)`);
+    g.addColorStop(1, darkTip > 0.01 ? 'rgba(58,60,66,0.98)' : `rgba(${c1},${c1 + 2},${c1 + 4},0.97)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x0 + nx * w0, y0 + ny * w0);
+    ctx.quadraticCurveTo(x0 + dx * 0.42 + nx * w1, y0 + dy * 0.42 + ny * w1, x1, y1);
+    ctx.quadraticCurveTo(x0 + dx * 0.42 - nx * w1, y0 + dy * 0.42 - ny * w1, x0 - nx * w0, y0 - ny * w0);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(40,42,46,0.46)'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.strokeStyle = 'rgba(250,250,250,0.42)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - dx * 0.05, y1 - dy * 0.05); ctx.stroke();
+  };
+  // Secondaries: a neat fan of overlapping feathers from the arm to the trailing edge.
+  for (let i = 9; i >= 0; i--) {
+    const x = 26 + i * 14.5;
+    feather(x, 20 + i * 0.8, x + 13 + i * 0.8, 196 + i * 2.4, 8.5, 10.5, 0.35 + (i % 3) * 0.12, i === 0 ? 0.35 : 0.0);
+  }
+  // Primaries: longer fingered feathers fanning outward to the wingtip (creates the feathered silhouette).
+  for (let i = 6; i >= 0; i--) {
+    const x0 = 150 + i * 5.5, y0 = 26 + i * 5.5;
+    const x1 = 246 - i * 4.0, y1 = 58 + i * 17.5;
+    feather(x0, y0, x1, y1, 8.5, 11.0, 0.55 + (i % 2) * 0.15, 0.55 + (i === 6 ? 0.1 : 0.0));
+  }
+  // Leading-edge coverts (lighter shoulder blending into the body).
+  const g2 = ctx.createLinearGradient(0, 10, 190, 60);
+  g2.addColorStop(0, 'rgba(228,229,231,0.98)'); g2.addColorStop(1, 'rgba(186,188,192,0.88)');
+  ctx.fillStyle = g2;
+  ctx.beginPath(); ctx.moveTo(14, 34); ctx.quadraticCurveTo(90, 8, 178, 28);
+  ctx.quadraticCurveTo(130, 62, 46, 72); ctx.quadraticCurveTo(24, 58, 14, 34); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(60,62,68,0.30)'; ctx.lineWidth = 2; ctx.stroke();
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
 function buildBirdMesh() {
-  // Sculpted low-poly bird: diamond body, tail fan and two swept wings (local +z is forward).
+  // Sculpted low-poly bird: diamond body, tail fan and two 3-segment feathered wings (local +z forward).
   const verts = [];
-  const put = (p, wing, tone) => verts.push(p[0], p[1], p[2], wing, tone);
-  const tri = (a, b, c, wa, wb, wc, ta, tb, tc) => { put(a, wa, ta); put(b, wb, tb); put(c, wc, tc); };
-  const quad = (a, b, c, d, wa, wb, wc, wd, ta, tb, tc, td) => {
-    put(a, wa, ta); put(b, wb, tb); put(c, wc, tc);
-    put(a, wa, ta); put(c, wc, tc); put(d, wd, td);
+  const put = (p, wing, tone, uv) => verts.push(p[0], p[1], p[2], wing, tone, uv[0], uv[1]);
+  const tri = (a, b, c, wa, wb, wc, ta, tb, tc) => { put(a, wa, ta, [-1, -1]); put(b, wb, tb, [-1, -1]); put(c, wc, tc, [-1, -1]); };
+  const bodyQuad = (a, b, c, d, ta, tb, tc, td) => {
+    put(a, 0, ta, [-1, -1]); put(b, 0, tb, [-1, -1]); put(c, 0, tc, [-1, -1]);
+    put(a, 0, ta, [-1, -1]); put(c, 0, tc, [-1, -1]); put(d, 0, td, [-1, -1]);
   };
   const nose = [0, 0, 0.62], tailB = [0, 0, -0.46];
   const top = [0, 0.115, 0.02], bot = [0, -0.09, 0.02], left = [-0.11, 0.01, 0.02], right = [0.11, 0.01, 0.02];
-  // Body: four upper and four lower facets.
   tri(nose, right, top, 0, 0, 0, 0.45, 0.20, 0.10); tri(nose, top, left, 0, 0, 0, 0.45, 0.10, 0.20);
   tri(right, tailB, top, 0, 0, 0, 0.20, 0.25, 0.10); tri(top, tailB, left, 0, 0, 0, 0.10, 0.25, 0.20);
   tri(nose, bot, right, 0, 0, 0, 0.55, 0.88, 0.70); tri(nose, left, bot, 0, 0, 0, 0.55, 0.70, 0.88);
   tri(right, bot, tailB, 0, 0, 0, 0.70, 0.88, 0.60); tri(bot, left, tailB, 0, 0, 0, 0.88, 0.70, 0.60);
-  // Tail fan.
-  tri([0, 0.01, -0.40], [-0.25, 0.03, -0.88], [0.25, 0.03, -0.88], 0, 0, 0, 0.42, 0.58, 0.58);
-  // Wings: root -> mid -> swept tip, each side.
+  // Tail fan with slightly darker feather tips.
+  tri([0, 0.01, -0.40], [-0.26, 0.03, -0.88], [0.26, 0.03, -0.88], 0, 0, 0, 0.42, 0.62, 0.62);
+  tri([-0.26, 0.03, -0.88], [-0.08, 0.025, -0.95], [0.08, 0.025, -0.95], 0, 0, 0, 0.62, 0.52, 0.52);
+  tri([-0.26, 0.03, -0.88], [0.08, 0.025, -0.95], [0.26, 0.03, -0.88], 0, 0, 0, 0.62, 0.52, 0.62);
+  // Three-segment wing cards textured with the feather atlas (root -> elbow -> wrist -> fingered tip).
+  const rows = [[0.075, 0.19, -0.20, 0.0], [0.66, 0.17, -0.43, 0.48], [1.02, 0.05, -0.47, 0.74], [1.46, -0.15, -0.36, 1.0]];
   for (const sd of [-1, 1]) {
-    const rf = [sd * 0.085, 0.02, 0.17], rb = [sd * 0.085, 0.015, -0.21];
-    const mf = [sd * 0.60, 0.02, 0.10], mb = [sd * 0.60, 0.015, -0.43];
-    const tip = [sd * 1.34, 0.0, -0.24], tb = [sd * 0.94, 0.0, -0.47];
-    const tTone = 0.38 + (sd > 0 ? 0.02 : 0.0);
-    quad(rf, rb, mb, mf, 0.0, 0.0, 0.45, 0.45, tTone, tTone, tTone, tTone);
-    tri(mf, mb, tip, 0.45, 0.45, 1.0, tTone, tTone, tTone + 0.10);
-    tri(mb, tb, tip, 0.45, 0.80, 1.0, tTone, tTone - 0.06, tTone + 0.10);
+    for (let r = 0; r < rows.length - 1; r++) {
+      const [ax, afz, abz, aw] = rows[r], [bx, bfz, bbz, bw] = rows[r + 1];
+      const aF = [sd * ax, 0, afz], aB = [sd * ax, 0, abz], bF = [sd * bx, 0, bfz], bB = [sd * bx, 0, bbz];
+      const ua = 0.01 + aw * 0.48, ub = 0.01 + bw * 0.48;
+      // aF (lead, v=0), aB (trail, v=1), bB (trail), bF (lead)
+      put(aF, aw, 0.25, [ua, 0.02]); put(aB, aw, 0.40, [ua, 0.98]); put(bB, bw, 0.40, [ub, 0.98]);
+      put(aF, aw, 0.25, [ua, 0.02]); put(bB, bw, 0.40, [ub, 0.98]); put(bF, bw, 0.25, [ub, 0.02]);
+    }
   }
   const arr = new Float32Array(verts);
-  birdCount = arr.length / 5;
+  birdCount = arr.length / 7;
   birdVAO = gl.createVertexArray();
   gl.bindVertexArray(birdVAO);
   buffer(arr);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 20, 12);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 28, 12);
+  gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 28, 20);
   birdInstBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, birdInstBuf);
   gl.bufferData(gl.ARRAY_BUFFER, BOIDS_N * 8 * 4, gl.DYNAMIC_DRAW);
@@ -2816,49 +2917,32 @@ function buildBirdMesh() {
   gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 32, 24); gl.vertexAttribDivisor(3, 1);
   gl.bindVertexArray(null);
 }
-let grassFarVAO = null, grassFarCount = 0;
-function buildGrassBlade() {
-  const make = (rows, widths) => {
-    const verts = [];
-    for (let i = 0; i < rows.length; i++) verts.push(-widths[i], rows[i], 0, widths[i], rows[i], 0);
-    const idx = [];
-    for (let i = 0; i < rows.length - 1; i++) {
-      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
-      idx.push(a, b, d, a, d, c);
-    }
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    buffer(new Float32Array(verts)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-    buffer(new Uint16Array(idx), gl.ELEMENT_ARRAY_BUFFER);
-    gl.bindVertexArray(null);
-    return { vao, count: idx.length };
-  };
-  const near = make([0, 0.25, 0.5, 0.75, 1.0], [1.0, 0.9, 0.72, 0.44, 0.0]);
-  grassVAO = near.vao; grassCount = near.count;
-  const far = make([0, 1.0], [1.0, 0.0]);
-  grassFarVAO = far.vao; grassFarCount = far.count;
-}
-
-// Scattered hillside grass clumps (kind 4): crossed alpha cards break up distant slopes.
 function makeGrassClumpTexture() {
-  const W = 256, H = 256;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  // Lightweight far/mid hillside grass tuft (512², thin strokes, low alpha coverage keeps distant overdraw cheap).
+  const S = 512;
+  const cv = document.createElement('canvas'); cv.width = cv.height = S;
   const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
+  ctx.clearRect(0, 0, S, S);
   let seed = 24681357;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
-  for (let i = 0; i < 46; i++) {
-    const x0 = W * (0.22 + rnd() * 0.56), y0 = H;
-    const lean = (rnd() - 0.5) * 1.5;
-    const hgt = H * (0.42 + rnd() * 0.56);
-    const g = Math.floor(120 + rnd() * 130);
-    ctx.strokeStyle = `rgba(${g},${g + 10},${Math.floor(g * 0.85)},${0.86 + rnd() * 0.14})`;
-    ctx.lineWidth = 3.0 + rnd() * 5.0;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.quadraticCurveTo(x0 + lean * hgt * 0.35, y0 - hgt * 0.55, x0 + lean * hgt * 0.85, y0 - hgt);
-    ctx.stroke();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 44; i++) {
+    const x0 = S * 0.5 + (rnd() - 0.5) * 110;
+    const h = 130 + Math.pow(rnd(), 0.7) * 335;
+    const lean = (rnd() - 0.5) * 175;
+    const g = 82 + Math.floor(rnd() * 64);
+    ctx.strokeStyle = `rgba(${Math.floor(g * 0.80)},${g + 10},${Math.floor(g * 0.54)},${0.86 + rnd() * 0.14})`;
+    ctx.lineWidth = 2.2 + rnd() * 3.2;
+    ctx.beginPath(); ctx.moveTo(x0, S - 4);
+    ctx.quadraticCurveTo(x0 + lean * 0.28, S - 4 - h * 0.58, x0 + lean, S - 4 - h); ctx.stroke();
+    ctx.strokeStyle = `rgba(${Math.min(255, Math.floor(g * 1.05 + 12))},${Math.min(255, g + 42)},${Math.floor(g * 0.62 + 8)},0.40)`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(x0 + 1, S - 10); ctx.quadraticCurveTo(x0 + lean * 0.3 + 1, S - 4 - h * 0.58, x0 + lean, S - 4 - h); ctx.stroke();
+    if (rnd() > 0.84) {
+      ctx.save(); ctx.translate(x0 + lean, S - 4 - h + 6); ctx.rotate(Math.atan2(-h, lean) + Math.PI / 2);
+      ctx.fillStyle = 'rgba(132,118,76,0.94)'; ctx.beginPath(); ctx.ellipse(0, 0, 4.5, 17, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
   }
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -2870,6 +2954,89 @@ function makeGrassClumpTexture() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return tex;
 }
+
+function makeGrassTuftTexture() {
+  // Lush near-field grass atlas (1024×512, three tuft variants side by side): tapered blades, seed heads, flowers.
+  const W = 1024, H = 512, CW = W / 3;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  let seed = 24681357;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  const blade = (x0, y0, h, lean, wid, tone, light) => {
+    const tx = x0 + lean, ty = y0 - h;
+    const mx = x0 + lean * 0.30, my = y0 - h * 0.60;
+    const g = Math.floor(tone), r = Math.floor(g * 0.80), b = Math.floor(g * 0.56);
+    ctx.fillStyle = `rgba(${r},${g},${b},${0.94 + rnd() * 0.06})`;
+    ctx.beginPath(); ctx.moveTo(x0 - wid, y0);
+    ctx.quadraticCurveTo(mx - wid * 0.72, my, tx, ty);
+    ctx.quadraticCurveTo(mx + wid * 0.95, my + h * 0.05, x0 + wid, y0);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = `rgba(${Math.min(255, r + light * 42)},${Math.min(255, g + light * 36)},${b + light * 16},0.62)`;
+    ctx.lineWidth = Math.max(1.4, wid * 0.26); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(mx, my, tx, ty); ctx.stroke();
+  };
+  for (let v = 0; v < 3; v++) {
+    const cx = CW * (v + 0.5);
+    const baseY = H - 6;
+    const counts = [24, 22, 20];
+    const hMin = [150, 124, 86], hMax = [394, 350, 270];
+    const spread = [54, 52, 48];
+    // Back layer: darker, taller, softer blades for depth.
+    for (let i = 0; i < 6; i++) {
+      const x0 = cx + (rnd() - 0.5) * spread[v] * 1.4;
+      const h = hMin[v] + rnd() * (hMax[v] - hMin[v]) * 1.04;
+      const lean = (rnd() - 0.5) * 120;
+      blade(x0, baseY, h, lean, 5 + rnd() * 4, 58 + rnd() * 32, 0.2 + rnd() * 0.3);
+    }
+    // Mid + front layers.
+    for (let i = 0; i < counts[v]; i++) {
+      const x0 = cx + (rnd() - 0.5) * spread[v] * 1.5;
+      const t = Math.pow(rnd(), 0.78);
+      const h = hMin[v] + t * (hMax[v] - hMin[v]);
+      const lean = (rnd() - 0.5) * (92 + 112 * (1 - t * 0.5));
+      const front = rnd();
+      const tone = 92 + front * 66;
+      const wid = 4.4 + rnd() * 5.2;
+      blade(x0, baseY, h, lean, wid, tone, 0.55 + rnd() * 0.45);
+      if (rnd() > (v === 1 ? 0.72 : 0.86)) {
+        // seed head at the blade tip
+        const tx = x0 + lean, ty = baseY - h;
+        ctx.save(); ctx.translate(tx, ty + 8); ctx.rotate(Math.atan2(-h, lean) + Math.PI / 2);
+        ctx.fillStyle = `rgba(${128 + Math.floor(rnd() * 34)},${118 + Math.floor(rnd() * 26)},${78 + Math.floor(rnd() * 20)},0.94)`;
+        ctx.beginPath(); ctx.ellipse(0, 0, 5.0 + rnd() * 3.0, 22 + rnd() * 12, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+    // Small wildflower dots on two variants (white / butter yellow).
+    if (v !== 1) {
+      for (let k = 0; k < 3; k++) {
+        const fx = cx + (rnd() - 0.5) * spread[v] * 2.4;
+        const fh = 170 + rnd() * (hMax[v] - 200);
+        const fy = baseY - fh;
+        const col = rnd() > 0.45 ? 'rgba(244,238,212,0.96)' : 'rgba(246,206,92,0.96)';
+        ctx.strokeStyle = 'rgba(92,118,62,0.75)'; ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(cx + (rnd() - 0.5) * 30, baseY); ctx.quadraticCurveTo(fx * 0.6 + cx * 0.4, baseY - fh * 0.55, fx, fy); ctx.stroke();
+        ctx.fillStyle = col;
+        for (let p = 0; p < 5; p++) {
+          const pa = p / 5 * Math.PI * 2 + rnd();
+          ctx.beginPath(); ctx.arc(fx + Math.cos(pa) * 5.2, fy + Math.sin(pa) * 5.2, 3.6 + rnd() * 1.2, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(232,170,52,0.95)'; ctx.beginPath(); ctx.arc(fx, fy, 2.6, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
 // Wetland atlas (1024×512): left half = cattails/reeds, right half = lily pads with a water-lily flower.
 let waterPlantTex = null;
 function makeWaterPlantTexture() {
@@ -3002,7 +3169,7 @@ function makeGlowTexture(size = 96) {
   return tex;
 }
 let puffTex = null, glowTex = null;
-let grassClumpTex = null;
+let grassClumpTex = null, grassTuftTex = null;
 
 function makeInstVAO(geo, instBuf) {
   const vao = gl.createVertexArray();
@@ -3032,7 +3199,7 @@ const PROP_META = {
   1: { low: 6, lowDist: 195, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
   2: { low: 0, lowDist: 0, cy: 0.8, r: 2.4, top: 2.4, shadow: true },
   3: { low: 0, lowDist: 0, cy: 1.4, r: 3.8, top: 3.8, shadow: true },
-  4: { low: 0, lowDist: 0, cy: 0.35, r: 0.62, top: 0.85, shadow: false, maxDist: 150 },
+  4: { low: 0, lowDist: 0, cy: 0.48, r: 0.58, top: 1.08, shadow: false, maxDist: 125 },
   15: { low: 16, lowDist: 95, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
   7: { low: 17, lowDist: 135, cy: 3.1, r: 4.9, top: 5.9, shadow: true, maxDist: 420 },
   8: { low: 18, lowDist: 145, cy: 3.5, r: 6.1, top: 7.0, shadow: true, maxDist: 460 },
@@ -3048,8 +3215,9 @@ const PROP_META = {
   25: { low: 0, lowDist: 0, cy: 0.06, r: 0.95, top: 0.16, shadow: false, maxDist: 78 },
   26: { low: 0, lowDist: 0, cy: 0.52, r: 1.1, top: 1.15, shadow: false, maxDist: 95 },
   27: { low: 0, lowDist: 0, cy: 0.42, r: 2.0, top: 1.15, shadow: true, maxDist: 115 },
+  28: { low: 0, lowDist: 0, cy: 0.30, r: 0.68, top: 0.70, shadow: false, maxDist: 62 },
 };
-const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27]);
+const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27, 28]);
 function buildInstanceVAOs(instances, count) {
   // Group by kind; each pass compacts visible instances (frustum + horizon culling, far LOD) into one upload per kind.
   const byKind = new Map();
@@ -3111,25 +3279,6 @@ function buildFxVAOs(instances, count) {
     } else if (kind === 14) {
       const w = place(0.0, 9.55, 0.0);
       glow.push(w[0], w[1], w[2], 3.8 * sc, 1.0, 0.0, varJ, 0.9);
-    }
-  }
-  // Fireflies: drift over marsh pools at dusk (and a few in forests/meadows of every realm).
-  {
-    let seed = 0x9e3779b1 ^ (preset * 2654435761);
-    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-    const total = preset === 4 ? 88 : 34;
-    const sites = world.sites;
-    let placed = 0, guard = 0;
-    while (placed < total && guard++ < total * 8) {
-      const site = preset === 4 ? (placed < 52 ? 0 : (placed < 74 ? 1 : 2)) : (placed % 3);
-      const sx = sites[site * 4], sz = sites[site * 4 + 1];
-      const ang = rnd() * 6.2831853, rad = 7.0 + rnd() * (preset === 4 ? 38.0 : 26.0);
-      const x = sx + Math.cos(ang) * rad, z = sz + Math.sin(ang) * rad;
-      const h = terrainAt(x, z), wl = world.info[1];
-      if (h < wl - 0.15 || h > wl + 5.5) continue;
-      const y = Math.max(h, wl) + 0.45 + rnd() * (preset === 4 ? 1.6 : 2.0);
-      glow.push(x, y, z, 0.15 + rnd() * 0.11, 2.0, rnd(), rnd(), preset === 4 ? 0.95 : 0.72);
-      placed++;
     }
   }
   const make = (arr) => {
@@ -3234,7 +3383,7 @@ function updateAtmosphere() {
   const night = 1 - smoothstep(-0.02, 0.08, ev);
   let dayZen = [0.04, 0.135, 0.40], dayHor = [0.58, 0.70, 0.86];
   let setZen = [0.14, 0.18, 0.40], setHor = [1.02, 0.50, 0.24];
-  if (preset === 4) { dayZen = [0.10, 0.155, 0.19]; dayHor = [0.64, 0.69, 0.63]; setZen = [0.15, 0.16, 0.22]; setHor = [0.86, 0.56, 0.34]; }
+  if (preset === 4) { dayZen = [0.075, 0.15, 0.25]; dayHor = [0.52, 0.64, 0.73]; setZen = [0.15, 0.18, 0.27]; setHor = [0.86, 0.58, 0.38]; }
   zenith = lerp3(setZen, dayZen, day);
   horizon = lerp3(setHor, dayHor, day);
   if (night > 0) {
@@ -3781,6 +3930,10 @@ function render(time) {
       gl.uniform1i(progProps.u.uHeightTex, 11);
       gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, waterPlantTex);
       gl.uniform1i(progProps.u.uWaterPlant, 12);
+      gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, fernTex);
+      gl.uniform1i(progProps.u.uFernTex, 13);
+      gl.activeTexture(gl.TEXTURE14); gl.bindTexture(gl.TEXTURE_2D, grassTuftTex);
+      gl.uniform1i(progProps.u.uGrassTuftTex, 14);
       gl.uniform1f(progProps.u.uTexOn, texPack ? 1.0 : 0.0);
       gl.uniform1f(progProps.u.uSize, size);
       gl.uniform1f(progProps.u.uSwamp, swampOn);
@@ -3789,8 +3942,10 @@ function render(time) {
       gl.uniform1f(progProps.u.uSnowCover, world.info[2] < 80 ? 1.0 : 0.0);
       gl.uniform1f(progProps.u.uStyle, duneOn);
     }
+    const noGrass = location.search.includes('nograss');
     for (const k of scene.props) {
       const meta = k.meta;
+      if (noGrass && (k.kind === 4 || k.kind === 28)) continue;
       if (shadowPass && !meta.shadow) continue;
       let hc = 0, lc = 0;
       const hi = k.high.tmp, lo = k.low ? k.low.tmp : null;
@@ -3913,6 +4068,8 @@ function render(time) {
     setAtmosphereUniforms(progBirds.u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
     gl.uniform1i(progBirds.u.uCloudTex, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, birdAtlasTex);
+    gl.uniform1i(progBirds.u.uBirdTex, 1);
     gl.uniformMatrix4fv(progBirds.u.uViewProj, false, viewProj);
     gl.uniform3fv(progBirds.u.uSkyAmb, skyAmb);
     gl.uniform3fv(progBirds.u.uSunDir, sunDir);
@@ -3928,50 +4085,8 @@ function render(time) {
     }
   }
 
-  // Near + mid grass field: dense multi-row blades close in, cheaper wider blades further out.
-  if (!location.search.includes('nograss') && (cam.pos[1] - terrainAt(cam.pos[0], cam.pos[2])) < 14 && (cam.pitch - cam.fov * 0.5) < 0.12) {
-    gl.useProgram(progGrass.p);
-    gl.disable(gl.CULL_FACE);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
-    gl.uniform1i(progGrass.u.uHeightTex, 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-    gl.uniform1i(progGrass.u.uShadow, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
-    gl.uniform1i(progGrass.u.uCloudTex, 2);
-    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, roadTex);
-    gl.uniform1i(progGrass.u.uRoadTex, 3);
-    gl.uniformMatrix4fv(progGrass.u.uViewProj, false, viewProj);
-    gl.uniformMatrix4fv(progGrass.u.uLightVP, false, shadowVP);
-    gl.uniform3fv(progGrass.u.uCamPos, cam.pos);
-    gl.uniform1f(progGrass.u.uSize, size);
-    gl.uniform1f(progGrass.u.uWaterLevel, info[1]);
-    gl.uniform1f(progGrass.u.uSnowLine, info[2]);
-    gl.uniform3fv(progGrass.u.uGrassCol, info.slice(13, 16));
-    gl.uniform3fv(progGrass.u.uSunDir, sunDir);
-    gl.uniform3fv(progGrass.u.uSunColor, sunColor);
-    gl.uniform3fv(progGrass.u.uSkyAmb, skyAmb);
-    gl.uniform3fv(progGrass.u.uGroundAmb, groundAmb);
-    gl.uniform3fv(progGrass.u.uHorizon, horizon);
-    gl.uniform3fv(progGrass.u.uZenith, zenith);
-    gl.uniform1f(progGrass.u.uClouds, info[12]);
-    gl.uniform1f(progGrass.u.uFogDensity, info[10]);
-    gl.uniform1f(progGrass.u.uFogHeight, info[11]);
-    gl.uniform1f(progGrass.u.uTime, shaderTime);
-    // Near ring: 96×96 cells, 0.165 m spacing, 5-row curved blade.
-    gl.uniform1f(progGrass.u.uGridN, 96.0);
-    gl.uniform1f(progGrass.u.uCell, 0.165);
-    gl.uniform1f(progGrass.u.uRadius, 7.95);
-    gl.uniform1f(progGrass.u.uFar, 0.0);
-    gl.bindVertexArray(grassVAO);
-    gl.drawElementsInstanced(gl.TRIANGLES, grassCount, gl.UNSIGNED_SHORT, 0, 96 * 96);
-    // Far ring: 88×88 cells, 0.30 m spacing, 3-row blade, hollow centre.
-    gl.uniform1f(progGrass.u.uGridN, 88.0);
-    gl.uniform1f(progGrass.u.uCell, 0.30);
-    gl.uniform1f(progGrass.u.uRadius, 13.25);
-    gl.uniform1f(progGrass.u.uFar, 1.0);
-    gl.bindVertexArray(grassFarVAO);
-    gl.drawElementsInstanced(gl.TRIANGLES, grassFarCount, gl.UNSIGNED_SHORT, 0, 88 * 88);
-  }
+  // Grass is world-fixed (kind 4 sparse hillside clumps + kind 28 lush tussocks around settlements),
+  // scattered by Blood and drawn with other props; nothing follows the camera.
 
   // Atmosphere FX: chimney smoke (soft alpha) and lantern/lighthouse halos (additive at dusk).
   if (scene.fx && (scene.fx.smoke.count > 0 || scene.fx.glow.count > 0)) {
@@ -4258,6 +4373,7 @@ function rebuildScene(preset, seed) {
     freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
     stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
     sun: () => sunDir.slice(),
+    boids: () => Array.from(f32view(boidsPtr, BOIDS_N * 8)),
   };
 }
 
@@ -4481,17 +4597,19 @@ async function start() {
   cloudTex = makeCloudTexture();
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
+  fernTex = makeFernTexture();
   treeTex[0] = makeTreeImpostorTexture(0);
   treeTex[1] = makeTreeImpostorTexture(1);
   grassClumpTex = makeGrassClumpTexture();
+  grassTuftTex = makeGrassTuftTexture();
   waterPlantTex = makeWaterPlantTexture();
+  birdAtlasTex = makeBirdAtlasTexture();
   puffTex = makePuffTexture();
   glowTex = makeGlowTexture();
   if (!location.search.includes('notex')) {
     loadTexturePack(gl).then((pack) => { if (pack) texPack = pack; }).catch(() => {});
   }
-  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex, waterPlantTex]) setAniso(t);
-  buildGrassBlade();
+  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], fernTex, treeTex[0], treeTex[1], grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
   buildBirdMesh();
   resize();
   rebuildScene(0, seed);

@@ -21,7 +21,7 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
   — writes 513² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
   (`kind`: 0 conifer, 1 broadleaf, 2 rock, 3 boulder, 4 grass tuft, 7 house, 8 hall, 9 watchtower, 10 well,
   11 fence, 12 lantern, 13 crates, 14 lighthouse, 15 bush, 20 dead snag, 22 swamp willow, 24 reeds, 25 lily pads,
-  26 ferns, 27 fallen log; 5/6 and 16–19/21/23 are renderer-only LOD or material ids). JS passes
+  26 ferns, 27 fallen log, 28 lush static grass tussock; 5/6 and 16–19/21/23 are renderer-only LOD or material ids). JS passes
   u64/i64 as BigInt, slice as `(ptr, len)`.
 - `vespera_sites(preset: i64, seed: u64, mut out: [f32]) -> u64` — writes 3 settlement records
   `(x, z, pad_height, pad_radius)` chosen on terrain-graded gentle lowland; the renderer builds roads/cobbles
@@ -37,6 +37,10 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
   input `forward, strafe, jump, sprint, yaw, dt`.
 - `vespera_sun(preset, seed, hour: f32, mut out: [f32]) -> u64` — elevation/azimuth degrees.
 - `vespera_wind(preset, seed, time_s: f32, mut out: [f32]) -> u64` — wind x/z.
+
+Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` parallelises check/test/lint +
+WASM build, and `scripts/pack-textures.py` (via `make textures PH_SRC=...`) encodes the texture pack in parallel.
+Keep interactive GPU benchmarking to one foreground tab (`?res=1&gpu=1`) so background browsers do not skew it.
 
 Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind); `retina` only uploads
 the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1–0.5 ms/tick
@@ -56,13 +60,24 @@ Renderer visibility stack (keep these when adding geometry):
   shadow map is cached and only re-rendered when light transform/sun changes, casters outside the shadow box drop.
 - Sub-pixel props (<0.35 px), off-frustum boids, high-altitude/above-horizon grass, and sky pixels in SSAO/DOF/fog
   are skipped. Terrain chunks draw front-to-back inside each LOD for early-Z and hysteresis avoids LOD flicker.
-- Visual quality: textures are generated at startup (1024² terrain patterns, 512² detail/cloud/foliage, 256×512 tree
-  impostors, puff/glow sprites); an optional CC0 Poly Haven albedo array (`retina/assets.js`, `?notex=1` disables)
-  adds photographic surface detail; prop materials use `bumpNormal()` (derivative bump from procedural height in
-  metres) and screen-space detail is budgeted — keep 60+ fps at 100% Retina when editing shaders.
-- FX: `buildFxVAOs` derives chimney smoke (kinds 7/8), lantern/lighthouse glow (12/14) and dusk fireflies from
-  instances; drawn with alpha blend (smoke) and additive blend (glow/fireflies) before water, depth test on, no depth
-  write. Fireflies use VS_FX mode 2 and pulse in FS_GLOW.
+- Visual quality: textures are generated at startup (1024² terrain patterns, 1024² leaf/needle + 3-variant lush grass
+  atlas, 512² detail/cloud/fern/sparse grass-clump/wetland/bird/puff/glow, 256×512 tree impostors); optional CC0 Poly
+  Haven arrays (`retina/assets.js`: 1K albedo + packed 512² normal/roughness/AO, `?notex=1` disables) add
+  photographic surface detail; prop materials use `bumpNormal()` plus real material maps.
+- Grass is world-fixed (no camera-following ring/blade passes — they popped in and were removed). Kind 28 (`material
+  30`) are lush static tussocks around settlements sampling `grassTuftTex` on unit 14; kind 4 are cheap sparse stroke
+  clumps sampling `grassClumpTex` on unit 8. Keep the lush atlas out of wide-area props; `?nograss=1` skips both.
+- Foliage: leaf cards are double-sided with bent normals (`vLeafN`), crown-depth AO and proximity light bounce;
+  canopy geometry uses 13 clusters × 3 planes (broadleaf and swamp willow). Birds use a feathered wing atlas (unit 1
+  on the bird pass) and per-species formation rings in `runtime/boids.blood`.
+- Sky: `skyFog()` (no sun disk/corona) is for ALL fog/aerial perspective; only sky pixels/reflections use
+  `skyColor()`. Cloud sampling azimuth scales must stay integers (2×, 5×) to keep the equirect wrap seamless.
+- Grass/fern scatter is skipped when `snow_line < 80`; static tussocks are world-fixed, so never reintroduce a
+  camera-locked grass grid. Tree/canopy summaries: 10-tier ×4-card conifers, 13×3 broadleaf & swamp willows.
+- Proximity scatter: in `world/scatter.blood`, accepted trees are in emit order `[tree_start, tree_end)`; snags,
+  ferns, logs and rocks compare squared distances against those ranges. Keep new scatter kinds in that chain.
+- FX: `buildFxVAOs` derives chimney smoke (kinds 7/8) and lantern/lighthouse glow (12/14) from instances; drawn with
+  alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write. Fireflies were removed.
 - Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
   `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
 - Lighting: `terrainHorizon` in terrain/props/grass marches the heightmap toward the sun so far ridges shade valleys;

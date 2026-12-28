@@ -11,47 +11,57 @@ fn rand01(mut r: math.Rng) -> f32 {
 
 fn clampf(v: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(v, lo, hi) }
 
+/// Each species wheels on its own slow orbit around the main village: swifts low and fast,
+/// gulls at mid height, raptors high and stately.
+fn species_center(p: world.Preset, st: world.Site, kind: f32, time_s: f32) -> V3Out {
+    let turn: f32 = time_s * (0.065 + kind * 0.022) + kind * 2.2 + 0.35
+    let orbit_r: f32 = 26.0 + kind * 11.0 + std.f32.sin(time_s * 0.037 + kind * 1.3) * 5.0
+    let cx: f32 = st.x + std.f32.cos(turn) * orbit_r
+    let cz: f32 = st.z + std.f32.sin(turn) * orbit_r
+    let g: f32 = std.f32.max(world.height_at(p, cx, cz), p.water_level)
+    let cy: f32 = g + 23.0 + kind * 8.0 + std.f32.sin(time_s * 0.15 + kind * 2.0) * 3.0
+    V3Out { x: cx, y: cy, z: cz }
+}
+
+@derive(Copy)
+pub struct V3Out { pub x: f32, pub y: f32, pub z: f32 }
+
 pub fn boids_init(preset_id: i64, seed: u64, mut out: [f32], n: u64) -> u64 {
     let p = world.preset(preset_id, seed)
     let st = world.site_at(p, 0u64)
     let rng = math.Rng.new(seed ^ 0xb01d5u64)
     let half: f32 = p.size * 0.5 - 40.0
     for i in 0..n {
-        // Mixed flock: swifts (most), gulls and a few soaring raptors.
         let roll: f32 = rand01(mut rng)
         let kind: f32 = if roll < 0.56 { 0.0 } else if roll < 0.82 { 1.0 } else { 2.0 }
-        let ang: f32 = rand01(mut rng) * 6.2831853
-        let rad: f32 = 5.0 + rand01(mut rng) * (52.0 + kind * 14.0)
-        let x: f32 = clampf(st.x + std.f32.cos(ang) * rad, -half, half)
-        let z: f32 = clampf(st.z + std.f32.sin(ang) * rad, -half, half)
+        let c: V3Out = species_center(p, st, kind, 0.0)
+        let x: f32 = clampf(c.x + (rand01(mut rng) - 0.5) * 26.0, -half, half)
+        let z: f32 = clampf(c.z + (rand01(mut rng) - 0.5) * 26.0, -half, half)
         let ground: f32 = std.f32.max(world.height_at(p, x, z), p.water_level)
-        let y: f32 = ground + 14.0 + kind * 5.0 + rand01(mut rng) * 8.0
-        let dir: f32 = if rand01(mut rng) < 0.5 { 1.0 } else { -1.0 }
-        let spd: f32 = 7.0 + rand01(mut rng) * 4.0
+        let y: f32 = ground + 23.0 + kind * 8.0 + (rand01(mut rng) - 0.5) * 6.0
+        // Start on the local orbit tangent so the flock reads as coordinated circling flight.
+        let turn: f32 = kind * 2.2 + 0.35
+        let spd: f32 = (8.2 + rand01(mut rng) * 2.0) * (1.0 + kind * 0.06)
         let base: u64 = i * BOID_WORDS
         out[base] = x
         out[base + 1u64] = y
         out[base + 2u64] = z
-        // Start on a rough tangent around the village so the flock reads as circling birds.
-        out[base + 3u64] = -std.f32.sin(ang) * dir * spd + (rand01(mut rng) - 0.5) * 1.5
-        out[base + 4u64] = (rand01(mut rng) - 0.5) * 0.8
-        out[base + 5u64] = std.f32.cos(ang) * dir * spd + (rand01(mut rng) - 0.5) * 1.5
+        out[base + 3u64] = -std.f32.sin(turn) * spd + (rand01(mut rng) - 0.5) * 1.2
+        out[base + 4u64] = (rand01(mut rng) - 0.5) * 0.5
+        out[base + 5u64] = std.f32.cos(turn) * spd + (rand01(mut rng) - 0.5) * 1.2
         out[base + 6u64] = rand01(mut rng) * 6.2831853
         out[base + 7u64] = kind
     }
     n
 }
 
-/// One fixed tick of boids: cohesion, alignment, separation, roost attraction, wind and terrain avoidance.
+/// One fixed tick of boids: per-species orbits around the village, smooth separation/alignment,
+/// species-weighted cohesion, wind and terrain avoidance.
 pub fn boids_step(preset_id: i64, seed: u64, mut boids: [f32], n: u64, dt_in: f32, time_s: f32, wind_x: f32, wind_z: f32) -> u64 {
     if n == 0u64 { return 0u64 }
     let p = world.preset(preset_id, seed)
     let st = world.site_at(p, 0u64)
     let dt: f32 = clampf(dt_in, 0.001, 0.05)
-    // The flock wheels slowly over the main village so walkers see birds overhead.
-    let cx: f32 = st.x + std.f32.cos(time_s * 0.075 + 0.4) * 26.0 + std.f32.sin(time_s * 0.031) * 9.0
-    let cz: f32 = st.z + std.f32.sin(time_s * 0.062) * 26.0 + std.f32.cos(time_s * 0.027) * 7.0
-    let cy: f32 = std.f32.max(world.height_at(p, cx, cz), p.water_level) + 27.0 + std.f32.sin(time_s * 0.19) * 4.0
     let half: f32 = p.size * 0.5 - 12.0
 
     for i in 0..n {
@@ -80,9 +90,9 @@ pub fn boids_step(preset_id: i64, seed: u64, mut boids: [f32], n: u64, dt_in: f3
             let oy: f32 = boids[bj + 1u64] - y
             let oz: f32 = boids[bj + 2u64] - z
             let d2: f32 = ox * ox + oy * oy + oz * oz
-            if d2 > 0.01 && d2 < 1400.0 {
-                // Birds mostly school with their own species.
-                let same: f32 = if boids[bj + 7u64] == kind { 1.0 } else { 0.25 }
+            if d2 > 0.01 && d2 < 1600.0 {
+                // Mostly school with the same species; loose mixing between species.
+                let same: f32 = if boids[bj + 7u64] == kind { 1.0 } else { 0.08 }
                 cohx += boids[bj] * same
                 cohy += boids[bj + 1u64] * same
                 cohz += boids[bj + 2u64] * same
@@ -90,8 +100,8 @@ pub fn boids_step(preset_id: i64, seed: u64, mut boids: [f32], n: u64, dt_in: f3
                 alvy += boids[bj + 4u64] * same
                 alvz += boids[bj + 5u64] * same
                 cnt += same
-                if d2 < 9.0 {
-                    let inv: f32 = 16.0 / std.f32.max(d2, 0.25)
+                if d2 < 30.0 {
+                    let inv: f32 = 24.0 / std.f32.max(d2, 0.35)
                     sepx -= ox * inv
                     sepy -= oy * inv
                     sepz -= oz * inv
@@ -103,48 +113,55 @@ pub fn boids_step(preset_id: i64, seed: u64, mut boids: [f32], n: u64, dt_in: f3
         let accy: f32 = 0.0
         let accz: f32 = 0.0
         if cnt > 0.0 {
-            accx += (cohx / cnt - x) * 0.32 + (alvx / cnt - vx) * 0.85 + sepx
-            accy += (cohy / cnt - y) * 0.32 + (alvy / cnt - vy) * 0.85 + sepy
-            accz += (cohz / cnt - z) * 0.32 + (alvz / cnt - vz) * 0.85 + sepz
+            accx += (cohx / cnt - x) * 0.07 + (alvx / cnt - vx) * 0.58 + sepx
+            accy += (cohy / cnt - y) * 0.07 + (alvy / cnt - vy) * 0.58 + sepy
+            accz += (cohz / cnt - z) * 0.07 + (alvz / cnt - vz) * 0.58 + sepz
         }
-        // Attraction to a slowly circling roost over the village, raptors ride higher.
-        let ty: f32 = cy + (kind - 0.8) * 7.0
-        let pull: f32 = if kind > 1.5 { 0.030 } else { 0.050 }
-        accx += (cx - x) * pull
-        accy += (ty - y) * 0.06
-        accz += (cz - z) * pull
+        // Each bird has its own slot on a slowly rotating formation ring around the species orbit:
+        // spread-out circling instead of a dense insect-like swarm.
+        let c: V3Out = species_center(p, st, kind, time_s)
+        let oa: f32 = time_s * (0.20 - kind * 0.025) + i.to_f32() * 1.93 + kind * 1.1
+        let orr: f32 = 9.5 + kind * 3.6 + (i % 7u64).to_f32() * 1.7
+        let tx: f32 = c.x + std.f32.cos(oa) * orr
+        let tz: f32 = c.z + std.f32.sin(oa) * orr
+        let ty: f32 = c.y + std.f32.sin(oa * 0.7 + i.to_f32() * 0.4) * 2.4
+        let pull: f32 = if kind > 1.5 { 0.034 } else { 0.044 }
+        accx += (tx - x) * pull + wind_x * 0.08
+        accy += (ty - y) * 0.050
+        accz += (tz - z) * pull + wind_z * 0.08
 
-        let nvx: f32 = vx + (accx + wind_x * 0.22) * dt
-        let nvy: f32 = vy + accy * dt
-        let nvz: f32 = vz + (accz + wind_z * 0.22) * dt
-        // Speed window keeps swifts fast and raptors stately.
-        let sp: f32 = std.f32.sqrt(nvx * nvx + nvy * nvy + nvz * nvz)
-        let vmax: f32 = 12.0 + kind * 2.5
-        let vmin: f32 = 5.0 + kind * 1.5
-        let vscale: f32 = if sp > vmax { vmax / sp } else if sp < vmin && sp > 0.001 { vmin / sp } else { 1.0 }
+        let nvx0: f32 = vx + accx * dt
+        let nvy0: f32 = clampf(vy + accy * dt, -3.2, 3.2)
+        let nvz0: f32 = vz + accz * dt
+        // Smooth bounded speed window (swifts fastest, raptors slowest but steady).
+        let sp: f32 = std.f32.sqrt(nvx0 * nvx0 + nvy0 * nvy0 + nvz0 * nvz0)
+        let vmax: f32 = 11.5 + kind * 1.7
+        let vmin: f32 = 5.8 + kind * 1.4
+        let vs: f32 = if sp > vmax { vmax / sp } else if sp < vmin && sp > 0.001 { vmin / sp } else { 1.0 }
+        let nvx: f32 = nvx0 * vs
+        let nvy: f32 = nvy0 * vs
+        let nvz: f32 = nvz0 * vs
 
-        let x2: f32 = x + nvx * vscale * dt
-        let z2: f32 = z + nvz * vscale * dt
-        let y2: f32 = y + nvy * vscale * dt
+        let x2: f32 = x + nvx * dt
+        let y2: f32 = y + nvy * dt
+        let z2: f32 = z + nvz * dt
         x2 = clampf(x2, -half, half)
         z2 = clampf(z2, -half, half)
-        // Keep above the terrain and the water with room to spare.
-        let ground: f32 = std.f32.max(world.height_at(p, x2, z2), p.water_level) + 8.0 + kind * 3.0
-          + std.f32.sin(time_s * 0.7 + i.to_f32() * 0.6) * 2.0
-        if y2 < ground {
-            y2 = ground
-            if nvy * vscale < 1.6 { accy = 1.0 }
-        }
-        let nvy3: f32 = if y2 <= ground + 0.001 { 1.6 } else { nvy * vscale }
+        // Generous terrain clearance keeps flight smooth over ridges and trees.
+        let ground: f32 = std.f32.max(world.height_at(p, x2, z2), p.water_level) + 10.0 + kind * 3.0
+          + std.f32.sin(time_s * 0.6 + i.to_f32() * 0.55) * 1.4
+        let bounce: bool = y2 < ground
+        let y3: f32 = if bounce { ground } else { y2 }
+        let nvy3: f32 = if bounce { std.f32.max(nvy, 1.2) } else { nvy }
 
         boids[bi] = x2
-        boids[bi + 1u64] = y2
+        boids[bi + 1u64] = y3
         boids[bi + 2u64] = z2
-        boids[bi + 3u64] = nvx * vscale
+        boids[bi + 3u64] = nvx
         boids[bi + 4u64] = nvy3
-        boids[bi + 5u64] = nvz * vscale
+        boids[bi + 5u64] = nvz
         // Wingbeat phase: swifts flutter fast, gulls cruise, raptors mostly soar.
-        let rate: f32 = 10.2 - kind * 2.2 + (i % 5u64).to_f32() * 0.28
+        let rate: f32 = 9.8 - kind * 2.5 + (i % 5u64).to_f32() * 0.24
         boids[bi + 6u64] = boids[bi + 6u64] + dt * rate
     }
     n

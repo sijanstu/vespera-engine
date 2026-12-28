@@ -8,7 +8,7 @@
     "cobblestone_floor_08",
     "brown_mud_02",
     "white_plaster_rough_01",
-    "byzantine_stone_wall",
+    "stone_wall_04",
     "clay_roof_tiles_02",
     "thatch_roof_angled",
     "dark_planks",
@@ -62,11 +62,11 @@
       "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_plaster_rough_01/white_plaster_rough_01_nor_gl_1k.jpg",
       "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/white_plaster_rough_01/white_plaster_rough_01_arm_1k.jpg"
     },
-    "byzantine_stone_wall": {
+    "stone_wall_04": {
       "role": "stone",
-      "diff": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/byzantine_stone_wall/byzantine_stone_wall_diff_1k.jpg",
-      "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/byzantine_stone_wall/byzantine_stone_wall_nor_gl_1k.jpg",
-      "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/byzantine_stone_wall/byzantine_stone_wall_arm_1k.jpg"
+      "diff": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/stone_wall_04/stone_wall_04_diff_1k.jpg",
+      "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/stone_wall_04/stone_wall_04_nor_gl_1k.jpg",
+      "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/stone_wall_04/stone_wall_04_arm_1k.jpg"
     },
     "clay_roof_tiles_02": {
       "role": "roof",
