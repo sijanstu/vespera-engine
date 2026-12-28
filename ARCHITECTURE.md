@@ -60,8 +60,8 @@ Why two cores:
    - **Understory**: dead snags, fern clumps and fallen mossy logs cluster in forests; Misty Mire adds cattail beds
      along wet margins and floating lily pads on shallow pools.
    - Rocks, boulders and lightweight grass tufts fill the rest, all excluded from village pads and road corridors.
-   - **Static lush grass** (kind 28): 1,300 / 650 / 450 tries on rings around the main village, hamlet and outpost
-     (max radius 31 / 27 / 25 m), rejected under water/snow and inside the plaza; ferns and grass are skipped in Snow
+   - **Static lush grass** (kind 28): 950 / 480 / 320 tries on rings around the main village, hamlet and outpost
+     (max radius 30 / 26 / 24 m), rejected under water/snow and inside the plaza; ferns and grass are skipped in Snow
      Basin (`snow_line < 80`) so winter villages stay clean.
    Each instance is 8 f32 words: x, y, z, scale, rotY, kind, variation, pad. Kinds: 0 conifer, 1 broadleaf, 2 rock,
    3 boulder, 4 grass tuft, 5/6 far tree LODs (runtime-only), 7 house, 8 hall, 9 watchtower, 10 well, 11 fence,
@@ -103,9 +103,9 @@ Why two cores:
   translucency and rim light. Per-card wind flutter runs in both colour and shadow passes; winter adds a dusting.
 - **Grass (world-fixed, no camera-following passes)**: grass is scattered once by Blood and rendered with ordinary
   prop buckets, so it never appears to follow the player:
-  - **Lush tussocks (kind 28, material 30)**: ~1,900 static two-card trapezoid tussocks around the three settlements
-    (13.6 m to 25–31 m from each site), sampling a 3-variant medium-density 1024×512 tuft atlas (variant picked per
-    instance; seed heads, wildflowers), wind sway, root shading and backlit foliage lighting. `maxDist` 62 m, cleared
+  - **Lush tussocks (kind 28, material 30)**: ~1,400 static two-card trapezoid tussocks around the three settlements
+    (13.6 m to 24–30 m from each site), sampling a 3-variant medium-density 1024×512 tuft atlas (variant picked per
+    instance; seed heads, wildflowers), wind sway, root shading and backlit foliage lighting. `maxDist` 52 m, cleared
     from dirt/cobble lanes by the road-mask filter, skipped in Snow Basin.
   - **Hillside stroke clumps (kind 4, material 17)**: lightweight 512² sparse stroke atlas, two crossed trapezoid cards,
     low alpha coverage, `maxDist` 125 m; skipped in Snow Basin.
@@ -127,9 +127,11 @@ Why two cores:
   building has a far LOD (box + gable roof, ~20 tris) past ~135 m.
 - **Shadows**: 2048² directional depth map snapped to texels with a rotated 10-tap Vogel-disk PCF (smooth
   penumbra, no blocker-search shimmer); grass uses a single-tap shadow test. A **heightfield horizon marcher**
-  (`terrainHorizon`, 5 steps toward the sun up to ~160–180 m) multiplies terrain, prop and grass sun visibility, so
-  distant ridges shade valleys and villages even outside the local shadow-map frustum; it early-outs above ~38° sun
-  elevation. This closes the low-sun leak where light previously passed through mountains.
+  (`terrainHorizon`, 4 steps toward the sun up to ~170–185 m with early-out once fully blocked) multiplies terrain and
+  prop sun visibility, so distant ridges shade valleys and villages even outside the local shadow-map frustum. It
+  early-outs above ~21° sun elevation (`uSunDir.y > 0.36`), so only genuine low-sun frames pay for it. The shadow
+  focus is quantized to an 8 m grid (12 m in cinematic) so the texel-snapped shadow depth pass stays cached while
+  walking/turning inside a cell instead of re-rendering every frame.
 - **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
   spiral-rotated noise) blurred and multiplied into the composite for grounded contact shading.
 - **Water**: animated multi-wave normals (sines + noise), Fresnel sky reflection, GGX sun glint with a twinkling
@@ -202,12 +204,13 @@ Why two cores:
   resolution. The launcher keeps browser vsync/frame pacing on (forcing `--disable-gpu-vsync` /
   `--disable-frame-rate-limit` on macOS shows partial composited frames), and the HUD avoids `backdrop-filter`
   blur over the live canvas.
-- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro after the final grass, sky and
-  bird-behaviour pass — cinematic orbit 120 fps (80k tris, 16 draws, 425 culled), Alpine village midday 89 fps
-  (114k tris, 31 draws), Alpine dusk + lamps 60 fps (vsync-capped), Misty Mire midday 60 fps (109k tris, 47 draws,
-  5,871 props), Misty Mire dusk 60 fps, Misty Mire walk 42k tris 60 fps. All five presets hold 60+ fps at 100%.
-  Blood runtime tick is 0.1–0.3 ms with fixed 60 Hz stepping. Measurements are sensitive to background GPU load
-  (other browser windows); use one foreground tab with `?res=1&gpu=1`.
+- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro. The final optimization pass adds
+  quantized shadow-focus caching, horizon-map caching, a 4-step low-sun-only horizon march, earlier tree LOD switches
+  (conifer 125 m, broadleaf 110 m, swamp willow 90 m) and trims static tussocks to ~1,400 with a 52 m draw distance,
+  bringing props to 2,830 (Alpine Dawn) and 5,221 (Misty Mire). Measured on the preceding clean pass: cinematic orbit
+  120 fps (80k tris, 16 draws, 425 culled), Alpine village midday 89 fps (114k tris, 31 draws), Alpine dusk 60+ fps,
+  Misty Mire midday/dusk/walk 60+ fps (109k / 109k / 42k tris). All five presets hold 60+ fps at 100%. Quick readings
+  swing with background GPU load from other browser windows; measure with one foreground tab and `?res=1&gpu=1`.
 
 ## Extending
 
@@ -223,8 +226,9 @@ Why two cores:
 
 ## Local development on this machine
 
-`JOBS` defaults to `sysctl -n hw.ncpu` (11 logical cores on the Apple M3 Pro). `make dev-check` runs `blood check`,
-`blood test`, `blood lint` and the WASM build through `make -j$(JOBS)`; `make textures PH_SRC=...` runs
-`scripts/pack-textures.py`, which uses a `ProcessPoolExecutor` with `--jobs` workers to encode all 32 WebP maps in
-parallel. Multi-tab/host rendering and test jobs can run concurrently, but do performance measurements with a single
-foreground tab and `?res=1&gpu=1` so the timer is not polluted by background browsers.
+`JOBS` defaults to `sysctl -n hw.ncpu` (11 logical cores on the Apple M3 Pro). `make dev-check` runs `blood check`, the
+WASM build, then `blood test` and `blood lint` in parallel (Blood's incremental cache is single-owner, so builds must
+not race). `make textures PH_SRC=...` runs `scripts/pack-textures.py`, which uses a `ProcessPoolExecutor` with
+`--jobs` workers to encode all 32 WebP maps in parallel; image/GIF/MP4 encodes and preview captures can also run
+concurrently. Do performance measurements with a single foreground tab and `?res=1&gpu=1` so background browsers do not
+pollute the timer.

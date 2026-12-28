@@ -13,9 +13,9 @@
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
 
-<img src="docs/media/hero-dusk.webp" alt="VESPERA Realms — alpine village at dusk with lit windows, chimney smoke and lantern glow" width="100%" />
+<img src="docs/media/hero-island-sun.gif" alt="VESPERA Realms — an island at sunset: the sun crosses the sky and sinks toward the ocean behind the forested peak while its glint trails across the water" width="100%" />
 
-*Real-time capture from the live engine — Alpine Dawn plaza at dusk, 100% resolution.*
+*Animated live capture — Coastal Isles at sunset: the sun crosses the sky and sinks toward the water, its glitter path following across the sea. 100% resolution. [HD MP4](docs/media/hero-island-sun.mp4) · [poster](docs/media/hero-island-sun.webp).*
 
 </div>
 
@@ -72,7 +72,7 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 </tr>
 <tr>
 <td><img src="docs/media/hud-stats.webp" alt="In-engine HUD over the dusk village showing frame rate, resolution scale, triangle and draw-call counts and Blood tick time" /></td>
-<td><img src="docs/media/hero-dusk.webp" alt="Alpine village at dusk with lit windows, lantern glow and birds against a violet sky" /></td>
+<td><img src="docs/media/hero-island-sun.webp" alt="Poster frame from the animated island-sun hero: the sun low beside the forested peak with a bright water-reflection path leading toward the camera" /></td>
 </tr>
 </table>
 
@@ -143,7 +143,7 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   any accepted tree lies inside a trunk/root exclusion radius that scales with both scales; snags, ferns, logs and
   boulders check trees and each other the same way. Forest floors get fern clumps, fallen logs and dead snags;
   **Misty Mire** adds swamp willows plus cattail beds, lily pads and snags; rocks and static grass fill the rest —
-  roughly 1,800 lush world-fixed tussocks around the three settlements (cleared from lanes by the road mask) and
+  roughly 1,400 lush world-fixed tussocks around the three settlements (cleared from lanes by the road mask) and
   lightweight hillside clumps, both skipped in Snow Basin. No grass pass follows the camera.
 - **Road mask** (513² RGBA) is built from the Blood sites in JS: terrain-cost-routed lanes between villages, short
   lanes toward the shore, and cobbled village plazas.
@@ -169,7 +169,7 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   normals**, crown-depth AO and **proximity light scattering** (inner leaves bounce sky light, outer tips glow
   backlit), with per-card wind flutter in colour and shadow passes. Understory adds a dedicated 1K arching **fern
   atlas**, dead snags, fallen mossy logs, cattails and lily pads with a water-lily flower. **Grass is world-fixed**:
-  ~1,800 static three-variant tussocks around settlements (two tapered cards each, wind sway, root shading, backlit
+  ~1,400 static three-variant tussocks around settlements (two tapered cards each, wind sway, root shading, backlit
   translucency) plus lightweight 512² stroke clumps on hillsides; ferns and grass are skipped in Snow Basin. No blade
   field or tussock ring follows the camera, so grass stays put as you move. Silhouette-card tree impostors take over
   past ~150–200 m. Dunes use the 1K Dense Sand set; winter worlds get frosted trees, snow caps and sparkle.
@@ -209,9 +209,12 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 | **Sub-pixel prop culling** (<0.35 px footprint) | Removes tiny distant instances with no visible effect |
 | **Water-plane frustum test** | Skips water shading and the planar reflection pass entirely when water is out of view |
 | **Seabed chunk culling + reflection clipping** | Skips fully submerged chunks and keeps underwater geometry out of reflections |
-| **Shadow-map caching + caster range** | Skips the depth pass when the light matrix and sun are unchanged; drops far/non-casting props |
+| **Shadow-map caching + quantized focus** | Light focus snaps to an 8 m grid (12 m in cinematic) so the texel-snapped depth pass stays cached while walking/turning inside a cell; sun/cell changes re-render it; far/non-casting props drop out |
+| **Horizon-map caching** | The 64-bin terrain horizon is rebuilt only after moving >1.5 m horizontally or >1 m vertically, not every frame while looking around |
+| **Cheap low-sun horizon march** | `terrainHorizon` runs only below ~21° sun elevation, uses 4 steps and exits early when fully blocked |
+| **Early tree LOD switch** | Conifers switch to 6-tri impostors at 125 m, broadleaf at 110 m and swamp willows at 90 m, cutting near-LOD leaf-card overdraw in villages and forests |
 | **Sky-pixel early-outs** in SSAO / DOF / fog | Skips expensive loops on empty sky |
-| **World-fixed grass scatter + road-mask culling** | Lush tussocks live only around settlements (≈31 m), lightweight clumps up to 125 m, and both are cleared from lanes, plazas, snow and water; nothing pops in around the camera |
+| **World-fixed grass scatter + road-mask culling** | Lush tussocks live only around settlements (≤30 m, drawn to 52 m), lightweight clumps up to 125 m, and both are cleared from lanes, plazas, snow and water; nothing pops in around the camera |
 | **Boid compaction** | Uploads and draws only on-screen birds |
 | **Adaptive resolution (safety net)** | Internal targets scale 100% → 75% floor only on genuinely slow GPUs; canvas never resizes |
 
@@ -221,10 +224,15 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 |---|---|---|---|---|
 | Cinematic orbit (Alpine Dawn) | **120** | 80k | 16 | 425 |
 | Alpine village (midday) | **89** | 114k | 31 | 73 |
-| Alpine village (dusk + lamps) | **60** | 114k | 32 | 73 |
-| Misty Mire (midday, textured) | **60** | 109k | 47 | 38 |
-| Misty Mire (dusk + lamps) | **60** | 109k | 47 | 38 |
-| First-person walk (Misty Mire) | **60** | 42k | 35 | 22 |
+| Alpine village (dusk + lamps) | **60+** | 114k | 32 | 73 |
+| Misty Mire (midday, textured) | **60+** | 109k | 47 | 38 |
+| Misty Mire (dusk + lamps) | **60+** | 109k | 47 | 38 |
+| First-person walk (Misty Mire) | **60+** | 42k | 35 | 22 |
+
+All five presets hold 60+ fps at 100% Retina (60 fps entries are vsync-capped; cinematic orbit reaches 120 fps). The
+Blood runtime tick stays around **0.1–0.3 ms**. Quick readings swing with background GPU load from other browser
+windows, so use one foreground tab with `?res=1&gpu=1`. The latest pass trims props to 2,830 in Alpine Dawn and 5,221
+in Misty Mire and adds the runtime caches listed below, so it is lighter than the table's capture pass.
 
 All five presets hold 60+ fps at 100% Retina (60 fps entries are vsync-capped on the test pass; the engine also hit 120
 fps in cinematic orbit). The Blood runtime tick stays around **0.1–0.3 ms** with 3,178 props in Alpine Dawn and 5,871
@@ -299,16 +307,17 @@ cd retina && python3 -m http.server 5181
 
 ```sh
 make desktop   # dedicated GPU app window; opens straight into a village-ready world
-make dev-check # runs check + test + lint + world build in parallel on all CPU cores
-make check test lint world   # or: make -j$(sysctl -n hw.ncpu) check test lint world
+make dev-check # check → build WASM → test + lint in parallel (Blood cache stays single-owner)
+make check test lint world   # sequential alternative
 make textures PH_SRC=/path/to/polyhaven-jpgs   # parallel 1024² albedo + packed mat pack (uses every core)
 make run-studio   # native Blood pkg/ui vector showcase
 ```
 
-**Using all cores locally:** this repo defaults `JOBS` to `sysctl -n hw.ncpu` (11 logical cores on the M3 Pro), so
-`make dev-check` runs `blood check/test/lint` and the WASM build concurrently, `make textures` encodes all 32 WebPs
-with a `ProcessPoolExecutor`, and `scripts/pack-textures.py --jobs N` can be tuned per machine. Texture/asset jobs,
-tests and preview captures are independent, so run them in parallel during development.
+**Using all cores locally:** `JOBS` defaults to `sysctl -n hw.ncpu` (11 logical cores on the M3 Pro). `make dev-check`
+runs check → WASM build → test + lint in parallel (Blood's incremental cache is single-owner, so concurrent builds
+must not race), while `make textures` encodes all 32 WebPs through a `ProcessPoolExecutor` and
+`scripts/pack-textures.py --jobs N` scales to the machine. Texture builds, GIF/MP4 encoding, tests and preview captures
+are independent and can run side by side during development.
 
 ### Controls
 - **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
@@ -362,7 +371,7 @@ make lint    # 0 findings
 This is a serious, complete engine foundation and a genuinely playable world showcase — not a finished AAA title.
 It already delivers deterministic procedural worlds, clustered forests and plains, a full swamp realm, villages,
 roads, rivers, snow, deserts, wildflowers, a solar day cycle, horizon-accurate low sun, dusk lighting, water
-reflections, effects and 60–120 fps at full resolution.
+reflections, effects, an animated sunset-over-water hero and 60–120 fps at full resolution.
 The art direction is **stylised-realistic procedural with real CC0 PBR materials**: trees, rocks, buildings, birds and
 props are still original generated geometry and painted sprites, so it is not photoreal AAA. Reaching that last mile
 needs hero meshes, 4K texture sets, rigged characters, animation, audio, gameplay systems and netcode — the dual-core

@@ -38,8 +38,9 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
 - `vespera_sun(preset, seed, hour: f32, mut out: [f32]) -> u64` — elevation/azimuth degrees.
 - `vespera_wind(preset, seed, time_s: f32, mut out: [f32]) -> u64` — wind x/z.
 
-Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` parallelises check/test/lint +
-WASM build, and `scripts/pack-textures.py` (via `make textures PH_SRC=...`) encodes the texture pack in parallel.
+Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` runs check → WASM build →
+test + lint in parallel (never run concurrent Blood builds: its incremental cache is single-owner), and
+`scripts/pack-textures.py` (via `make textures PH_SRC=...`) encodes the texture pack in parallel.
 Keep interactive GPU benchmarking to one foreground tab (`?res=1&gpu=1`) so background browsers do not skew it.
 
 Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind); `retina` only uploads
@@ -65,8 +66,9 @@ Renderer visibility stack (keep these when adding geometry):
   Haven arrays (`retina/assets.js`: 1K albedo + packed 512² normal/roughness/AO, `?notex=1` disables) add
   photographic surface detail; prop materials use `bumpNormal()` plus real material maps.
 - Grass is world-fixed (no camera-following ring/blade passes — they popped in and were removed). Kind 28 (`material
-  30`) are lush static tussocks around settlements sampling `grassTuftTex` on unit 14; kind 4 are cheap sparse stroke
-  clumps sampling `grassClumpTex` on unit 8. Keep the lush atlas out of wide-area props; `?nograss=1` skips both.
+  30`) are lush static tussocks around settlements (950/480/320 tries, max radius 30/26/24 m, `maxDist` 52 m)
+  sampling `grassTuftTex` on unit 14; kind 4 are cheap sparse stroke clumps (`maxDist` 125 m) sampling
+  `grassClumpTex` on unit 8. Keep the lush atlas out of wide-area props; `?nograss=1` skips both.
 - Foliage: leaf cards are double-sided with bent normals (`vLeafN`), crown-depth AO and proximity light bounce;
   canopy geometry uses 13 clusters × 3 planes (broadleaf and swamp willow). Birds use a feathered wing atlas (unit 1
   on the bird pass) and per-species formation rings in `runtime/boids.blood`.
@@ -80,8 +82,13 @@ Renderer visibility stack (keep these when adding geometry):
   alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write. Fireflies were removed.
 - Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
   `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
-- Lighting: `terrainHorizon` in terrain/props/grass marches the heightmap toward the sun so far ridges shade valleys;
-  keep it in sync with any new sun-lit shader. The fly camera ignores horizontal world bounds but stays above terrain.
+- Lighting: `terrainHorizon` marches the heightmap toward the sun (4 steps, skips above ~21° sun elevation, early-out
+  when blocked) so far ridges shade valleys; keep any new sun-lit shader in sync. Shadow focus is quantized to 8 m
+  cells (12 m cinematic) so the cached shadow pass survives small camera moves — preserve that quantization.
+- Runtime caches: horizon map rebuilds only after moving >1.5 m horizontally or >1 m vertically (`horizonValid`,
+  `horizonEye`); invalidated in `rebuildScene`. Tree LOD switches: conifer 125 m, broadleaf 110 m, swamp willow 90 m.
+  Hero media: `docs/media/hero-island-sun.gif` (animated 800×500, 9 fps, 36 frames), `.mp4` (1600×1000 H.264),
+  `.webp` poster; regenerated from the Coastal Isles island camera with time sweeping 18.1h → 20.05h.
 - Water: opacity ramps with depth (opaque past ~0.85 m), water writes depth for AO/DOF/fog, the reflection pass
   clips below-water geometry and only samples a fresh reflection (`uReflOn`), and seabed chunks deeper than 1 m
   are culled. Never let submerged terrain geometry show through deep water.

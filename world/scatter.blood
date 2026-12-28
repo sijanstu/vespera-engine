@@ -377,8 +377,8 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
     for si in 0..SITE_COUNT {
         let st: Site = site_at(p, si)
         let lrng = math.Rng.new(p.seed ^ (0x6c7573u64 + si.wrapping_mul(0x9e3779b97f4a7c15u64)))
-        let tries: u64 = if si == 0u64 { 1300u64 } else if si == 1u64 { 650u64 } else { 450u64 }
-        let maxr: f32 = if si == 0u64 { 31.0 } else if si == 1u64 { 27.0 } else { 25.0 }
+        let tries: u64 = if si == 0u64 { 950u64 } else if si == 1u64 { 480u64 } else { 320u64 }
+        let maxr: f32 = if si == 0u64 { 30.0 } else if si == 1u64 { 26.0 } else { 24.0 }
         for _ in 0..tries {
             if count < max_inst && p.snow_line > 80.0 {
                 let ang: f32 = rand01(mut lrng) * 6.2831853

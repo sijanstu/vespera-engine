@@ -8,7 +8,10 @@ JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 all: check test lint world
 
 dev-check:
-	@$(MAKE) -j$(JOBS) check test lint world
+	@# Blood's incremental build cache is owned per process: build first, then run read-only test + lint in parallel.
+	@$(MAKE) check
+	@$(MAKE) world
+	@( $(MAKE) test & p1=$$!; $(MAKE) lint & p2=$$!; wait $$p1 && wait $$p2 )
 
 # Rebuild the CC0 Poly Haven pack in parallel. Point PH_SRC at a folder of 1K source JPGs.
 textures:

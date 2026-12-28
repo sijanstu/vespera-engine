@@ -275,10 +275,11 @@ const GLSL_TERRAIN_SHADOW = `
 // Marches the Blood heightfield toward the sun so distant ridges shade valleys and villages
 // even outside the local shadow-map frustum (stops low sun leaking through mountains).
 float terrainHorizon(vec3 p, float stepLen) {
-  if (uSunDir.y > 0.62) return 1.0;
+  // Only low sun can be blocked by distant ridges; above ~21° skip the whole march.
+  if (uSunDir.y > 0.36) return 1.0;
   if (uSunDir.y < 0.012) return 0.25;
   float vis = 1.0;
-  for (int i = 1; i <= 5; i++) {
+  for (int i = 1; i <= 4; i++) {
     float t = float(i) * stepLen;
     vec3 q = p + uSunDir * t;
     vec2 uv = q.xz / uSize + 0.5;
@@ -286,6 +287,7 @@ float terrainHorizon(vec3 p, float stepLen) {
       float th = textureLod(uHeightTex, uv, 0.0).r;
       float diff = p.y + uSunDir.y * t - th - 0.40;
       vis = min(vis, clamp(diff / (0.65 + t * 0.010), 0.0, 1.0));
+      if (vis < 0.02) break;
     }
   }
   return vis;
@@ -569,7 +571,7 @@ void main(){
   float glint = pow(max(0.0, vnoise(vPos.xz * 8.5) - 0.62) * 2.6, 3.0);
   albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.28;
 
-  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.45, 32.0);
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.45, 42.0);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
   col += lampLight(albedo, N, vPos);
   col += vec3(0.020, 0.025, 0.020) * glint * wSnow * sh;
@@ -788,6 +790,7 @@ void main(){
     if (tx.a < 0.42) discard;
     float tl = clamp(dot(tx.rgb, vec3(0.30, 0.56, 0.14)) * 1.38, 0.0, 1.3);
     albedo = treeNat * vec3(0.92, 1.0, 0.90) * tl * (0.72 + 0.38 * vVar);
+    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.22) * 0.76;
     rough = 0.90;
   } else if (m == 16) { // broadleaf far silhouette
     vec4 tx = texture(uTreeTex1, vUv);
@@ -795,6 +798,7 @@ void main(){
     float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 0.0, 1.3);
     vec3 tintF = mix(vec3(1.00, 1.02, 0.90), vec3(1.32, 1.08, 0.58), smoothstep(0.70, 0.95, vVar));
     albedo = treeNat * tintF * tl * (0.76 + 0.36 * vVar);
+    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.22) * 0.78;
     rough = 0.88;
   } else if (m == 17) { // lush grass tuft card (3-variant atlas, palette-matched)
     vec4 tx = texture(uGrassClumpTex, vUv);
@@ -1031,7 +1035,7 @@ void main(){
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
 
-  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.25, 36.0);
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.25, 46.0);
   vec3 col;
   if (foliage) {
     // Leaf cards: wrap-lit canopy with bent normals, upward sky fill, height AO and backlit translucency.
@@ -1044,7 +1048,7 @@ void main(){
     float aoF;
     if (m == 17 || m == 19 || m == 30) aoF = mix(0.78, 1.04, smoothstep(0.0, 1.4, vLocalY));
     else if (m == 21) aoF = mix(0.68, 1.02, smoothstep(0.05, 0.95, vLocalY));
-    else if (m == 15 || m == 16) aoF = 0.93;
+    else if (m == 15 || m == 16) aoF = 0.82;
     else aoF = mix(0.52, 1.0, outer) * mix(0.70, 1.0, heightT);
     col = albedo * (uSunColor * ndl * sh * sunUp * 0.90 + uSkyAmb * (0.42 + 0.20 * Nf.y) + uGroundAmb * 0.34) * aoF;
     // Proximity scattering: shaded inner leaves bounce warm sky light between neighbours, while outer
@@ -3195,12 +3199,12 @@ function dynamicInstBuffer(n) {
 
 // Per-kind culling / LOD metadata shared by every pass.
 const PROP_META = {
-  0: { low: 5, lowDist: 210, cy: 4.4, r: 5.8, top: 10.0, shadow: true },
-  1: { low: 6, lowDist: 195, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
+  0: { low: 5, lowDist: 125, cy: 4.4, r: 5.8, top: 10.0, shadow: true },
+  1: { low: 6, lowDist: 110, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
   2: { low: 0, lowDist: 0, cy: 0.8, r: 2.4, top: 2.4, shadow: true },
   3: { low: 0, lowDist: 0, cy: 1.4, r: 3.8, top: 3.8, shadow: true },
   4: { low: 0, lowDist: 0, cy: 0.48, r: 0.58, top: 1.08, shadow: false, maxDist: 125 },
-  15: { low: 16, lowDist: 95, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
+  15: { low: 16, lowDist: 85, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
   7: { low: 17, lowDist: 135, cy: 3.1, r: 4.9, top: 5.9, shadow: true, maxDist: 420 },
   8: { low: 18, lowDist: 145, cy: 3.5, r: 6.1, top: 7.0, shadow: true, maxDist: 460 },
   9: { low: 19, lowDist: 220, cy: 4.8, r: 3.6, top: 9.2, shadow: true },
@@ -3210,12 +3214,12 @@ const PROP_META = {
   12: { low: 0, lowDist: 0, cy: 1.8, r: 1.0, top: 3.1, shadow: false, maxDist: 165 },
   13: { low: 0, lowDist: 0, cy: 0.8, r: 1.4, top: 1.6, shadow: true, maxDist: 115 },
   20: { low: 0, lowDist: 0, cy: 3.2, r: 3.0, top: 6.5, shadow: true, maxDist: 150 },
-  22: { low: 6, lowDist: 150, cy: 4.2, r: 6.2, top: 8.8, shadow: true, maxDist: 360 },
+  22: { low: 6, lowDist: 90, cy: 4.2, r: 6.2, top: 8.8, shadow: true, maxDist: 360 },
   24: { low: 0, lowDist: 0, cy: 0.76, r: 1.0, top: 1.58, shadow: false, maxDist: 125 },
   25: { low: 0, lowDist: 0, cy: 0.06, r: 0.95, top: 0.16, shadow: false, maxDist: 78 },
   26: { low: 0, lowDist: 0, cy: 0.52, r: 1.1, top: 1.15, shadow: false, maxDist: 95 },
   27: { low: 0, lowDist: 0, cy: 0.42, r: 2.0, top: 1.15, shadow: true, maxDist: 115 },
-  28: { low: 0, lowDist: 0, cy: 0.30, r: 0.68, top: 0.70, shadow: false, maxDist: 62 },
+  28: { low: 0, lowDist: 0, cy: 0.30, r: 0.68, top: 0.70, shadow: false, maxDist: 52 },
 };
 const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27, 28]);
 function buildInstanceVAOs(instances, count) {
@@ -3437,6 +3441,8 @@ for (let i = 0; i < HORIZON_AZ; i++) {
 const horizonRing = new Float32Array(HORIZON_RINGS * HORIZON_AZ);
 const horizonNear = new Float32Array(HORIZON_EDGES.length * HORIZON_AZ);
 let horizonReady = false;
+let horizonValid = false;
+const horizonEye = [1e9, 1e9, 1e9];
 
 function updateHorizon(eye) {
   horizonReady = false;
@@ -3472,6 +3478,8 @@ function updateHorizon(eye) {
     }
   }
   horizonReady = true;
+  horizonValid = true;
+  horizonEye[0] = eye[0]; horizonEye[1] = eye[1]; horizonEye[2] = eye[2];
 }
 function horizonBucket(d) {
   for (let b = HORIZON_EDGES.length - 1; b >= 0; b--) if (d >= HORIZON_EDGES[b]) return b;
@@ -3673,6 +3681,11 @@ function computeShadow(camPos) {
   let fz = cam.mode === 'cine' ? (cam.pos[2] * 0.3 + look.z * 0.7) : camPos[2] - Math.cos(cam.yaw) * 70;
   fx = Math.max(-230, Math.min(230, fx));
   fz = Math.max(-230, Math.min(230, fz));
+  // Quantize the focus to an 8 m (walk/fly) or 12 m (cinematic) grid: the texel-snapped light matrix then stays
+  // identical while moving/turning inside a cell, so the cached shadow depth pass is actually skipped at runtime.
+  const focusCell = cam.mode === 'cine' ? 12 : 8;
+  fx = Math.round(fx / focusCell) * focusCell;
+  fz = Math.round(fz / focusCell) * focusCell;
   const fy = terrainAt(fx, fz);
   const R = 115;
   const eye = [fx + sunDir[0] * 220, fy + sunDir[1] * 220 + 30, fz + sunDir[2] * 220];
@@ -3758,7 +3771,11 @@ function render(time) {
 
   computeShadow(cam.pos);
   const occMain = occEnabled && !location.search.includes('nocull');
-  if (occMain) updateHorizon(cam.pos);
+  if (occMain) {
+    // The horizon map only depends on eye position; rebuild only after moving >1.5 m horizontally or 1 m vertically.
+    const hdx = cam.pos[0] - horizonEye[0], hdy = cam.pos[1] - horizonEye[1], hdz = cam.pos[2] - horizonEye[2];
+    if (!horizonValid || hdx * hdx + hdz * hdz > 2.25 || hdy * hdy > 1.0) updateHorizon(cam.pos);
+  }
 
   const drawSky = (f, r, u, asp, eye) => {
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
@@ -4340,6 +4357,7 @@ function rebuildScene(preset, seed) {
     lamps,
   };
   shadowCached = false;
+  horizonValid = false; horizonReady = false;
   if (!heightUpload) heightUpload = new Float32Array(GRID * GRID);
   for (let gx = 0; gx < GRID; gx++) for (let gz = 0; gz < GRID; gz++) heightUpload[gz * GRID + gx] = world.heights[gx * GRID + gz];
   if (!heightTex) heightTex = texture2D(GRID, GRID, gl.R32F, gl.RED, gl.FLOAT, gl.NEAREST);
