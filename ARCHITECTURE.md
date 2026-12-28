@@ -57,7 +57,8 @@ Why two cores:
   mapping (stronger near the camera), wet shoreline darkening, slope cavity AO, PBR sun + hemisphere ambient.
 - **Vegetation**: conifer and broadleaf trees are alpha-tested foliage cards using canvas-generated drooping-bough
   needle textures and clumped leaf textures with backlit translucency, wind sway and leafy shadows; near-field grass is a 19,600-instance shader
-  field of bent blades wrapped around the camera, sampling the heightmap, shadow map and cloud shadows.
+  field of curved, tapered four-row blades with wind bending, wrapped around the camera, sampling the heightmap,
+  shadow map and cloud shadows.
 - **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
   rotation/scale/variation, snow settling on upward faces above the snow line.
 - **Shadows**: 4096² directional depth map snapped to texels with **PCSS** — blocker search plus
@@ -68,8 +69,10 @@ Why two cores:
   shoreline foam, fog blend to horizon, spans the horizon.
 - **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a half-res
   target; water samples it projectively, distorted by the wave normal, fading to analytic sky reflection at the edges.
-- **Detail shading**: a tileable procedural detail map (normal + height, generated once on the CPU) is sampled at two
-  scales on terrain and props to break up flat faces; cloud shadows project the sky's cloud noise onto the ground.
+- **Materials**: 512² tileable pattern maps (meadow with clumps/soil/strands; fractured rock with cracks and
+  strata; packed as albedo pattern + normal + occlusion) are sampled at two world scales on terrain and rocks,
+  combined with a procedural detail normal map, triplanar-style rock mapping and wet-shoreline handling.
+  Cloud shadows project the sky's cloud noise onto the ground.
 - **Post**: depth-of-field bokeh from the depth buffer (cinematic focus pull), ray-marched volumetric height fog
   with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom chain, radial sun-shaft
   march toward the sun's screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade with contrast
