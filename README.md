@@ -4,18 +4,18 @@
 
 ### A dual-core game engine — **Blood is the brain, the GPU is the retina.**
 
-**Deterministic Blood simulation compiled to WebAssembly · WebGL2 PBR renderer · zero external assets**
+**Deterministic Blood simulation compiled to WebAssembly · WebGL2 PBR renderer · procedural worlds + CC0 PBR texture pack**
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.25-ff5a3c?style=for-the-badge&logo=rust&logoColor=white)](#blood-is-the-brain)
 [![WebGL2](https://img.shields.io/badge/WebGL2-PBR%20Retina-38bdf8?style=for-the-badge&logo=webgl2&logoColor=white)](#retina-is-the-retina)
 [![Tests](https://img.shields.io/badge/tests-37%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
-[![Assets](https://img.shields.io/badge/external%20assets-0-f59e0b?style=for-the-badge)](#zero-external-assets)
+[![Assets](https://img.shields.io/badge/textures-CC0%20Poly%20Haven-f59e0b?style=for-the-badge)](#assets--credits)
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
 
 <img src="docs/media/hero-dusk.webp" alt="VESPERA Realms — alpine village at dusk with lit windows, chimney smoke and lantern glow" width="100%" />
 
-*Real-time capture from the live engine — Alpine Dawn at dusk, 100% resolution.*
+*Real-time capture from the live engine — Alpine Dawn plaza at dusk, 100% resolution.*
 
 </div>
 
@@ -28,8 +28,11 @@ scatters forests and settlements, runs physics/flocking/sun/wind at a fixed 60 H
 to the GPU. The GPU side paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog,
 cinematic post-processing and an engineered visibility stack.
 
-**No textures, no models, no assets.** Every tree, house, roof shingle, cobble, cloud, snowflake and star is generated
-at startup by procedural code.
+**Geometry, worlds and details are generated procedurally** — every tree, house, roof, chimney, cloud, drop of water,
+snowflake and star is built by code at startup. An optional **CC0 PBR texture pack** from
+[Poly Haven](https://polyhaven.com) (12 materials, 512² WebP, ~0.8 MB) layers photographic surface detail over the
+procedural materials via a WebGL2 `TEXTURE_2D_ARRAY`, and falls back seamlessly to the fully procedural look when
+absent (`?notex=1`). See **[docs/ASSETS.md](docs/ASSETS.md)** for the curated list of CC0 asset sites we recommend.
 
 ---
 
@@ -37,9 +40,9 @@ at startup by procedural code.
 
 <div align="center">
 
-<img src="docs/media/tour.gif" alt="Fly-in tour of the dusk village: chimney smoke, glowing windows, lantern halos and animated grass" width="560" />
+<img src="docs/media/tour.gif" alt="Guided tour: dusk village with lit windows and lantern halos, midday alpine village, snow basin, dune hamlet with birds, coastal sunset and the lighthouse" width="560" />
 
-*Short fly-in loop over the main village at dusk — rendered live in the engine.*
+*Guided tour — dusk plaza, midday alpine village, Snow Basin, Dune Sea with birds, coastal sunset and lighthouse. Rendered live in the engine.*
 
 </div>
 
@@ -47,16 +50,20 @@ at startup by procedural code.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/media/alpine-village.webp" alt="Alpine village at midday with timber-frame cottages, cobbled plaza and a thatched longhouse" /></td>
-<td width="50%"><img src="docs/media/snow-village.webp" alt="Snow Basin village with snow-capped roofs, frosted pines and packed-snow lanes" /></td>
+<td width="50%"><img src="docs/media/alpine-village.webp" alt="Alpine village at midday with limewash cottages, clean framed windows and shutters, cobbled plaza and a thatched longhouse" /></td>
+<td width="50%"><img src="docs/media/snow-village.webp" alt="Snow Basin village with snow-capped roofs, frosted pines and birds wheeling in a cloud-dotted sky" /></td>
 </tr>
 <tr>
-<td><img src="docs/media/coastal-lighthouse.webp" alt="Coastal Isles outpost with a stone lighthouse, watch plaza and branching broadleaf trees" /></td>
-<td><img src="docs/media/dune-village.webp" alt="Dune Sea hamlet with adobe walls, terracotta roofs, olive trees and dry grass" /></td>
+<td><img src="docs/media/coastal-lighthouse.webp" alt="Coastal Isles outpost with a stone lighthouse, plaza, pines and the open sea behind" /></td>
+<td><img src="docs/media/dune-village.webp" alt="Dune Sea hamlet with adobe walls, terracotta roofs, sunlit grass and a mixed flock of birds overhead" /></td>
 </tr>
 <tr>
 <td><img src="docs/media/alpine-island.webp" alt="Cinematic orbit of Alpine Dawn showing the island, snow peak, forests and mirrored sea reflection" /></td>
-<td><img src="docs/media/hud-stats.webp" alt="In-engine HUD showing frame rate, resolution scale, triangle and draw-call counts, culled items and Blood tick time" /></td>
+<td><img src="docs/media/coast-sunset.webp" alt="Sunset over the coast with a warm halo, purple-to-peach sky, calm sea and swifts, gulls and raptors soaring over the ridge" /></td>
+</tr>
+<tr>
+<td><img src="docs/media/hud-stats.webp" alt="In-engine HUD over the dusk village showing frame rate, resolution scale, triangle and draw-call counts and Blood tick time" /></td>
+<td><img src="docs/media/hero-dusk.webp" alt="Alpine village at dusk with lit windows, lantern glow and birds against a violet sky" /></td>
 </tr>
 </table>
 
@@ -70,12 +77,14 @@ at startup by procedural code.
   a hamlet and an outpost with a watchtower or coastal lighthouse — connected by curved dirt lanes and cobbled plazas.
 - **Rivers you can trace to the sea.** Carved meandering channels cut lowland valleys below the water plane, filled
   naturally by the water surface and edged with pebbled banks.
-- **Living light.** A full Blood-driven solar arc moves the sun from warm dawn through high noon to dusk, when
-  windows and lanterns glow, bloom picks them up and halos soften the air.
+- **Living light.** A full Blood-driven solar arc moves the sun from warm dawn through high noon to dusk. At dusk
+  windows glow behind linen curtains, lanterns warm up and the two nearest lamps cast real point light onto cobbles,
+  plaster and timber, while soft-capped bloom and halos stay rich without blowing out the frame.
 - **Engineered visibility.** Horizon-map occlusion culling, per-kind far LODs, sub-pixel and distance culling,
   front-to-back early-Z ordering, shadow-map caching and pass skipping keep the scene light at 100% resolution.
-- **Zero external assets.** Startup generates 1024² terrain pattern maps, seamless cloud density, foliage cards,
-  tree impostors, grass clump cards and smoke sprites purely in code.
+- **Procedural core + optional CC0 textures.** Startup generates 1024² terrain pattern maps, seamless cloud density,
+  foliage cards, tree impostors, grass clump cards, smoke sprites and bump maps in code; 12 CC0 Poly Haven albedo
+  layers add scan-level surface detail when present, with zero visual dependency on them.
 
 ---
 
@@ -104,31 +113,38 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   boulders, hillside grass tufts, keeping pads and future road corridors clear.
 - **Road mask** (513² RGBA) is built from the Blood sites in JS: terrain-cost-routed lanes between villages, short
   lanes toward the shore, and cobbled village plazas.
-- **Live runtime** (fixed 60 Hz): 140-bird flocking, first-person player physics against the heightfield, solar arc,
-  wind; all streamed to the GPU every frame.
+- **Live runtime** (fixed 60 Hz): 140-bird three-species flocking around the main village, first-person player
+  physics against the heightfield, solar arc and wind; all streamed to the GPU every frame.
 
 ### Rendering (retina — raw WebGL2)
-- **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map sampled at multiple scales, triplanar cliff grain,
-  sand wind ripples, snow glints, wet pebble banks, irregular Voronoi cobblestones, dirt lanes, road-aware snow and
-  per-vertex splatting (grass / stratified rock / sand / snow) with PBR lighting.
-- **Villages**: fully procedural geometry and materials — plaster with cracks and stains, irregular stone masonry
-  with moss, timber framing with knots, staggered beveled roof shingles, layered thatch, plank doors with iron bands
-  and studs, shutters, glass windows, chimneys; **bump mapping** from procedural height fields; desert adobe tinting;
-  snow caps in winter; emissive windows and lanterns at dusk. Buildings collide in Walk mode and switch to box/gable
-  far LODs beyond ~135 m.
-- **Nature**: branch-card conifers (9 tiers), branching broadleaf trees with leaf-spray cards, bushes; smooth
+- **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map sampled at multiple scales, 12 CC0 Poly Haven
+  albedo layers luminance-matched into each preset palette, triplanar cliff grain, sand wind ripples, snow glints, wet
+  pebble banks, irregular Voronoi cobblestones, dirt lanes, road-aware snow and per-vertex splatting (grass / stratified
+  rock / sand / snow) with PBR lighting.
+- **Villages**: fully procedural geometry and materials — cream limewash plaster with soft trowel mottling and damp
+  stains, irregular stone masonry with moss, timber framing with knots, staggered beveled roof shingles, layered
+  thatch, plank doors with iron bands and studs, framed two-tier windows with linen curtains, slatted shutters hung
+  clear of the joinery, chimneys; **bump mapping** from procedural height fields; desert adobe tinting; snow caps in
+  winter; emissive windows and lanterns at dusk. Buildings switch to box/gable far LODs beyond ~135 m.
+- **Nature**: 10-tier conifers built from 30 crossed needle-bough cards, branching broadleaf crowns with 24
+  leaf-spray cards (three planes per cluster), pointed lobed leaves with midribs and sunlit halves, bushes; smooth
   noise-displaced boulders/rocks; **silhouette-card tree impostors** past ~200 m; **two-ring grass** (dense 96²
   multi-row blades with wildflowers + cheaper 88² far ring) and scattered hillside grass clumps.
 - **Water**: multi-wave normals, Fresnel sky reflection, GGX sun glint + twinkling sparkle layer, layered shoreline
   foam, depth-based opacity (clear shallows → opaque deep), water depth writes, **clipped, softened planar
   reflections** that fade to analytic sky with distance.
-- **Sky & atmosphere**: analytic gradient + sun disk/halo, seamless 512² multi-channel cloud density with
-  shaded/lit volumes and silver linings, moving cloud shadows, height fog with Henyey-Greenstein scattering,
-  screen-space sun shafts.
-- **Post**: depth-of-field bokeh, volumetric height fog, half-res SSAO, bloom chain, ACES filmic tonemap, rich
-  cool-shadow/warm-highlight grade, vignette, subtle film grain, 2-tap crispness unsharp and FXAA.
-- **Effects**: instanced **chimney smoke** billboards, additive **lantern/lighthouse halos** at dusk, birds, wind
-  sway on foliage/grass, grass/flower variation, drifting clouds.
+- **Sky & atmosphere**: corrected zenith-to-horizon gradient, sun disk with a tight warm corona, an equirectangular
+  cloud dome (360° seamless wrap, no planar projection pinch or flat zenith), sparse puffy clouds with shaded cores
+  and sunlit edges sampled from a seamless 512² multi-channel density texture, moving cloud shadows, height fog with
+  Henyey-Greenstein scattering, and sun shafts gated by real depth occlusion.
+- **Post**: depth-of-field bokeh, volumetric height fog, half-res SSAO, energy-clamped soft-capped bloom chain, ACES
+  filmic tonemap, cool-shadow/warm-highlight grade, vignette, subtle film grain, 2-tap crispness unsharp and FXAA.
+- **Effects**: wispy **chimney smoke** eroded by noise, additive **lantern/lighthouse halos** at dusk, a mixed Blood
+  flock of **swifts, gulls and soaring raptors** with glide/flutter wing cycles, per-card **leaf flutter** and sway on
+  foliage (main + shadow passes), wind on grass, wildflower variation and drifting clouds.
+- **Walk-mode physics**: fixed 60 Hz Blood heightfield movement with sprint and jump, plus oriented-box
+  building/fence and cylinder tree/rock/lamp collision resolved inside the fixed step and written back to the Blood
+  player state — walls slide cleanly, trunks stop you, and nothing tunnels through geometry.
 - **Stability**: LOD hysteresis, shared shader clock, WebGL context-loss recovery, debounced window resize, fixed
   canvas backing store with FXAA upscale, one free `?gpu=1` GPU timer and `?res=1` full-resolution pin. The desktop
   launcher keeps browser vsync on (disabling it causes partial-frame tears on macOS).
@@ -152,12 +168,13 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 
 | View | FPS | Triangles | Draw calls | Culled |
 |---|---|---|---|---|
-| Cinematic orbit | **67** | 78k | 17 | 596 |
-| Village (midday) | **73** | 115k | 28 | 80 |
-| Village (dusk + smoke + glow) | **65** | 115k | 29 | 80 |
-| First-person walk | **60–61** | 37–100k | 14–17 | 17–300 |
+| Cinematic orbit | **120** | 79k | 17 | 609 |
+| Village (midday) | **60** | 114k | 28 | 80 |
+| Dusk + smoke + lamp glow | **60** | 114k | 29 | 84 |
+| First-person walk | **89–90** | 37k | 14 | 17 |
 
-All four presets hold 60 fps at 100% resolution; the Blood runtime tick stays around **0.1–0.4 ms**.
+All four presets hold 60+ fps at 100% resolution (measured on a quiet 120 Hz Retina display); the Blood runtime tick
+stays around **0.1–0.3 ms**.
 
 ---
 
@@ -259,14 +276,25 @@ make test    # 37 tests — math, ECS, sim, physics, particles, render, world pr
 make lint    # 0 findings
 ```
 
+## Assets & credits
+
+- **Texture pack**: 12 CC0 materials from [Poly Haven](https://polyhaven.com) — Leafy Grass, Rock Face, Coast Sand 01,
+  Snow 02, Cobblestone Floor 08, Brown Mud 02, Clay Plaster, Byzantine Stone Wall, Clay Roof Tiles 02, Thatch Roof
+  Angled, Dark Planks, Bark Brown 01. Authors and source URLs: [`retina/textures/README.md`](retina/textures/README.md).
+- **Full asset-source guide**: [`docs/ASSETS.md`](docs/ASSETS.md) — where to get more CC0 PBR textures, models,
+  HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…)
+  and the licensing rules for contributing them. Note: paid libraries like **GameTextures.com** are a great quality
+  reference but cannot be redistributed in an open-source repo — use CC0 equivalents above.
+- Everything else (geometry, shaders, textures generated at startup, HUD, audio-free FX) is original MIT code.
+
 ## Status & honest limits
 
 This is a serious, complete engine foundation and a genuinely playable world showcase — not a finished AAA title.
 It already delivers deterministic procedural worlds, villages, roads, rivers, snow, forests, wildflowers, a solar
-day cycle, dusk lighting, water reflections, effects and 60–120 fps at full resolution with zero external assets.
-The art direction is **stylised-realistic procedural**: reaching photoreal fidelity needs the content layer on top of
-this architecture — high-resolution authored/scanned textures and hero assets, rigged characters, animation, audio,
-gameplay systems and multiplayer netcode. The dual-core split is designed so each can be added without touching the
+day cycle, dusk lighting, water reflections, effects and 60–120 fps at full resolution.
+The art direction is **stylised-realistic procedural** with an optional CC0 texture pack: reaching full photoreal
+fidelity still needs the larger content layer on top of this architecture — hero assets and 4K texture sets,
+rigged characters, animation, audio, gameplay systems and multiplayer netcode. The dual-core split is designed so each can be added without touching the
 simulation or renderer core.
 
 ## Roadmap

@@ -1,3 +1,5 @@
+import { loadTexturePack } from './assets.js';
+
 // VESPERA // DUALITY — GPU retina.
 // The Blood WASM brain generates terrain heights, scatter instances and environment
 // parameters; this file only turns those buffers into light.
@@ -6,6 +8,18 @@ const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
 if (!gl) { document.getElementById('loadingText').textContent = 'WebGL2 is not available in this browser.'; throw new Error('no webgl2'); }
 const multDrawExt = gl.getExtension('WEBGL_multi_draw');
+// Optional CC0 texture pack (Poly Haven). Procedural shading remains the fallback.
+let texPack = null;
+function makeFallbackArray(r, g, b, a) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([r, g, b, a]));
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return t;
+}
+const fallbackTex = { albedo: makeFallbackArray(255, 255, 255, 255) };
+function activeTex() { return texPack || fallbackTex; }
 const timerExt = location.search.includes('gpu') ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
 let gpuQuery = null, gpuPending = null, gpuMs = 0;
 let shaderTime = 0; // single time value per frame so every pass agrees (and frame-freeze tests are exact)
@@ -145,28 +159,43 @@ uniform float uClouds, uTime;
 uniform sampler2D uCloudTex;
 vec3 skyColor(vec3 d) {
   float y = max(d.y, 0.0);
-  vec3 col = mix(uHorizon, uZenith, pow(1.0 - y, 2.2));
+  // Deep zenith to pale horizon with a soft haze band just above the ridge line.
+  vec3 col = mix(uZenith, uHorizon, pow(1.0 - y, 3.0));
+  float haze = exp(-y * 9.0);
+  col = mix(col, uHorizon * 1.06, haze * 0.22);
   float sd = max(dot(d, uSunDir), 0.0);
   float sunUp = smoothstep(-0.08, 0.02, uSunDir.y);
-  col += uSunColor * (pow(sd, 1400.0) * 34.0 + pow(sd, 40.0) * 0.5 + pow(sd, 5.0) * 0.22) * sunUp;
-  if (d.y > 0.03) {
-    float cover = uClouds;
+  // Sun: tight disk, warm inner halo and broad Mie glow (energy is kept low so bloom stays controlled).
+  col += uSunColor * (pow(sd, 1800.0) * 6.0 + pow(sd, 260.0) * 0.55 + pow(sd, 24.0) * 0.13) * sunUp;
+  if (d.y > 0.015) {
+    float cover = clamp(uClouds, 0.0, 1.0);
     if (cover > 0.01) {
-      vec2 base = d.xz / (d.y + 0.16);
-      vec2 uv = base * 0.34 + vec2(uTime * 0.004, uTime * 0.0015);
-      vec4 c1 = texture(uCloudTex, uv * 0.11 + vec2(uTime * 0.002, 0.0));
-      vec4 c2 = texture(uCloudTex, uv * 0.26 + vec2(0.31, uTime * 0.003));
-      float n = c1.r * 0.62 + c1.g * 0.30 + c1.b * 0.08;
-      float m = c2.r * 0.55 + c2.g * 0.45;
-      float dens = n + m * 0.18;
-      float cov = smoothstep(0.92 - cover, 1.06 - cover + 0.10, dens) * smoothstep(0.02, 0.16, d.y);
-      float lit = smoothstep(0.30, 0.86, m + 0.28 * n + 0.12 * c1.b);
-      float thick = smoothstep(0.55, 1.0, dens);
-      vec3 shadowC = mix(uHorizon * 0.40, uZenith * 0.85, 0.40);
-      vec3 lightC = uSunColor * 0.86 + 0.20 + uHorizon * 0.25;
-      vec3 ccol = mix(mix(shadowC, lightC, lit), lightC, (1.0 - thick) * 0.35);
-      ccol += uSunColor * pow(sd, 8.0) * 0.55 * sunUp + uSunColor * pow(sd, 48.0) * 0.25 * sunUp * (1.0 - thick);
-      col = mix(col, ccol, cov * 0.94);
+      // Equirectangular sky dome: seamless 360° wrap, no planar-projection singularity overhead.
+      float az = atan(d.x, d.z) * 0.15915494 + 0.13;
+      float el = asin(clamp(d.y, -1.0, 1.0)) * 0.31830989;
+      vec2 base = vec2(az, el);
+      vec2 drift = vec2(uTime * 0.0024, uTime * 0.0010);
+      vec4 c1 = textureLod(uCloudTex, base * 2.35 + drift, 0.0);
+      vec4 c2 = textureLod(uCloudTex, base * 5.30 + vec2(0.37, 0.19) - drift * 0.6, 0.0);
+      // Low-frequency banks with high-frequency erosion, kept as one mean-0.5 density field.
+      float n = c1.r * 0.60 + c1.g * 0.28 + c1.b * 0.12;
+      float m = c2.r * 0.50 + c2.g * 0.32 + c2.b * 0.18;
+      float dens = n * 0.76 + m * 0.24 + (c1.b - 0.5) * 0.04;
+      float th = 0.678 - 0.185 * smoothstep(0.0, 0.7, cover);
+      float cov = smoothstep(th, th + 0.075, dens) * smoothstep(0.015, 0.09, d.y);
+      if (cov > 0.001) {
+        float rim = 1.0 - smoothstep(th, th + 0.15, dens);
+        float thick = smoothstep(th + 0.04, th + 0.20, dens);
+        float lit = clamp(rim * 0.80 + (m - 0.5) * 0.55 + 0.34, 0.0, 1.0);
+        vec3 shadowC = mix(uHorizon * 0.62, uZenith * 1.25 + vec3(0.06), 0.42);
+        vec3 lightC = uSunColor * 0.15 * sunUp + mix(uHorizon, vec3(1.0), 0.55) * 0.62;
+        lightC = mix(lightC, (uHorizon + vec3(0.16)) * 0.72, (1.0 - sunUp) * 0.50);
+        vec3 ccol = mix(shadowC, lightC, lit);
+        ccol = mix(ccol, shadowC * 0.86, thick * 0.28);
+        // Forward scattering: thinner edges toward the sun glow warm, thick cores stay shaded.
+        ccol += uSunColor * pow(sd, 14.0) * 0.42 * sunUp * (1.0 - thick * 0.55);
+        col = mix(col, ccol, cov * 0.90);
+      }
     }
   }
   vec3 below = mix(uHorizon * 0.62, vec3(0.015, 0.02, 0.026), smoothstep(0.0, 0.30, -d.y));
@@ -210,6 +239,26 @@ float shadowFactor(vec4 sp, vec3 N, vec3 L) {
 }
 `;
 
+const GLSL_LAMPS = `
+uniform vec3 uLampPos[2];
+uniform vec3 uLampCol[2];
+uniform float uLampCount;
+vec3 lampLight(vec3 albedo, vec3 N, vec3 p) {
+  vec3 add = vec3(0.0);
+  for (int i = 0; i < 2; i++) {
+    if (float(i) >= uLampCount) break;
+    vec3 ld = uLampPos[i] - p;
+    float d2 = dot(ld, ld);
+    if (d2 > 400.0) continue;
+    vec3 L = ld * inversesqrt(max(d2, 0.05));
+    float att = 1.0 / (1.0 + 0.55 * d2 + 0.10 * d2 * d2);
+    float wrap = clamp(dot(N, L) * 0.8 + 0.2, 0.0, 1.0);
+    add += albedo * uLampCol[i] * (att * wrap);
+  }
+  return add;
+}
+`;
+
 const GLSL_PBR = `
 uniform vec3 uCamPos;
 uniform float uExposure;
@@ -224,7 +273,7 @@ vec3 pbrLight(vec3 albedo, float rough, vec3 N, vec3 V, vec3 L, vec3 lightCol, f
   float glv = 1.0 / (max(dot(N, L), 0.0) * (1.0 - k) + k + 1e-5);
   vec3 spec = vec3(0.04) * d * gv * glv / (4.0 * max(ndl, 0.001) + 1e-4) * ndl;
   vec3 direct = (albedo / 3.14159 + spec) * lightCol * ndl * shadow;
-  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.36;
+  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.50;
   // Analytic environment specular: glossy surfaces mirror sky/sun ambient.
   vec3 R = reflect(-V, N);
   vec3 env = mix(groundAmb, skyAmb * 2.1, clamp(R.y * 0.55 + 0.45, 0.0, 1.0));
@@ -278,17 +327,21 @@ void main(){
 
 const FS_TERRAIN = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec3 vPos, vNormal;
 in float vSurfaceH;
 in vec4 vShadow;
 out vec4 o;
 uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex, uRoadTex;
+uniform sampler2DArray uAlbArr;
+uniform float uTexOn;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
 uniform float uFogDensity, uFogHeight, uReflPass;
 ${GLSL_NOISE}
 ${GLSL_SKY}
+${GLSL_LAMPS}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
 ${GLSL_PBR}
@@ -337,6 +390,19 @@ void main(){
   vec3 snow = uSnow * (0.92 + 0.10 * grain + 0.05 * patch2);
   vec3 albedo = grass * wGrass + rock * wRock + sand * wSand + snow * wSnow;
   float rough = 0.92 * wGrass + 0.80 * wRock + 0.86 * wSand + 0.50 * wSnow;
+  // CC0 PBR layer (Poly Haven) for the dominant ground material, blended over procedural detail.
+  float wMax = max(max(wGrass, wRock), max(wSand, wSnow));
+  float tLayer = wSnow >= wMax ? 3.0 : (wSand >= wMax ? 2.0 : (wRock >= wMax ? 1.0 : 0.0));
+  float tScale = tLayer < 0.5 ? 0.22 : (tLayer < 1.5 ? 0.16 : (tLayer < 2.5 ? 0.15 : 0.11));
+  vec2 tUv = (tLayer > 0.5 && tLayer < 1.5 && abs(N.y) < 0.55) ? vPos.zy * tScale : vPos.xz * tScale;
+  vec3 realAlb = texture(uAlbArr, vec3(tUv, tLayer)).rgb;
+  float lReal = max(dot(realAlb, vec3(0.2126, 0.7152, 0.0722)), 0.002);
+  float lProc = max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.002);
+  float tMean = tLayer < 0.5 ? 0.244 : (tLayer < 1.5 ? 0.072 : (tLayer < 2.5 ? 0.181 : 0.38));
+  vec3 texMatched = realAlb * (lProc / lReal);
+  vec3 lumMod = albedo * clamp(lReal / tMean, 0.40, 2.1);
+  float texK = uTexOn * 0.70;
+  albedo = mix(albedo, mix(lumMod, texMatched, 0.42), texK);
 
   // Roads: packed dirt lanes with pebbles + irregular cobblestone village plazas.
   vec2 ruv = vPos.xz / uSize + 0.5;
@@ -371,6 +437,16 @@ void main(){
       vec3 cob = mix(vec3(0.23, 0.225, 0.215), vec3(0.50, 0.47, 0.42), cid) * (0.40 + 0.60 * stoneEdge) * (0.86 + 0.18 * dome);
       cob *= 0.90 + 0.20 * vnoise(vPos.xz * 14.0);
       roadCol = mix(roadCol, cob, cobbleW);
+    }
+    // CC0 cobble / dirt texture layers (albedo detail over the procedural road).
+    if (cobbleW > 0.02) {
+      vec3 cAlb = texture(uAlbArr, vec3(vPos.xz * 0.30, 4.0)).rgb;
+      roadCol = mix(roadCol, cAlb * 0.82, uTexOn * 0.72 * cobbleW);
+    }
+    if (pathW > 0.02) {
+      float pw = pathW * (1.0 - cobbleW * 0.8);
+      vec3 dAlb = texture(uAlbArr, vec3(vPos.xz * 0.34, 5.0)).rgb;
+      roadCol = mix(roadCol, dAlb * 1.85, uTexOn * 0.55 * pw);
     }
     float winter = step(uSnowLine, 80.0);
     float snowRoad = clamp(max(winter * 0.72, smoothstep(uSnowLine - 8.0, uSnowLine + 4.0, h)), 0.0, 1.0);
@@ -419,6 +495,7 @@ void main(){
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+  col += lampLight(albedo, N, vPos);
   col += vec3(0.020, 0.025, 0.020) * glint * wSnow * sh;
 
   // Height + distance fog with sun in-scattering.
@@ -472,11 +549,21 @@ void main(){
   vec3 ln = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
   // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
   float m = aMat;
-  float sway = ((m > 0.5 && m < 2.5) || m > 14.5) ? 1.0 : (m < 0.5 ? 0.22 : 0.0);
+  float leaf = ((m > 0.5 && m < 2.5) || m > 14.5) ? 1.0 : 0.0;
+  float sway = leaf > 0.5 ? (m > 14.5 ? 0.55 : 1.0) : (m < 0.5 ? 0.18 : 0.0);
   float hLocal = max(aPos.y, 0.0);
-  float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.045 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.015;
-  lp.x += wave * sway * hLocal * 0.5;
-  lp.z += wave * 0.6 * sway * hLocal * 0.5;
+  float wave = sin(uTime * 1.35 + iPos.x * 0.31 + iPos.z * 0.24) * 0.036 + sin(uTime * 2.25 + iPos.z * 0.6 + iPos.x * 0.2) * 0.013;
+  lp.x += wave * sway * (0.35 + hLocal * 0.34);
+  lp.z += wave * 0.65 * sway * (0.35 + hLocal * 0.34);
+  if (leaf > 0.5) {
+    // Per-card flutter: outer/upper leaves shiver at higher frequency; culled cards use a calmer amplitude.
+    float fk = (m > 14.5 ? 0.55 : 1.0) * (0.020 + 0.022 * aUv.y);
+    float fl = sin(uTime * 4.6 + aUv.x * 5.0 + aUv.y * 3.0 + iPos.x * 0.9 + iPos.z * 0.7) * 0.62
+             + sin(uTime * 7.4 + aUv.y * 6.0 + iPos.z * 1.3) * 0.38;
+    lp.x += fl * fk;
+    lp.y -= abs(fl) * fk * 0.50;
+    lp.z += cos(uTime * 3.9 + aUv.x * 4.0 + iPos.z) * fk * 0.55;
+  }
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
   vUv = aUv;
@@ -497,29 +584,42 @@ out float vMat;
 void main(){
   float c = cos(iParams.y), s = sin(iParams.y);
   vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-  float sway = ((aMat > 0.5 && aMat < 2.5) || aMat > 14.5) ? 1.0 : (aMat < 0.5 ? 0.22 : 0.0);
+  float leaf = ((aMat > 0.5 && aMat < 2.5) || aMat > 14.5) ? 1.0 : 0.0;
+  float sway = leaf > 0.5 ? (aMat > 14.5 ? 0.55 : 1.0) : (aMat < 0.5 ? 0.18 : 0.0);
   float hLocal = max(aPos.y, 0.0);
-  float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.045 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.015;
-  lp.x += wave * sway * hLocal * 0.5;
-  lp.z += wave * 0.6 * sway * hLocal * 0.5;
+  float wave = sin(uTime * 1.35 + iPos.x * 0.31 + iPos.z * 0.24) * 0.036 + sin(uTime * 2.25 + iPos.z * 0.6 + iPos.x * 0.2) * 0.013;
+  lp.x += wave * sway * (0.35 + hLocal * 0.34);
+  lp.z += wave * 0.65 * sway * (0.35 + hLocal * 0.34);
+  if (leaf > 0.5) {
+    float fk = (aMat > 14.5 ? 0.55 : 1.0) * (0.020 + 0.022 * aUv.y);
+    float fl = sin(uTime * 4.6 + aUv.x * 5.0 + aUv.y * 3.0 + iPos.x * 0.9 + iPos.z * 0.7) * 0.62
+             + sin(uTime * 7.4 + aUv.y * 6.0 + iPos.z * 1.3) * 0.38;
+    lp.x += fl * fk;
+    lp.y -= abs(fl) * fk * 0.50;
+    lp.z += cos(uTime * 3.9 + aUv.x * 4.0 + iPos.z) * fk * 0.55;
+  }
   vUv = aUv; vMat = aMat;
   gl_Position = uLightVP * vec4(iPos + lp * iParams.x, 1.0);
 }`;
 
 const FS_PROPS = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
 out vec4 o;
 uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex;
+uniform sampler2DArray uAlbArr;
+uniform float uTexOn;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel, uGlow, uSnowCover, uStyle;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
+${GLSL_LAMPS}
 ${GLSL_PBR}
 // Screen-space bump from a procedural height field in metres (standard derivative tangent frame).
 vec3 bumpNormal(vec3 N, vec3 p, float hgt, float strength) {
@@ -529,11 +629,20 @@ vec3 bumpNormal(vec3 N, vec3 p, float hgt, float strength) {
   vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
   return normalize(abs(det) * N - strength * grad);
 }
+vec3 texAlb(float layer, vec2 uv) { return texture(uAlbArr, vec3(uv, layer)).rgb; }
+vec3 lumMatch(vec3 proc, vec3 realA) {
+  float lp = max(dot(proc, vec3(0.2126, 0.7152, 0.0722)), 0.004);
+  float lr = max(dot(realA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
+  return realA * (lp / lr);
+}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   if (!gl_FrontFacing) N = -N;
   int m = int(vMat + 0.5);
+  // Slightly desaturated, natural forest green derived from the preset palette.
+  float treeLum = dot(uTreeCol, vec3(0.299, 0.587, 0.114));
+  vec3 treeNat = mix(uTreeCol, vec3(treeLum) * vec3(0.94, 1.04, 0.84), 0.36) * 0.92;
   vec3 albedo = vec3(0.5);
   float rough = 0.85;
   vec3 emit = vec3(0.0);
@@ -547,40 +656,48 @@ void main(){
     float furrow = 0.52 + 0.48 * sin(vUv.x * 58.0 + g1 * 10.0);
     albedo = mix(vec3(0.062, 0.048, 0.034), vec3(0.19, 0.14, 0.092), g1 * 0.62 + g2 * 0.38) * furrow * (0.78 + 0.42 * vVar);
     albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.22 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
-    heightM = g1 * 0.035 + g2 * 0.018;
+    vec2 bkUv = vec2(vUv.x * 1.5, vPos.y * 0.32);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(11.0, bkUv)), uTexOn * 0.62);
+    heightM = g1 * 0.018 + g2 * 0.009;
     rough = 0.95;
     bumpy = true;
-  } else if (m == 1) { // conifer bough card
+  } else if (m == 1) { // conifer bough card (needle sprays with baked light/shade)
     vec4 tx = texture(uFoliage0, vUv);
-    if (tx.a < 0.42) discard;
-    float shade = mix(0.56, 1.10, smoothstep(0.6, 8.2, vLocalY));
-    albedo = uTreeCol * vec3(1.10, 1.20, 0.96) * (0.48 + 0.98 * tx.r) * (0.70 + 0.55 * vVar) * shade;
+    if (tx.a < 0.38) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.56, 0.14)) * 1.42, 0.0, 1.35);
+    float shade = mix(0.58, 1.05, smoothstep(0.8, 8.0, vLocalY));
+    vec3 tint = mix(vec3(0.90, 0.98, 0.90), vec3(1.08, 1.00, 0.80), smoothstep(0.72, 0.97, vVar) * 0.45);
+    albedo = treeNat * tint * tl * (0.76 + 0.42 * vVar) * shade;
     rough = 0.90;
-  } else if (m == 2) { // broadleaf cluster card
+  } else if (m == 2) { // broadleaf cluster card (lobed leaves, sunlit outer sprays)
     vec4 tx = texture(uFoliage1, vUv);
-    if (tx.a < 0.42) discard;
-    float shade = mix(0.62, 1.10, smoothstep(2.0, 7.2, vLocalY));
-    vec3 tint = mix(vec3(1.24, 1.20, 0.80), vec3(1.55, 1.12, 0.44), smoothstep(0.66, 0.94, vVar));
-    albedo = uTreeCol * tint * (0.50 + 1.0 * tx.r) * (0.72 + 0.55 * vVar) * shade;
+    if (tx.a < 0.36) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 0.0, 1.35);
+    float shade = mix(0.62, 1.06, smoothstep(2.0, 7.2, vLocalY));
+    float autumn = smoothstep(0.70, 0.95, vVar);
+    vec3 tint = mix(vec3(1.02, 1.04, 0.92), vec3(1.34, 1.10, 0.60), autumn);
+    albedo = treeNat * tint * tl * (0.80 + 0.36 * vVar) * shade;
     rough = 0.88;
   } else if (m == 15) { // conifer far silhouette
     vec4 tx = texture(uTreeTex0, vUv);
-    if (tx.a < 0.45) discard;
-    albedo = uTreeCol * vec3(1.08, 1.16, 0.95) * (0.55 + 0.95 * tx.r) * (0.74 + 0.45 * vVar);
+    if (tx.a < 0.42) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.56, 0.14)) * 1.38, 0.0, 1.3);
+    albedo = treeNat * vec3(0.92, 1.0, 0.90) * tl * (0.72 + 0.38 * vVar);
     rough = 0.90;
   } else if (m == 16) { // broadleaf far silhouette
     vec4 tx = texture(uTreeTex1, vUv);
-    if (tx.a < 0.45) discard;
-    vec3 tintF = mix(vec3(1.20, 1.16, 0.82), vec3(1.48, 1.08, 0.44), smoothstep(0.66, 0.94, vVar));
-    albedo = uTreeCol * tintF * (0.54 + 0.95 * tx.r) * (0.74 + 0.45 * vVar);
+    if (tx.a < 0.42) discard;
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 0.0, 1.3);
+    vec3 tintF = mix(vec3(1.00, 1.02, 0.90), vec3(1.32, 1.08, 0.58), smoothstep(0.70, 0.95, vVar));
+    albedo = treeNat * tintF * tl * (0.76 + 0.36 * vVar);
     rough = 0.88;
   } else if (m == 17) { // hillside grass clump card
     vec4 tx = texture(uGrassClumpTex, vUv);
     if (tx.a < 0.40) discard;
     float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
-    albedo = mix(uGrassCol, uGrassCol * vec3(1.25, 1.15, 0.75), 0.35) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r);
+    albedo = mix(uGrassCol, uGrassCol * vec3(1.18, 1.12, 0.78), 0.30) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r) * 0.80;
     albedo = mix(albedo, albedo * vec3(1.26, 1.14, 0.76), smoothstep(0.42, 0.85, patchN0) * 0.5);
-    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 1.18;
+    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 0.92;
     rough = 0.92;
   } else if (m == 3) { // rock
     vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
@@ -589,19 +706,26 @@ void main(){
     albedo = mix(uRockCol * 0.70, uRockCol * vec3(0.98, 0.92, 0.82), vVar) * (0.42 + 1.05 * rp.r) * (0.82 + 0.34 * rp2.r) * strata;
     albedo *= 0.74 + 0.42 * rp.a;
     N = normalize(N + vec3(rp.gb * 2.0 - 1.0, 0.0).xzy * 0.95 + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.45);
+    vec2 rkUv = bp.xz * 0.24 + vec2(bp.y * 0.08);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(1.0, rkUv)), uTexOn * 0.58);
     rough = 0.80;
   } else if (m == 4) { // plaster wall
     float g1 = vnoise(bp.xz * 1.6 + bp.y * 2.4);
     float g2 = vnoise(bp.xz * 7.5 + bp.y * 9.0 + 4.0);
-    float crackN = vnoise(vec2(bp.x + bp.z, bp.y) * 2.2 + 7.0);
-    float crack = smoothstep(0.022, 0.0, abs(crackN - 0.5)) * 0.65;
-    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.83, 0.80, 0.73), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2);
-    albedo *= 1.0 - 0.30 * crack;
-    albedo *= mix(0.76, 1.0, smoothstep(0.0, 1.1, vLocalY));
-    float stain = smoothstep(0.55, 0.9, vnoise(vec2((bp.x + bp.z) * 2.8, bp.y * 0.5)));
-    albedo *= 1.0 - 0.10 * stain;
-    if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.42), vec3(0.70, 0.51, 0.32), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2) * (1.0 - 0.42 * crack), 0.92);
-    heightM = crack * 0.008 + g1 * 0.014 + g2 * 0.010;
+    // Limewash: soft trowel mottling and damp stains, no contour-line "crack" arcs.
+    float trowel = vnoise(vec2(bp.x + bp.z, bp.y * 1.6) * 1.15 + 7.0);
+    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.83, 0.80, 0.73), vVar) * (0.86 + 0.16 * g1 + 0.08 * g2 + 0.06 * trowel);
+    albedo *= mix(0.80, 1.0, smoothstep(0.0, 1.1, vLocalY));
+    float stain = smoothstep(0.58, 0.92, vnoise(vec2((bp.x + bp.z) * 2.2, bp.y * 0.42)));
+    albedo *= 1.0 - 0.085 * stain;
+    if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.42), vec3(0.70, 0.51, 0.32), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2 + 0.05 * trowel), 0.92);
+    vec2 plUv = vec2(vUv.x * 2.0, vUv.y * 1.6);
+    vec3 plA = texAlb(6.0, plUv);
+    float plL = max(dot(plA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
+    vec3 plT = mix(albedo * clamp(plL / 0.113, 0.60, 1.70), lumMatch(albedo, plA), 0.30) * 1.10;
+    albedo = mix(albedo, plT, uTexOn * 0.60);
+    if (uStyle > 0.5) albedo = mix(albedo, albedo * vec3(1.06, 0.86, 0.62), 0.6);
+    heightM = g1 * 0.007 + g2 * 0.005 + trowel * 0.004;
     rough = 0.88;
     bumpy = true;
   } else if (m == 5) { // stone masonry
@@ -619,17 +743,21 @@ void main(){
     if (uStyle > 0.5) albedo *= vec3(1.14, 1.0, 0.80);
     float moss = (1.0 - smoothstep(0.2, 1.4, vLocalY)) * smoothstep(0.42, 0.8, vnoise(bp.xz * 2.2 + bp.y * 1.7));
     albedo = mix(albedo, vec3(0.15, 0.22, 0.09), moss * 0.38);
-    heightM = edge * 0.032 + sh * 0.012;
+    vec2 stUv = vec2((bp.x + bp.z) * 0.22, bp.y * 0.24);
+    albedo = mix(albedo, lumMatch(albedo, texAlb(7.0, stUv)), uTexOn * 0.64);
+    if (uStyle > 0.5) albedo *= vec3(1.10, 0.97, 0.80);
+    heightM = edge * 0.018 + sh * 0.006;
     rough = 0.84;
     bumpy = true;
   } else if (m == 6) { // timber beam
     float g1 = vnoise(vec2((bp.x + bp.z) * 2.4, bp.y * 22.0));
     float g2 = vnoise(vec2((bp.x + bp.z) * 7.0, bp.y * 3.2));
     float knot = smoothstep(0.76, 0.95, vnoise(vec2(bp.x * 3.0 + bp.z * 3.0, bp.y * 5.0) + vVar * 3.0));
-    albedo = mix(vec3(0.19, 0.12, 0.065), vec3(0.42, 0.28, 0.15), g1 * 0.6 + g2 * 0.4);
+    albedo = mix(vec3(0.23, 0.145, 0.078), vec3(0.50, 0.335, 0.18), g1 * 0.6 + g2 * 0.4);
     albedo *= 0.84 + 0.32 * vVar;
     albedo = mix(albedo, albedo * 0.52, knot * 0.65);
-    heightM = g1 * 0.020 + g2 * 0.009;
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.8, vUv.y * 1.2))), uTexOn * 0.52);
+    heightM = g1 * 0.010 + g2 * 0.005;
     rough = 0.82;
     bumpy = true;
   } else if (m == 7) { // roof shingles
@@ -639,15 +767,20 @@ void main(){
     vec2 cell = floor(q), f = fract(q);
     float th = hash12(cell + 5.0);
     float bevel = smoothstep(0.0, 0.10, f.y) * (0.66 + 0.34 * smoothstep(0.84, 1.0, f.y)) * smoothstep(0.0, 0.08, f.x) * smoothstep(1.0, 0.92, f.x);
-    vec3 rc = mix(vec3(0.28, 0.31, 0.37), vec3(0.52, 0.31, 0.20), smoothstep(0.70, 0.98, vVar));
-    if (uStyle > 0.5) rc = mix(vec3(0.46, 0.30, 0.19), vec3(0.64, 0.45, 0.28), vVar);
-    rc *= 0.72 + 0.56 * th;
+    vec3 rc = mix(vec3(0.34, 0.33, 0.33), vec3(0.56, 0.35, 0.23), smoothstep(0.52, 0.95, vVar));
+    if (uStyle > 0.5) rc = mix(vec3(0.50, 0.34, 0.22), vec3(0.68, 0.50, 0.32), vVar);
+    rc *= 0.78 + 0.46 * th;
     float streak = vnoise(vec2(vUv.x * 17.0, vUv.y * 2.2 + th));
     rc *= 0.86 + 0.30 * streak;
-    albedo = rc * (0.40 + 0.60 * bevel);
+    albedo = rc * (0.56 + 0.44 * bevel);
     float mossT = smoothstep(0.80, 0.98, streak) * (1.0 - bevel * 0.5) * (1.0 - smoothstep(0.0, 0.5, vUv.y));
-    albedo = mix(albedo, vec3(0.29, 0.34, 0.21) * (0.6 + 0.6 * streak), mossT * 0.38);
-    heightM = bevel * 0.038 + th * 0.012;
+    albedo = mix(albedo, vec3(0.29, 0.34, 0.21) * (0.6 + 0.6 * streak), mossT * 0.26);
+    vec2 rfUv = vec2(vUv.x * 2.4, vUv.y * 2.2);
+    vec3 rfA = texAlb(8.0, rfUv);
+    float rfL = max(dot(rfA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
+    vec3 rfT = mix(albedo * clamp(rfL / 0.13, 0.35, 2.0), lumMatch(albedo, rfA), 0.30);
+    albedo = mix(albedo, rfT, uTexOn * 0.64);
+    heightM = bevel * 0.022 + th * 0.006;
     rough = 0.72;
     bumpy = true;
   } else if (m == 8) { // thatch
@@ -655,33 +788,43 @@ void main(){
     float st2 = vnoise(vec2(vUv.x * 13.0 + 3.0, vUv.y * 11.0));
     albedo = mix(vec3(0.33, 0.24, 0.11), vec3(0.72, 0.58, 0.31), 0.34 + 0.5 * st2) * (0.62 + 0.58 * st);
     albedo *= mix(0.68, 1.0, smoothstep(0.0, 0.5, vUv.y));
-    heightM = st2 * 0.032 + st * 0.022;
+    vec2 thUv = vec2(vUv.x * 2.2, vUv.y * 1.8);
+    vec3 thA = texAlb(9.0, thUv);
+    albedo = mix(albedo, mix(lumMatch(albedo, thA), thA * 1.35, 0.35), uTexOn * 0.60);
+    heightM = st2 * 0.014 + st * 0.010;
     rough = 0.96;
     bumpy = true;
-  } else if (m == 9) { // window glass (lit at dusk)
+  } else if (m == 9) { // leaded window glass with linen curtains, warm interior at dusk
     float fr = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x) * smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
-    float var = hash12(vec2(floor(bp.x * 0.8 + bp.z * 0.8 + vVar * 50.0), floor(bp.y * 0.8)));
-    vec3 skyRef = uSkyAmb * (0.35 + 0.9 * (1.0 - vUv.y)) + uSunColor * 0.07;
-    albedo = vec3(0.022, 0.032, 0.045) + skyRef * 0.44;
-    rough = 0.10;
-    float room = 0.62 + 0.38 * vnoise(vec2(vUv.x * 3.0 + var * 9.0, vUv.y * 2.0));
-    emit = vec3(1.0, 0.58, 0.24) * uGlow * (1.55 + 0.75 * var) * fr * room * (0.70 + 0.30 * (1.0 - abs(vUv.x - 0.5)));
+    float paneVar = hash12(vec2(floor(vUv.x * 2.0) + floor(bp.y * 0.37), floor(vUv.y * 2.0) + vVar * 7.0));
+    vec3 skyRef = uSkyAmb * (0.30 + 0.85 * (1.0 - vUv.y)) + uSunColor * 0.06;
+    vec3 glass = vec3(0.016, 0.024, 0.036) + skyRef * 0.56 + vec3(0.015, 0.022, 0.034) * vUv.y + paneVar * 0.022;
+    // Drapes gathered at the sides and across the lintel; folds read even in daylight.
+    float sideC = max(smoothstep(0.30, 0.02, min(vUv.x, 1.0 - vUv.x)), smoothstep(0.30, 0.05, vUv.y) * 0.85);
+    float folds = 0.66 + 0.34 * sin(vUv.x * 46.0 + vUv.y * 5.0 + paneVar * 3.0);
+    vec3 curtainC = mix(vec3(0.46, 0.37, 0.27), vec3(0.62, 0.47, 0.31), paneVar) * (0.70 + 0.30 * folds);
+    albedo = mix(glass, curtainC, sideC * 0.60);
+    rough = mix(0.08, 0.92, sideC * 0.60);
+    float room = 0.56 + 0.44 * vnoise(vec2(vUv.x * 3.0 + paneVar * 9.0, vUv.y * 2.2));
+    emit = vec3(1.0, 0.57, 0.23) * uGlow * (1.85 + 0.70 * paneVar) * fr * room
+      * (0.72 + 0.28 * (1.0 - abs(vUv.x - 0.5))) * mix(1.0, 0.68, sideC);
   } else if (m == 10) { // plank door with iron bands and studs
     float pl = vnoise(vec2(vUv.x * 18.0, vUv.y * 2.2 + bp.x * 0.4));
     float seam = smoothstep(0.94, 1.0, abs(fract(vUv.x * 5.0) - 0.5) * 2.0);
     float bandY = abs(fract(vUv.y * 3.0 + 0.25) - 0.5);
     float band = smoothstep(0.075, 0.042, bandY);
     float stud = smoothstep(0.055, 0.02, length(fract(vec2(vUv.x * 10.0 + 0.5, vUv.y * 3.0 + 0.25)) - 0.5)) * band;
-    albedo = mix(vec3(0.15, 0.095, 0.052), vec3(0.31, 0.21, 0.115), pl) * (1.0 - 0.26 * seam);
+    albedo = mix(vec3(0.225, 0.145, 0.080), vec3(0.44, 0.30, 0.17), pl) * (1.0 - 0.26 * seam);
     albedo = mix(albedo, vec3(0.052, 0.058, 0.064), band);
     albedo = mix(albedo, vec3(0.32, 0.30, 0.27), stud * 0.75);
-    heightM = band * 0.014 + pl * 0.008;
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.4, vUv.y * 1.0))), uTexOn * 0.48);
+    heightM = band * 0.009 + pl * 0.004;
     rough = 0.76;
     bumpy = true;
   } else if (m == 11) { // iron
     float r = vnoise(bp.xz * 4.0 + bp.y * 6.0);
     albedo = mix(vec3(0.055, 0.06, 0.07), vec3(0.28, 0.155, 0.09), smoothstep(0.6, 0.9, r) * 0.55) * (0.8 + 0.4 * r);
-    heightM = r * 0.006;
+    heightM = r * 0.003;
     rough = 0.42 + 0.26 * smoothstep(0.6, 0.9, r);
     bumpy = true;
   } else if (m == 12) { // lantern glass
@@ -695,7 +838,8 @@ void main(){
     float slat = 0.80 + 0.20 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
     float seam = smoothstep(0.95, 1.0, abs(fract(vUv.x * 3.0) - 0.5) * 2.0);
     albedo = mix(vec3(0.33, 0.22, 0.12), vec3(0.54, 0.39, 0.22), g * 0.7 + g2 * 0.3) * slat * (1.0 - 0.22 * seam);
-    heightM = g * 0.014 + g2 * 0.006;
+    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, vec2(vUv.x * 1.6, vUv.y * 1.6))), uTexOn * 0.50);
+    heightM = g * 0.007 + g2 * 0.003;
     rough = 0.82;
     bumpy = true;
   } else if (m == 18) { // painted slatted shutters
@@ -704,13 +848,15 @@ void main(){
     float grain = vnoise(vec2(vUv.x * 22.0, vUv.y * 4.0 + bp.x));
     albedo = paint * (0.70 + 0.55 * slat) * (0.84 + 0.28 * grain);
     albedo *= mix(0.72, 1.0, smoothstep(0.0, 0.25, vUv.y));
-    heightM = slat * 0.014 + grain * 0.006;
+    vec3 shT = texAlb(10.0, vec2(vUv.x * 1.4, vUv.y * 1.4));
+    albedo = mix(albedo, paint * (0.45 + dot(shT, vec3(0.35, 0.45, 0.20)) * 1.9), uTexOn * 0.55);
+    heightM = slat * 0.008 + grain * 0.003;
     rough = 0.74;
     bumpy = true;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
-  if (bumpy) N = bumpNormal(N, vPos, heightM, 1.0);
+  if (bumpy) N = bumpNormal(N, vPos, heightM, 0.72);
 
   // Winter: snow settles on roofs, stone caps and upward-facing surfaces; foliage gets a dusting.
   float snowTop = smoothstep(0.22, 0.68, N.y);
@@ -726,10 +872,21 @@ void main(){
   rough = mix(rough, 0.55, snowW * 0.78);
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
-  vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+  vec3 col;
   if (foliage) {
-    col += albedo * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.48 * sh;
-    col += albedo * uSkyAmb * 0.30;
+    // Leaf cards: wrap-lit canopy with upward sky fill, height AO and backlit translucency.
+    vec3 Nf = normalize(vec3(N.x * 0.45, 0.78, N.z * 0.45));
+    float ndl = clamp(dot(Nf, uSunDir) * 0.72 + 0.28, 0.0, 1.0);
+    float sunUp = 0.58 + 0.42 * clamp(uSunDir.y + 0.28, 0.0, 1.0);
+    float aoF = m == 17 ? 0.94 : (m >= 15 ? 0.93 : 0.70 + 0.30 * smoothstep(0.6, 7.0, vLocalY));
+    col = albedo * (uSunColor * ndl * sh * sunUp * 0.92 + uSkyAmb * (0.46 + 0.16 * Nf.y) + uGroundAmb * 0.34) * aoF;
+    float back = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.4);
+    float rimV = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.0);
+    col += albedo * uSunColor * (back * 0.46 + rimV * 0.12) * sh * (0.40 + 0.60 * smoothstep(0.6, 7.0, vLocalY));
+    col += lampLight(albedo, N, vPos);
+  } else {
+    col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+    col += lampLight(albedo, N, vPos);
   }
   col += emit;
   float dist = length(vPos - uCamPos);
@@ -743,48 +900,64 @@ void main(){
 
 const VS_BIRDS = `#version 300 es
 layout(location=0) in vec3 aPos;
+layout(location=4) in vec2 aWing; // x = wing weight (0 root .. 1 tip), y = tone (0 back .. 1 belly)
 layout(location=1) in vec3 iPos;
 layout(location=2) in vec3 iVel;
-layout(location=3) in vec2 iMisc; // flap phase, kind
+layout(location=3) in vec2 iMisc; // wing phase, kind (0 swift, 1 gull, 2 raptor)
 uniform mat4 uViewProj;
-uniform float uTime;
 out vec3 vWorld;
-out float vKind;
+out float vKind, vWing, vTone;
 void main(){
   float phase = iMisc.x, kind = iMisc.y;
-  vec3 v = iVel; v.y = 0.0;
+  vec3 v = iVel; float vy = v.y; v.y = 0.0;
   float vl = length(v);
-  v = vl > 0.01 ? v / vl : vec3(0.0, 0.0, -1.0);
+  v = vl > 0.01 ? v / vl : vec3(0.0, 0.0, 1.0);
   float c = v.z, s = v.x; // yaw so local +z aligns with velocity
-  // wing flap: tips rise and fall; glide gaps by phase
-  float flap = sin(uTime * (8.5 + kind * 1.5) + phase) * 0.55 + 0.15;
-  float wing = abs(aPos.x);
-  vec3 lp = vec3(aPos.x, aPos.y + flap * wing, aPos.z);
-  float scale = 1.25 + kind * 0.35;
+  float wing = aWing.x;
+  // Long glides with occasional flutter bursts; raptors soar, swifts flutter more.
+  float glideWave = sin(phase * 0.19 + iPos.x * 0.13 + kind * 2.1);
+  float glide = smoothstep(-0.10, 0.55, glideWave);
+  float glideAmt = mix(0.88, 0.52, clamp(kind * 0.5, 0.0, 1.0));
+  float flutter = 1.0 - glide * glideAmt;
+  float flap = sin(phase - wing * 0.85) * (0.56 + 0.10 * kind) * flutter;
+  // Raised dihedral during glides, curved wing tip (inner wing flaps a beat behind the hand).
+  float dihedral = 0.08 + 0.17 * glide + 0.04 * kind;
+  float ly = aPos.y + (flap + dihedral) * wing * 1.15;
+  vec3 lp = vec3(aPos.x, ly, aPos.z + wing * abs(aPos.x) * 0.10);
+  // Nose follows the climb angle.
+  float pa = clamp(vy * 0.07, -0.35, 0.35);
+  float cp = cos(pa), sp = sin(pa);
+  lp = vec3(lp.x, lp.y * cp + lp.z * sp, -lp.y * sp + lp.z * cp);
+  float scale = 0.34 + kind * 0.15;
   vec3 rp = vec3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c) * scale;
   vec3 world = iPos + rp;
-  // gentle vertical bob from the velocity
-  world.y += iVel.y * 0.3;
-  vWorld = world; vKind = kind;
+  vWorld = world; vKind = kind; vWing = wing; vTone = aWing.y;
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
 
 const FS_BIRDS = `#version 300 es
 precision highp float;
 in vec3 vWorld;
-in float vKind;
+in float vKind, vWing, vTone;
 out vec4 o;
 uniform vec3 uCamPos, uSkyAmb;
 uniform float uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 void main(){
-  vec3 base = mix(vec3(0.10, 0.10, 0.12), vec3(0.72, 0.74, 0.80), step(0.5, vKind));
-  vec3 col = base * (uSkyAmb * 1.1 + uSunColor * 0.35);
+  // Three readable silhouettes: dark swifts, pale gulls with grey wings, brown soaring raptors.
+  vec3 swiftC = mix(vec3(0.040, 0.046, 0.064), vec3(0.40, 0.41, 0.45), smoothstep(0.45, 0.95, vTone) * 0.55);
+  vec3 gullC = mix(vec3(0.36, 0.40, 0.45), vec3(0.78, 0.80, 0.83), smoothstep(0.30, 0.72, vTone));
+  vec3 hawkC = mix(vec3(0.24, 0.16, 0.095), vec3(0.58, 0.45, 0.28), smoothstep(0.30, 0.90, vTone) * 0.85);
+  vec3 base = vKind < 0.5 ? swiftC : (vKind < 1.5 ? gullC : hawkC);
+  // Soft wing-tip highlight and belly bounce keep them from reading as black cutouts.
+  base *= 1.0 + 0.22 * smoothstep(0.55, 1.0, vWing);
+  float sunAmt = clamp(uSunDir.y * 1.3 + 0.2, 0.18, 1.0);
+  vec3 col = base * (uSkyAmb * 0.85 + uSunColor * (0.10 + 0.16 * sunAmt) * (0.55 + 0.45 * vTone));
   float dist = length(vWorld - uCamPos);
   float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
-  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
-  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.95));
+  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf) * 1.25);
+  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.88));
   o = vec4(col, 1.0);
 }`;
 
@@ -901,12 +1074,12 @@ void main(){
   vec2 c = aCorner;
   if (mode < 0.5) {
     float rise = fract(uTime * 0.036 + iMisc.y);
-    center.y += rise * size * 5.2;
-    center.x += (iMisc.z - 0.5) * rise * 2.6 + sin(uTime * 0.55 + iMisc.y * 11.0) * rise * 1.4;
-    center.z += cos(uTime * 0.42 + iMisc.y * 7.0) * rise * 1.1;
-    float grow = mix(0.20, 1.55, rise);
+    center.y += rise * size * 4.1;
+    center.x += (iMisc.z - 0.5) * rise * 3.2 + sin(uTime * 0.55 + iMisc.y * 11.0) * rise * 1.7;
+    center.z += cos(uTime * 0.42 + iMisc.y * 7.0) * rise * 1.3;
+    float grow = mix(0.14, 1.02, rise);
     vec3 side = normalize(vec3(uCamRight.x, 0.0, uCamRight.z) + vec3(0.0001, 0.0, 0.0));
-    vec3 world = center + side * c.x * size * grow + vec3(0.0, 1.0, 0.0) * c.y * size * grow * 1.25;
+    vec3 world = center + side * c.x * size * grow + vec3(0.0, 1.0, 0.0) * c.y * size * grow * 1.15;
     vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(rise, iMisc.y, mode, iMisc.w);
     gl_Position = uViewProj * vec4(world, 1.0);
   } else {
@@ -930,10 +1103,11 @@ void main(){
   vec2 uv = vUv + vec2(uTime * 0.018, uTime * 0.05);
   vec4 t1 = texture(uPuff, uv);
   vec4 t2 = texture(uPuff, vUv * 1.6 + vec2(-uTime * 0.02, uTime * 0.07));
-  float n = t1.r * 0.65 + t2.r * 0.35;
-  float a = t1.a * (0.80 + 0.20 * t2.a) * smoothstep(0.0, 0.08, rise) * (1.0 - smoothstep(0.38, 0.96, rise)) * 0.78;
+  float n = t1.r * 0.62 + t2.r * 0.38;
+  // Erode the puff with the detail layer so smoke reads as ragged wisps rather than a solid dome.
+  float a = t1.a * smoothstep(0.30, 0.92, t1.a * 0.48 + t2.a * 0.80) * smoothstep(0.0, 0.07, rise) * (1.0 - smoothstep(0.42, 0.97, rise)) * 0.50;
   if (a < 0.008) discard;
-  vec3 col = mix(vec3(0.55, 0.57, 0.62), vec3(0.98, 0.97, 0.95), n) * (uSunColor * 0.26 + uSkyAmb * 0.72 + 0.22);
+  vec3 col = mix(vec3(0.30, 0.32, 0.37), vec3(0.74, 0.74, 0.74), n) * (uSunColor * 0.13 + uSkyAmb * 0.46 + 0.14);
   float dist = length(vWorld - uCamPos);
   float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -952,7 +1126,7 @@ void main(){
   float g = texture(uGlowTex, vUv).a;
   float k = uGlow * vMisc.w;
   if (k < 0.01) discard;
-  o = vec4(vec3(1.0, 0.60, 0.26) * g * k * 1.6, 1.0);
+  o = vec4(vec3(1.0, 0.62, 0.28) * g * k * 1.15, 1.0);
 }`;
 
 const VS_WATER = `#version 300 es
@@ -1109,8 +1283,9 @@ uniform sampler2D uTex;
 void main(){
   vec3 c = texture(uTex, vUv).rgb;
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float k = smoothstep(1.1, 2.6, l);
-  o = vec4(c * k, 1.0);
+  float k = smoothstep(1.30, 3.4, l);
+  // Crush fireflies and keep the sun from flooding the whole frame through the blur chain.
+  o = vec4(min(c, vec3(2.0)) * k, 1.0);
 }`;
 
 const FS_BLUR = `#version 300 es
@@ -1181,9 +1356,10 @@ void main(){
     float startT = fract(hash12(vUv * vec2(1024.0, 768.0))) * stepLen;
     float optical = 0.0;
     float cosSun = dot(rayDir, uSunDir);
-    float g = 0.62;
-    float hg = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosSun, 1.5));
-    vec3 scatterColor = uSunColor * (0.22 + hg * 1.5) + uHorizon * 0.25;
+    float g = 0.58;
+    float hg = (1.0 - g * g) / (12.566 * pow(max(1.0 + g * g - 2.0 * g * cosSun, 0.02), 1.5));
+    hg = min(hg, 1.1);
+    vec3 scatterColor = uSunColor * (0.14 + hg * 0.50) + uHorizon * 0.24;
     float dens = uFogDensity * 3.2;
     for (int i = 0; i < 5; i++) {
       float t = startT + float(i) * stepLen;
@@ -1193,38 +1369,49 @@ void main(){
       optical += d * stepLen;
     }
     float T = exp(-optical);
-    col = col * mix(1.0, T, 0.55) + scatterColor * (1.0 - T) * 0.17;
+    // Height fog dims contrast with distance; in-scatter is kept gentle so low sun never washes the frame white.
+    col = col * mix(1.0, T, 0.50) + scatterColor * (1.0 - T) * 0.075;
   }
 
   col *= mix(0.48, 1.0, texture(uAO, vUv).r);
-  col += texture(uBloomA, vUv).rgb * 0.28 + texture(uBloomB, vUv).rgb * 0.22;
+  // Soft-capped bloom: halos glow without washing out the frame when the sun is in view.
+  vec3 bl = texture(uBloomA, vUv).rgb * 0.16 + texture(uBloomB, vUv).rgb * 0.12;
+  col += bl / (1.0 + dot(bl, vec3(0.35)));
   // Mild 2-tap diagonal unsharp mask restores micro-texture crispness lost to filtering and upscaling.
   vec2 spx = 1.0 / uViewport;
   vec3 nb = (texture(uScene, clamp(vUv + spx * 0.8, 0.001, 0.999)).rgb + texture(uScene, clamp(vUv - spx * 0.8, 0.001, 0.999)).rgb) * 0.5;
   col = max(col + (col - nb) * 0.30, 0.0);
 
-  // --- Screen-space sun shafts ---
+  // --- Screen-space sun shafts (only when the sun is actually on screen and unobstructed) ---
   if (uSunVis > 0.001) {
-    vec2 stepDir = (uSunPos - vUv) / 5.0;
+    vec2 sunUv = clamp(uSunPos, 0.02, 0.98);
+    float sunDepth = 1.0;
+    for (int i = 0; i < 5; i++) {
+      float fi = float(i);
+      vec2 o = vec2(cos(fi * 2.4), sin(fi * 2.4)) * 0.018;
+      sunDepth = min(sunDepth, texture(uDepth, clamp(sunUv + o, 0.002, 0.998)).r);
+    }
+    float clearSky = smoothstep(0.9990, 0.9999, sunDepth);
+    vec2 stepDir = (uSunPos - vUv) / 6.0;
     vec2 uv = vUv;
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
       uv += stepDir;
-      float wgt = 1.0 - float(i) / 5.0;
-      acc += texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb * wgt;
+      float wgt = 1.0 - float(i) / 6.0;
+      acc += max(texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb - 0.35, vec3(0.0)) * wgt;
       wsum += wgt;
     }
-    col += (acc / wsum) * uSunVis * 0.36;
+    col += (acc / wsum) * uSunVis * clearSky * 0.12;
   }
 
   col = aces(col * uExposure);
   // Filmic grade: cool shadows, warm highlights, gentle contrast S-curve.
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(col, col * vec3(0.92, 0.97, 1.08), (1.0 - l) * 0.24);
+  col = mix(col, col * vec3(0.94, 0.98, 1.06), (1.0 - l) * 0.20);
   col = mix(col, col * vec3(1.05, 1.00, 0.93), l * 0.18);
   col = col * col * (3.0 - 2.0 * col) * 0.42 + col * 0.58;
-  float sat = 1.12;
+  float sat = 1.07;
   col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, sat);
   col = pow(max(col, 0.0), vec3(1.0 / 2.2));
   vec2 q = vUv - 0.5;
@@ -1291,6 +1478,7 @@ const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN'];
 
 // Procedural foliage cards (conifer needles, broadleaf cluster) drawn once on a canvas.
 let foliageTex = [null, null];
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
 function makeFoliageTexture(kind) {
   const size = 512;
   const cv = document.createElement('canvas'); cv.width = cv.height = size;
@@ -1299,61 +1487,96 @@ function makeFoliageTexture(kind) {
   let seed = kind === 0 ? 987654321 : 123456789;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough: layered drooping twigs with dense needle sprays, baked light/shade.
-    const boughs = 11;
+    // Conifer bough: drooping woody sprays with dense, individually lit needles.
+    const boughs = 12;
     for (let b = 0; b < boughs; b++) {
-      const y0 = 0.035 + b * 0.088;
+      const y0 = 0.03 + b * 0.080;
       const dir = b % 2 === 0 ? 1 : -1;
-      const reach = 0.31 + b * 0.018;
-      ctx.strokeStyle = 'rgba(122,112,96,0.95)';
-      ctx.lineWidth = 3.0;
-      ctx.beginPath(); ctx.moveTo(size * 0.5, y0 * size);
-      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 9, size * (0.5 + dir * reach), (y0 + 0.075) * size);
-      ctx.stroke();
-      // side twigs
-      for (let w = 0; w < 5; w++) {
-        const t = 0.25 + w * 0.16;
-        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.075 * t * size;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 12 + (rnd() - 0.5) * 10, sy0 + 16 + rnd() * 10); ctx.stroke();
-      }
-      for (let i = 0; i < 720; i++) {
+      const reach = 0.30 + b * 0.017;
+      // Soft shadow pass under each bough gives the spray depth.
+      for (let i = 0; i < 260; i++) {
         const t = Math.pow(rnd(), 0.72);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.055;
-        const py = y0 + 0.075 * t + 0.022 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.04;
-        const ang = Math.PI * 0.5 + dir * (0.25 + rnd() * 1.0);
-        const len = 0.014 + rnd() * 0.032;
-        const lit = (0.45 + 0.55 * Math.min(1, t * 1.15)) * (0.72 + rnd() * 0.42);
-        const g = Math.floor(95 + lit * 145);
-        ctx.strokeStyle = `rgba(${g},${g + 6},${Math.floor(g * 0.92)},${0.55 + rnd() * 0.45})`;
-        ctx.lineWidth = 1.2 + rnd() * 1.8;
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.06;
+        const py = y0 + 0.065 * t + 0.026 + (rnd() - 0.5) * 0.045;
+        ctx.strokeStyle = `rgba(18,40,22,${0.30 + rnd() * 0.25})`;
+        ctx.lineWidth = 2.0 + rnd() * 2.2;
+        ctx.beginPath(); ctx.moveTo(px * size, py * size);
+        ctx.lineTo((px + dir * (0.03 + rnd() * 0.05)) * size, (py + (rnd() - 0.3) * 0.05) * size);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(104,84,62,0.95)'; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(size * 0.5, y0 * size);
+      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 8, size * (0.5 + dir * reach), (y0 + 0.068) * size);
+      ctx.stroke();
+      for (let w = 0; w < 6; w++) {
+        const t = 0.20 + w * 0.14;
+        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.068 * t * size;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 13 + (rnd() - 0.5) * 10, sy0 + 17 + rnd() * 11); ctx.stroke();
+      }
+      for (let i = 0; i < 760; i++) {
+        const t = Math.pow(rnd(), 0.70);
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.060;
+        const py = y0 + 0.068 * t + 0.024 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.044;
+        const ang = Math.PI * 0.5 + dir * (0.20 + rnd() * 1.05);
+        const len = 0.013 + rnd() * 0.034;
+        const lit = (0.34 + 0.66 * Math.min(1, t * 1.18)) * (0.62 + rnd() * 0.52);
+        const gg = Math.floor(80 + lit * 132);
+        ctx.strokeStyle = `rgba(${Math.floor(gg * 0.86)},${gg + 8},${Math.floor(gg * 0.74)},${0.72 + rnd() * 0.28})`;
+        ctx.lineWidth = 1.1 + rnd() * 1.7;
         ctx.beginPath(); ctx.moveTo(px * size, py * size);
         ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
         ctx.stroke();
+        if (rnd() > 0.72) {
+          // Sun-catching needle tip.
+          ctx.strokeStyle = `rgba(${Math.floor(gg * 1.08)},${gg + 44},${Math.floor(gg * 0.80)},0.78)`;
+          ctx.lineWidth = 1.0;
+          ctx.beginPath(); ctx.moveTo((px + Math.cos(ang) * len * 0.55) * size, (py + Math.sin(ang) * len * 0.55) * size);
+          ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size); ctx.stroke();
+        }
       }
     }
   } else {
-    // Broadleaf spray: overlapping leaf clumps with fine leaves, darker core and sunlit rim.
-    for (let c = 0; c < 22; c++) {
-      const ca = rnd() * Math.PI * 2, cr = Math.pow(rnd(), 0.6) * 0.32;
-      const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.9;
-      const core = Math.min(1, cr / 0.31);
-      for (let i = 0; i < 430; i++) {
-        const r = Math.pow(rnd(), 0.55) * 0.13;
-        const a = rnd() * Math.PI * 2;
-        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.9;
-        const ang = rnd() * Math.PI;
-        const lit = (0.46 + 0.54 * core) * (0.7 + rnd() * 0.5);
-        const g = Math.floor(90 + lit * 150);
-        ctx.fillStyle = `rgba(${g},${g + 7},${Math.floor(g * 0.88)},${0.72 + rnd() * 0.28})`;
-        ctx.beginPath();
-        ctx.ellipse(x * size, y * size, 3.4 + rnd() * 5.0, 1.7 + rnd() * 2.4, ang, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // twig hints inside the clump
-      ctx.strokeStyle = 'rgba(70,58,40,0.35)';
-      ctx.lineWidth = 2;
+    // Broadleaf spray: clusters of pointed, lobed leaves with a dark core, mid greens and sunlit tips.
+    const leaf = (x, y, L, W, ang, lit, warm) => {
+      const r0 = Math.floor(38 + lit * 62 + warm * 28), g0 = Math.floor(70 + lit * 96), b0 = Math.floor(24 + lit * 42);
+      L *= size; W *= size;
+      ctx.save(); ctx.translate(x * size, y * size); ctx.rotate(ang);
+      ctx.fillStyle = `rgba(${r0},${g0},${b0},${0.90 + rnd() * 0.10})`;
+      ctx.beginPath(); ctx.moveTo(-L, 0);
+      ctx.quadraticCurveTo(-L * 0.15, -W, L, 0); ctx.quadraticCurveTo(-L * 0.15, W, -L, 0); ctx.fill();
+      // upper half catches light
+      ctx.fillStyle = `rgba(${r0 + 38},${g0 + 34},${b0 + 14},${0.55 + lit * 0.35})`;
+      ctx.beginPath(); ctx.moveTo(-L, 0);
+      ctx.quadraticCurveTo(-L * 0.15, -W, L, 0); ctx.quadraticCurveTo(-L * 0.10, -W * 0.22, -L, 0); ctx.fill();
+      ctx.strokeStyle = `rgba(${Math.floor(r0 * 0.58)},${Math.floor(g0 * 0.62)},${Math.floor(b0 * 0.52)},0.50)`; ctx.lineWidth = 0.9; ctx.stroke();
+      // midrib
+      ctx.strokeStyle = `rgba(${r0 + 54},${g0 + 48},${b0 + 24},0.50)`; ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.moveTo(-L * 0.92, 0); ctx.lineTo(L * 0.86, 0); ctx.stroke();
+      ctx.restore();
+    };
+    const clusters = 17;
+    for (let c = 0; c < clusters; c++) {
+      const ca = (c / clusters) * Math.PI * 2 + rnd() * 0.5, cr = Math.pow((c + 0.5) / clusters, 0.60) * 0.345;
+      const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.92;
+      const core = Math.min(1, cr / 0.33);
+      // twig fan inside the spray
+      ctx.strokeStyle = 'rgba(60,46,30,0.46)'; ctx.lineWidth = 2.0; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(size * 0.5, size * 0.5); ctx.lineTo(cx * size, cy * size); ctx.stroke();
+      const nLeaves = 108;
+      for (let i = 0; i < nLeaves; i++) {
+        const r = Math.pow(rnd(), 0.58) * 0.112, a = rnd() * Math.PI * 2;
+        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.92;
+        const ang = a + (rnd() - 0.5) * 1.5 + Math.PI * 0.5;
+        const L = 0.019 + rnd() * 0.019, W = 0.0095 + rnd() * 0.009;
+        const lit = clamp01((0.28 + 0.72 * core) * (0.55 + rnd() * 0.62) * (0.72 + 0.28 * Math.max(0, Math.cos(a - 0.9))));
+        leaf(x, y, L, W, ang, lit, rnd() > 0.88 ? 1 : 0);
+      }
+      // crisp outer leaves break up the silhouette edge
+      for (let i = 0; i < 20; i++) {
+        const a = rnd() * Math.PI * 2, r = 0.092 + rnd() * 0.032;
+        leaf(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.92, 0.022 + rnd() * 0.016, 0.010 + rnd() * 0.008, a, 0.58 + rnd() * 0.42, 0);
+      }
     }
   }
   const tex = gl.createTexture();
@@ -2058,35 +2281,30 @@ function pushFaceQuad(out, side, x, y, z, w, h, mat) {
   else pushQuad(out, [x, y - hh, z - hw], [x, y - hh, z + hw], [x, y + hh, z + hw], [x, y + hh, z - hw], mat, ...U);
 }
 function pushWindow(out, side, x, y, z, w, h, withShutters = true) {
-  pushFaceQuad(out, side, x, y, z, w, h, 9);
-  const go = 0.045;
-  const sw = w * 0.46;
-  if (side === 'z+' || side === 'z-') {
-    const dz = side === 'z+' ? go : -go;
-    pushBox(out, x - w * 0.5 - 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
-    pushBox(out, x + w * 0.5 + 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
-    pushBox(out, x, y + h * 0.5 + 0.05, z + dz, w + 0.22, 0.11, 0.13, 6);
-    pushBox(out, x, y - h * 0.5 - 0.05, z + dz, w + 0.22, 0.13, 0.18, 6);
-    pushBox(out, x, y, z + dz + 0.01, 0.05, h, 0.08, 6);
-    if (withShutters) {
-      const sx = w * 0.5 + sw * 0.5 + 0.10;
-      const zs = z + (side === 'z+' ? 0.085 : -0.085);
-      pushBox(out, x - sx, y, zs, sw, h + 0.06, 0.065, 18);
-      pushBox(out, x + sx, y, zs, sw, h + 0.06, 0.065, 18);
-    }
-  } else {
-    const dx = side === 'x+' ? go : -go;
-    pushBox(out, x + dx, y, z - w * 0.5 - 0.05, 0.13, h + 0.2, 0.11, 6);
-    pushBox(out, x + dx, y, z + w * 0.5 + 0.05, 0.13, h + 0.2, 0.11, 6);
-    pushBox(out, x + dx, y + h * 0.5 + 0.05, z, 0.13, 0.11, w + 0.22, 6);
-    pushBox(out, x + dx, y - h * 0.5 - 0.05, z, 0.18, 0.13, w + 0.22, 6);
-    pushBox(out, x + dx + 0.01, y, z, 0.08, h, 0.05, 6);
-    if (withShutters) {
-      const sz2 = w * 0.5 + sw * 0.5 + 0.10;
-      const xs = x + (side === 'x+' ? 0.085 : -0.085);
-      pushBox(out, xs, y, z - sz2, 0.065, h + 0.06, sw, 18);
-      pushBox(out, xs, y, z + sz2, 0.065, h + 0.06, sw, 18);
-    }
+  // Clean layered joinery: glass on the wall plane, one outer frame, an inset mullion/transom,
+  // a projecting sill and shutters hung clear of the frame (never overlapping door frames).
+  const horiz = side === 'z+' || side === 'z-';
+  const n = (side === 'z+' || side === 'x+') ? 1 : -1;
+  const boxAt = (lat, ly, off, latSize, ySize, depth, mat) => {
+    if (horiz) pushBox(out, x + lat, y + ly, z + n * off, latSize, ySize, depth, mat);
+    else pushBox(out, x + n * off, y + ly, z + lat, depth, ySize, latSize, mat);
+  };
+  pushFaceQuad(out, side, x, y, z + n * 0.008, w, h, 9);
+  const ft = 0.085, fd = 0.10;
+  // Outer frame (vertical stiles + head), sitting proud of the glass.
+  boxAt(-(w * 0.5 + 0.042), 0, 0.050, ft, h + 0.17, fd, 6);
+  boxAt(+(w * 0.5 + 0.042), 0, 0.050, ft, h + 0.17, fd, 6);
+  boxAt(0, h * 0.5 + 0.042, 0.050, w + 0.17, ft, fd, 6);
+  // Projecting sill.
+  boxAt(0, -h * 0.5 - 0.050, 0.070, w + 0.27, 0.095, 0.16, 6);
+  // Glazing bars: vertical mullion and a transom across the upper third.
+  boxAt(0, 0, 0.058, 0.045, h, 0.075, 6);
+  boxAt(0, h * 0.14, 0.052, w, 0.040, 0.062, 6);
+  if (withShutters) {
+    const sw = w * 0.40, gap = 0.030, zoff = 0.060;
+    const sx = w * 0.5 + 0.042 + ft * 0.5 + gap + sw * 0.5;
+    boxAt(-sx, 0, zoff, sw, h + 0.07, 0.06, 18);
+    boxAt(+sx, 0, zoff, sw, h + 0.07, 0.06, 18);
   }
 }
 function pushGable(out, baseY, w, d, rise, roofMat, gableMat, trimMat, overhang) {
@@ -2101,45 +2319,51 @@ function pushGable(out, baseY, w, d, rise, roofMat, gableMat, trimMat, overhang)
 }
 function pushDwelling(out, w, d, baseH, wallH, rise, overhang, roofMat, opts = {}) {
   const hw = w * 0.5, hd = d * 0.5;
+  // Stone plinth, wall shell and (for the longhouse) a plaster infill band framed by heavy timber.
   pushBox(out, 0, baseH * 0.5, 0, w + 0.34, baseH, d + 0.34, 5);
   pushBox(out, 0, baseH + wallH * 0.5, 0, w, wallH, d, opts.hall ? 6 : 4);
   if (opts.hall) {
-    // Longhouse: plaster infill band between heavy timber plates.
-    pushBox(out, 0, baseH + wallH * 0.42, 0, w + 0.04, wallH * 0.46, d + 0.04, 4);
+    pushBox(out, 0, baseH + wallH * 0.44, 0, w + 0.05, wallH * 0.40, d + 0.05, 4);
   }
+  // Corner posts, top plates and sill plates.
   const postH = wallH + 0.12;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) pushBox(out, sx * hw, baseH + postH * 0.5, sz * hd, 0.17, postH, 0.17, 6);
-  pushBox(out, 0, baseH + wallH + 0.04, hd, w + 0.2, 0.16, 0.16, 6);
-  pushBox(out, 0, baseH + wallH + 0.04, -hd, w + 0.2, 0.16, 0.16, 6);
-  pushBox(out, hw, baseH + wallH + 0.04, 0, 0.16, 0.16, d + 0.2, 6);
-  pushBox(out, -hw, baseH + wallH + 0.04, 0, 0.16, 0.16, d + 0.2, 6);
+  pushBox(out, 0, baseH + wallH + 0.04, hd, w + 0.16, 0.16, 0.14, 6);
+  pushBox(out, 0, baseH + wallH + 0.04, -hd, w + 0.16, 0.16, 0.14, 6);
+  pushBox(out, hw, baseH + wallH + 0.04, 0, 0.14, 0.16, d + 0.16, 6);
+  pushBox(out, -hw, baseH + wallH + 0.04, 0, 0.14, 0.16, d + 0.16, 6);
+  // Gable roof with ridge cap and chimney.
   const roofBase = baseH + wallH + 0.12;
   pushGable(out, roofBase, w, d, rise, roofMat, 4, 6, overhang);
   const chH = rise * 1.05 + 0.55;
-  pushBox(out, w * 0.28, roofBase + chH * 0.5 + 0.1, -d * 0.2, 0.52, chH, 0.52, 5);
-  pushBox(out, w * 0.28, roofBase + chH + 0.18, -d * 0.2, 0.66, 0.14, 0.66, 5);
-  const doorW = opts.hall ? 1.35 : 1.02, doorH = opts.hall ? 2.05 : 1.9;
-  const dz = hd + 0.02;
-  pushBox(out, -0.1, baseH + doorH * 0.5, dz + 0.03, doorW, doorH, 0.09, 10);
-  pushBox(out, -0.1 - doorW * 0.5 - 0.07, baseH + doorH * 0.5, dz + 0.03, 0.13, doorH + 0.16, 0.14, 6);
-  pushBox(out, -0.1 + doorW * 0.5 + 0.07, baseH + doorH * 0.5, dz + 0.03, 0.13, doorH + 0.16, 0.14, 6);
-  pushBox(out, -0.1, baseH + doorH + 0.07, dz + 0.03, doorW + 0.36, 0.13, 0.14, 6);
-  pushBox(out, -0.1, 0.09, dz + 0.42, doorW + 0.3, 0.18, 0.7, 5);
-  const wy = baseH + wallH * 0.56, wh = 0.88, ww = 0.80;
+  const chX = w * 0.28, chZ = -d * 0.2;
+  pushBox(out, chX, roofBase + chH * 0.5 + 0.1, chZ, 0.52, chH, 0.52, 5);
+  pushBox(out, chX, roofBase + chH + 0.18, chZ, 0.66, 0.14, 0.66, 5);
+  // Front door, centred, with proper jambs, lintel, handle and a stone doorstep.
+  const doorW = opts.hall ? 1.32 : 1.00, doorH = opts.hall ? 2.05 : 1.90;
+  const fz = hd + 0.025;
+  pushBox(out, 0, baseH + doorH * 0.5, fz + 0.030, doorW, doorH, 0.07, 10);
+  pushBox(out, -(doorW * 0.5 + 0.065), baseH + doorH * 0.5, fz + 0.040, 0.13, doorH + 0.14, 0.11, 6);
+  pushBox(out, +(doorW * 0.5 + 0.065), baseH + doorH * 0.5, fz + 0.040, 0.13, doorH + 0.14, 0.11, 6);
+  pushBox(out, 0, baseH + doorH + 0.065, fz + 0.040, doorW + 0.26, 0.13, 0.11, 6);
+  pushBox(out, doorW * 0.33, baseH + doorH * 0.52, fz + 0.075, 0.075, 0.17, 0.05, 11);
+  pushBox(out, 0, 0.085, hd + 0.36, doorW + 0.62, 0.17, 0.62, 5);
+  // Windows are spaced clear of the door joinery and corner posts.
+  const wy = baseH + wallH * 0.56, wh = 0.86;
   if (opts.hall) {
-    pushWindow(out, 'z+', hw * 0.58, wy, dz, ww, wh);
-    pushWindow(out, 'z+', -hw * 0.58, wy, dz, ww, wh);
-    pushWindow(out, 'z-', hw * 0.5, wy, -hd - 0.02, ww, wh);
-    pushWindow(out, 'z-', -hw * 0.5, wy, -hd - 0.02, ww, wh);
+    pushWindow(out, 'z+', 1.72, wy, fz, 0.80, wh);
+    pushWindow(out, 'z+', -1.72, wy, fz, 0.80, wh);
+    pushWindow(out, 'z-', 1.55, wy, -hd - 0.025, 0.80, wh);
+    pushWindow(out, 'z-', -1.55, wy, -hd - 0.025, 0.80, wh);
   } else {
-    pushWindow(out, 'z+', hw * 0.52, wy, dz, ww, wh);
-    pushWindow(out, 'z+', -hw * 0.52, wy, dz, ww, wh);
-    pushWindow(out, 'z-', 0.0, wy, -hd - 0.02, ww, wh);
+    pushWindow(out, 'z+', 1.44, wy, fz, 0.70, wh);
+    pushWindow(out, 'z+', -1.44, wy, fz, 0.70, wh);
+    pushWindow(out, 'z-', 0.0, wy, -hd - 0.025, 0.78, wh);
   }
-  pushWindow(out, 'x+', hw + 0.02, wy, 0.0, 0.9, wh);
-  pushWindow(out, 'x-', -hw - 0.02, wy, 0.0, 0.9, wh);
-  pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.02, 0.46, 0.46, false);
-  pushBox(out, 0.28, baseH + doorH * 0.52, dz + 0.10, 0.075, 0.16, 0.06, 11);
+  pushWindow(out, 'x+', hw + 0.025, wy, 0.0, 0.80, wh, false);
+  pushWindow(out, 'x-', -hw - 0.025, wy, 0.0, 0.80, wh, false);
+  // Small attic light in the gable.
+  pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.025, 0.38, 0.38, false);
 }
 function pushDwellingFar(out, w, d, baseH, wallH, rise, roofMat, bmat) {
   const hw = w * 0.5, hd = d * 0.5;
@@ -2162,14 +2386,14 @@ function buildPropGeos() {
   let g = [];
   cylinderGeo(g, 0, 0.8, 0.34, 0.21, 7, 0);
   cylinderGeo(g, 0.8, 3.4, 0.21, 0.06, 7, 0);
-  const cTiers = 9;
+  const cTiers = 10;
   for (let t = 0; t < cTiers; t++) {
     const frac = t / (cTiers - 1);
-    const cy = 1.35 + frac * 7.15;
-    const halfW = (2.65 - frac * 1.95) * (1.0 + 0.09 * Math.sin(t * 2.1));
-    const halfH = 1.28 - frac * 0.50;
-    for (let k = 0; k < 5; k++) {
-      const a = (k / 5) * Math.PI + t * 0.32;
+    const cy = 1.45 + frac * 7.05;
+    const halfW = (2.55 - frac * 1.92) * (1.0 + 0.08 * Math.sin(t * 2.1));
+    const halfH = 1.06 - frac * 0.44;
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI + t * 0.62;
       const tx = Math.cos(a), tz = Math.sin(a);
       pushQuad(g, [-tx * halfW, cy - halfH, -tz * halfW], [tx * halfW, cy - halfH, tz * halfW],
         [tx * halfW, cy + halfH, tz * halfW], [-tx * halfW, cy + halfH, -tz * halfW], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
@@ -2186,8 +2410,8 @@ function buildPropGeos() {
   const bClusters = [[0, 4.7, 0, 1.9], [1.45, 3.9, 0.4, 1.6], [-1.35, 4.0, -0.45, 1.55], [0.2, 5.6, -0.3, 1.5], [-0.3, 3.3, 1.3, 1.35], [1.0, 4.8, -1.0, 1.35], [-1.2, 4.9, 0.9, 1.3], [0.9, 5.5, 0.7, 1.25]];
   for (let c = 0; c < bClusters.length; c++) {
     const [cx, cy, cz, rr] = bClusters[c];
-    for (let k = 0; k < 2; k++) {
-      const a = k * Math.PI * 0.5 + c * 0.65;
+    for (let k = 0; k < 3; k++) {
+      const a = k * Math.PI / 3 + c * 0.65;
       const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
       pushQuad(g, [cx - dx, cy - rr, cz - dz], [cx + dx, cy - rr, cz + dz], [cx + dx, cy + rr, cz + dz], [cx - dx, cy + rr, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
@@ -2295,8 +2519,8 @@ function buildPropGeos() {
   const bCards = [[0, 1.15, 0, 1.0, 0.9], [0.5, 0.9, 0.3, 0.75, 0.7], [-0.45, 0.95, -0.25, 0.75, 0.7]];
   for (let c = 0; c < bCards.length; c++) {
     const [cx, cy, cz, rr, hh] = bCards[c];
-    for (let k = 0; k < 2; k++) {
-      const a = k * Math.PI * 0.5 + c * 0.8; const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
+    for (let k = 0; k < 3; k++) {
+      const a = k * Math.PI / 3 + c * 0.8; const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
       pushQuad(g, [cx - dx, cy - hh, cz - dz], [cx + dx, cy - hh, cz + dz], [cx + dx, cy + hh, cz + dz], [cx - dx, cy + hh, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
@@ -2331,15 +2555,40 @@ let grassCount = 0;
 let birdVAO = null, birdCount = 0, birdInstBuf = null;
 const birdTmp = new Float32Array(BOIDS_N * 8);
 function buildBirdMesh() {
-  // Two triangle wings (local +z is forward).
-  const verts = new Float32Array([
-    0, 0, 0.45,   0, 0, -0.35,   -1.15, 0, -0.1,
-    0, 0, 0.45,   1.15, 0, -0.1,  0, 0, -0.35,
-  ]);
-  birdCount = 6;
+  // Sculpted low-poly bird: diamond body, tail fan and two swept wings (local +z is forward).
+  const verts = [];
+  const put = (p, wing, tone) => verts.push(p[0], p[1], p[2], wing, tone);
+  const tri = (a, b, c, wa, wb, wc, ta, tb, tc) => { put(a, wa, ta); put(b, wb, tb); put(c, wc, tc); };
+  const quad = (a, b, c, d, wa, wb, wc, wd, ta, tb, tc, td) => {
+    put(a, wa, ta); put(b, wb, tb); put(c, wc, tc);
+    put(a, wa, ta); put(c, wc, tc); put(d, wd, td);
+  };
+  const nose = [0, 0, 0.62], tailB = [0, 0, -0.46];
+  const top = [0, 0.115, 0.02], bot = [0, -0.09, 0.02], left = [-0.11, 0.01, 0.02], right = [0.11, 0.01, 0.02];
+  // Body: four upper and four lower facets.
+  tri(nose, right, top, 0, 0, 0, 0.45, 0.20, 0.10); tri(nose, top, left, 0, 0, 0, 0.45, 0.10, 0.20);
+  tri(right, tailB, top, 0, 0, 0, 0.20, 0.25, 0.10); tri(top, tailB, left, 0, 0, 0, 0.10, 0.25, 0.20);
+  tri(nose, bot, right, 0, 0, 0, 0.55, 0.88, 0.70); tri(nose, left, bot, 0, 0, 0, 0.55, 0.70, 0.88);
+  tri(right, bot, tailB, 0, 0, 0, 0.70, 0.88, 0.60); tri(bot, left, tailB, 0, 0, 0, 0.88, 0.70, 0.60);
+  // Tail fan.
+  tri([0, 0.01, -0.40], [-0.25, 0.03, -0.88], [0.25, 0.03, -0.88], 0, 0, 0, 0.42, 0.58, 0.58);
+  // Wings: root -> mid -> swept tip, each side.
+  for (const sd of [-1, 1]) {
+    const rf = [sd * 0.085, 0.02, 0.17], rb = [sd * 0.085, 0.015, -0.21];
+    const mf = [sd * 0.60, 0.02, 0.10], mb = [sd * 0.60, 0.015, -0.43];
+    const tip = [sd * 1.34, 0.0, -0.24], tb = [sd * 0.94, 0.0, -0.47];
+    const tTone = 0.38 + (sd > 0 ? 0.02 : 0.0);
+    quad(rf, rb, mb, mf, 0.0, 0.0, 0.45, 0.45, tTone, tTone, tTone, tTone);
+    tri(mf, mb, tip, 0.45, 0.45, 1.0, tTone, tTone, tTone + 0.10);
+    tri(mb, tb, tip, 0.45, 0.80, 1.0, tTone, tTone - 0.06, tTone + 0.10);
+  }
+  const arr = new Float32Array(verts);
+  birdCount = arr.length / 5;
   birdVAO = gl.createVertexArray();
   gl.bindVertexArray(birdVAO);
-  buffer(verts); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  buffer(arr);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 20, 12);
   birdInstBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, birdInstBuf);
   gl.bufferData(gl.ARRAY_BUFFER, BOIDS_N * 8 * 4, gl.DYNAMIC_DRAW);
@@ -2553,10 +2802,10 @@ function buildFxVAOs(instances, count) {
       smoke.push(w[0], w[1], w[2], 1.35 * sc, 0.0, phase, varJ, 1.0);
     } else if (kind === 12) {
       const w = place(0.0, 2.50, 0.48);
-      glow.push(w[0], w[1], w[2], 3.6 * sc, 1.0, 0.0, varJ, 1.15);
+      glow.push(w[0], w[1], w[2], 1.5 * sc, 1.0, 0.0, varJ, 0.52);
     } else if (kind === 14) {
       const w = place(0.0, 9.55, 0.0);
-      glow.push(w[0], w[1], w[2], 6.2 * sc, 1.0, 0.0, varJ, 1.5);
+      glow.push(w[0], w[1], w[2], 3.8 * sc, 1.0, 0.0, varJ, 0.9);
     }
   }
   const make = (arr) => {
@@ -2671,9 +2920,9 @@ function updateAtmosphere() {
   const warm = 1 - smoothstep(0.05, 0.34, ev);
   const baseSun = [info[7], info[8], info[9]];
   sunColor = V3.scale(lerp3(lerp3(baseSun, [1.0, 0.5, 0.26], warm * 0.6), [1.0, 0.96, 0.9], smoothstep(0.3, 0.7, ev) * 0.4), info[6] * (0.4 + 0.75 * smoothstep(0.0, 0.45, ev)));
-  skyAmb = V3.add(V3.scale(zenith, 0.85), V3.scale(horizon, 0.35));
-  groundAmb = V3.scale(V3.add(V3.scale(info.slice(13, 16), 0.8), [0.05, 0.05, 0.05]), 0.65);
-  exposure = 1.05 + night * 0.25;
+  skyAmb = V3.add(V3.add(V3.scale(zenith, 1.0), V3.scale(horizon, 0.55)), V3.scale(sunColor, 0.07));
+  groundAmb = V3.scale(V3.add(V3.scale(info.slice(13, 16), 0.8), [0.05, 0.05, 0.05]), 0.8);
+  exposure = 1.02 + night * 0.30;
   nightFactor = night;
 }
 
@@ -2852,17 +3101,7 @@ function updateCamera(dt) {
         playerPrev[1] + (playerCur[1] - playerPrev[1]) * a + 1.7,
         playerPrev[2] + (playerCur[2] - playerPrev[2]) * a,
       ];
-      // Keep the walker outside building footprints (village buildings, towers, wells).
-      if (scene && scene.colliders) {
-        for (const c of scene.colliders) {
-          const dx = cam.pos[0] - c.x, dz = cam.pos[2] - c.z;
-          const rr = c.r + 0.35, d2 = dx * dx + dz * dz;
-          if (d2 < rr * rr && d2 > 1e-6) {
-            const d = Math.sqrt(d2), push = rr - d;
-            cam.pos[0] += (dx / d) * push; cam.pos[2] += (dz / d) * push;
-          }
-        }
-      }
+      // Collision resolution already happened in the fixed-step simulation; rendering only interpolates.
     } else { // fly
       const speed = (keys.ShiftLeft || keys.ShiftRight) ? 75 : 22;
       cam.pos[0] += (mx * Math.cos(cam.pitch) + fwd[0] * 0) * speed * dt;
@@ -2923,6 +3162,31 @@ function setAtmosphereUniforms(u) {
   if (u.uExposure) gl.uniform1f(u.uExposure, exposure);
 }
 
+let lampPosArr = new Float32Array(6), lampColArr = new Float32Array(6);
+function setLampUniforms(u, glow) {
+  if (!u.uLampPos && !u.uLampCol) return;
+  let count = 0;
+  if (scene && scene.lamps && glow > 0.015) {
+    const near = [];
+    for (const l of scene.lamps) {
+      const d2 = (l.x - cam.pos[0]) ** 2 + (l.y - cam.pos[1]) ** 2 + (l.z - cam.pos[2]) ** 2;
+      if (d2 < 3600) near.push([d2, l]);
+    }
+    near.sort((a, b) => a[0] - b[0]);
+    const n = Math.min(2, near.length);
+    for (let i = 0; i < n; i++) {
+      const l = near[i][1];
+      lampPosArr[i * 3] = l.x; lampPosArr[i * 3 + 1] = l.y; lampPosArr[i * 3 + 2] = l.z;
+      const k = l.i * glow;
+      lampColArr[i * 3] = 6.6 * k; lampColArr[i * 3 + 1] = 3.9 * k; lampColArr[i * 3 + 2] = 1.7 * k;
+      count++;
+    }
+  }
+  if (u.uLampPos) gl.uniform3fv(u.uLampPos, lampPosArr);
+  if (u.uLampCol) gl.uniform3fv(u.uLampCol, lampColArr);
+  if (u.uLampCount) gl.uniform1f(u.uLampCount, count);
+}
+
 let scene = null;
 
 function matVec4(m, v) {
@@ -2950,6 +3214,8 @@ function render(time) {
   const right = V3.norm(V3.cross(fwd, [0, 1, 0]));
   const up = V3.cross(right, fwd);
   const tanHalf = Math.tan(cam.fov / 2);
+  // Lamps, lit windows and halos wake up as the sun drops toward the ridge.
+  const propGlow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
 
   computeShadow(cam.pos);
   const occMain = occEnabled && !location.search.includes('nocull');
@@ -2979,6 +3245,7 @@ function render(time) {
       gl.uniformMatrix4fv(progDepthTerrain.u.uLightVP, false, vp);
     } else {
       setAtmosphereUniforms(progTerrain.u);
+      setLampUniforms(progTerrain.u, propGlow);
       gl.uniformMatrix4fv(progTerrain.u.uViewProj, false, vp);
       gl.uniformMatrix4fv(progTerrain.u.uLightVP, false, shadowVP);
       gl.uniform3fv(progTerrain.u.uGrass, info.slice(13, 16));
@@ -3007,6 +3274,9 @@ function render(time) {
       gl.uniform1i(progTerrain.u.uCloudTex, 5);
       gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, roadTex);
       gl.uniform1i(progTerrain.u.uRoadTex, 6);
+      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().albedo);
+      gl.uniform1i(progTerrain.u.uAlbArr, 7);
+      gl.uniform1f(progTerrain.u.uTexOn, texPack ? 1.0 : 0.0);
     }
     const planes = cullPlanes || frustumPlanes(vp);
     const mainView = !shadowPass && !reflPass;
@@ -3080,6 +3350,7 @@ function render(time) {
       gl.disable(gl.CULL_FACE);
       gl.useProgram(progProps.p);
       setAtmosphereUniforms(progProps.u);
+      setLampUniforms(progProps.u, propGlow);
       gl.uniformMatrix4fv(progProps.u.uViewProj, false, vp);
       gl.uniformMatrix4fv(progProps.u.uLightVP, false, shadowVP);
       gl.uniform3fv(progProps.u.uTreeCol, info.slice(28, 31));
@@ -3108,9 +3379,11 @@ function render(time) {
       gl.uniform1i(progProps.u.uTreeTex1, 7);
       gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, grassClumpTex);
       gl.uniform1i(progProps.u.uGrassClumpTex, 8);
+      gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().albedo);
+      gl.uniform1i(progProps.u.uAlbArr, 9);
+      gl.uniform1f(progProps.u.uTexOn, texPack ? 1.0 : 0.0);
       // Lanterns and lit windows glow as the sun drops toward the horizon.
-      const glow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
-      gl.uniform1f(progProps.u.uGlow, glow);
+      gl.uniform1f(progProps.u.uGlow, propGlow);
       gl.uniform1f(progProps.u.uSnowCover, world.info[2] < 80 ? 1.0 : 0.0);
       gl.uniform1f(progProps.u.uStyle, preset === 1 ? 1.0 : 0.0);
     }
@@ -3302,7 +3575,7 @@ function render(time) {
   if (scene.fx && (scene.fx.smoke.count > 0 || scene.fx.glow.count > 0)) {
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
-    const fxGlow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
+    const fxGlow = propGlow;
     if (scene.fx.smoke.count > 0) {
       gl.enable(gl.BLEND);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -3500,13 +3773,38 @@ function rebuildScene(preset, seed) {
     const h = world.heights[gx * GRID + gz];
     if (h > peakH) { peakH = h; peakX = (gx / (GRID - 1) - 0.5) * world.info[0]; peakZ = (gz / (GRID - 1) - 0.5) * world.info[0]; }
   }
+  // Collision world: oriented boxes for buildings/fences/wells + cylinders for trunks, lamps and rocks.
   const colliders = [];
-  const colliderR = { 7: 4.2, 8: 5.8, 9: 2.8, 10: 1.5, 13: 1.2, 14: 3.2 };
+  const lamps = [];
   for (let i = 0; i < world.count; i++) {
     const o = i * 8;
+    const x = world.instances[o], y = world.instances[o + 1], z = world.instances[o + 2];
+    const sc = world.instances[o + 3], rot = world.instances[o + 4];
     const kind = Math.round(world.instances[o + 5]);
-    const cr = colliderR[kind];
-    if (cr) colliders.push({ x: world.instances[o], z: world.instances[o + 2], r: cr * world.instances[o + 3] });
+    if (kind === 7 || kind === 8) {
+      colliders.push({ t: 1, x, z, hx: (kind === 7 ? 2.47 : 3.77) * sc, hz: (kind === 7 ? 2.17 : 2.67) * sc, rot });
+      const c = Math.cos(rot), sn = Math.sin(rot), off = (kind === 7 ? 2.7 : 3.1) * sc;
+      lamps.push({ x: x + sn * off, y: y + (kind === 7 ? 2.6 : 3.0) * sc, z: z + c * off, i: 0.24 });
+    } else if (kind === 12) {
+      const c = Math.cos(rot), sn = Math.sin(rot);
+      colliders.push({ t: 0, x, z, r: 0.28 * sc });
+      lamps.push({ x: x + sn * 0.48 * sc, y: y + 2.48 * sc, z: z + c * 0.48 * sc, i: 0.88 });
+    } else if (kind === 14) {
+      colliders.push({ t: 0, x, z, r: 2.15 * sc });
+      lamps.push({ x, y: y + 9.55 * sc, z, i: 1.0 });
+    } else if (kind === 9) {
+      colliders.push({ t: 1, x, z, hx: 1.9 * sc, hz: 1.9 * sc, rot });
+    } else if (kind === 10) {
+      colliders.push({ t: 0, x, z, r: 1.42 * sc });
+    } else if (kind === 13) {
+      colliders.push({ t: 0, x, z, r: 1.15 * sc });
+    } else if (kind === 11) {
+      colliders.push({ t: 1, x, z, hx: 1.22 * sc, hz: 0.16 * sc, rot });
+    } else if (kind === 0 || kind === 1) {
+      colliders.push({ t: 0, x, z, r: (kind === 0 ? 0.34 : 0.42) * sc });
+    } else if (kind === 2 || kind === 3) {
+      colliders.push({ t: 0, x, z, r: 1.05 * sc });
+    }
   }
   scene = {
     peak: { x: peakX, z: peakZ, h: peakH },
@@ -3515,6 +3813,7 @@ function rebuildScene(preset, seed) {
     props: buildInstanceVAOs(world.instances, world.count),
     fx: buildFxVAOs(world.instances, world.count),
     colliders,
+    lamps,
   };
   shadowCached = false;
   if (!heightUpload) heightUpload = new Float32Array(GRID * GRID);
@@ -3549,6 +3848,7 @@ function rebuildScene(preset, seed) {
     occlusion: (on) => { occEnabled = !!on; },
     freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
     stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
+    sun: () => sunDir.slice(),
   };
 }
 
@@ -3651,6 +3951,45 @@ const SIM_DT = 1 / 60;
 let simAcc = 0;
 let playerPrev = [0, 0, 0], playerCur = [0, 0, 0];
 function now_s() { return performance.now() / 1000; }
+
+// Push the walker out of oriented building boxes, fences, wells, rocks and tree trunks.
+// Runs inside the fixed 60 Hz step and writes back to the Blood player state so the next
+// tick starts from the resolved position (no camera-only drift or tunnelling).
+const WALK_RADIUS = 0.45;
+function resolveCollisions(px, pz) {
+  if (!scene || !scene.colliders) return [px, pz];
+  for (let iter = 0; iter < 3; iter++) {
+    let moved = false;
+    for (const c of scene.colliders) {
+      let dx = px - c.x, dz = pz - c.z;
+      if (c.t === 0) {
+        const rr = c.r + WALK_RADIUS, d2 = dx * dx + dz * dz;
+        if (d2 < rr * rr) {
+          const d = Math.sqrt(d2);
+          if (d > 1e-5) { const k = (rr - d) / d; px += dx * k; pz += dz * k; }
+          else { px += rr; }
+          moved = true;
+        }
+      } else {
+        if (dx * dx + dz * dz > (c.hx + c.hz + 4.0) ** 2) continue;
+        const co = Math.cos(c.rot), si = Math.sin(c.rot);
+        let lx = dx * co + dz * si, lz = -dx * si + dz * co;
+        const ex = c.hx + WALK_RADIUS, ez = c.hz + WALK_RADIUS;
+        if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+          const penX = ex - Math.abs(lx), penZ = ez - Math.abs(lz);
+          if (penX < penZ) lx += (lx >= 0 ? 1 : -1) * penX;
+          else lz += (lz >= 0 ? 1 : -1) * penZ;
+          px = c.x + lx * co - lz * si;
+          pz = c.z + lx * si + lz * co;
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return [px, pz];
+}
+
 // Fixed 60 Hz Blood runtime tick (deterministic across 60/120 Hz displays).
 function stepSim(fixedDt) {
   const t0 = performance.now();
@@ -3669,6 +4008,8 @@ function stepSim(fixedDt) {
     inp[5] = fixedDt;
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
     const st = f32view(playerPtr, 8);
+    const solved = resolveCollisions(st[0], st[2]);
+    st[0] = solved[0]; st[2] = solved[1];
     playerCur = [st[0], st[1], st[2]];
   }
   simMs = performance.now() - t0;
@@ -3728,6 +4069,9 @@ async function start() {
   grassClumpTex = makeGrassClumpTexture();
   puffTex = makePuffTexture();
   glowTex = makeGlowTexture();
+  if (!location.search.includes('notex')) {
+    loadTexturePack(gl).then((pack) => { if (pack) texPack = pack; }).catch(() => {});
+  }
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex]) setAniso(t);
   buildGrassBlade();
   buildBirdMesh();

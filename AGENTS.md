@@ -43,7 +43,7 @@ for 140 boids on an M3 (preset site search included). Sun follows a full solar a
 across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum
 + horizon culling; props use per-kind far LODs, draw distances, sub-pixel culling and shadow-caster flags.
 
-Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats() }`.
+Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats(), sun() }`.
 `occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame
 diffs, and the HUD reports `N culled` (chunks + props removed by frustum/horizon/sub-pixel tests) and draw calls.
 
@@ -56,7 +56,8 @@ Renderer visibility stack (keep these when adding geometry):
 - Sub-pixel props (<0.35 px), off-frustum boids, high-altitude/above-horizon grass, and sky pixels in SSAO/DOF/fog
   are skipped. Terrain chunks draw front-to-back inside each LOD for early-Z and hysteresis avoids LOD flicker.
 - Visual quality: textures are generated at startup (1024² terrain patterns, 512² detail/cloud/foliage, 256×512 tree
-  impostors, puff/glow sprites); prop materials use `bumpNormal()` (derivative bump from procedural height in
+  impostors, puff/glow sprites); an optional CC0 Poly Haven albedo array (`retina/assets.js`, `?notex=1` disables)
+  adds photographic surface detail; prop materials use `bumpNormal()` (derivative bump from procedural height in
   metres) and screen-space detail is budgeted — keep 60+ fps at 100% Retina when editing shaders.
 - FX: `buildFxVAOs` derives chimney smoke (kinds 7/8) and lantern/lighthouse glow (12/14) billboards from instances;
   drawn with alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write.

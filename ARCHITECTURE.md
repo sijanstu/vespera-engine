@@ -59,21 +59,25 @@ Why two cores:
 
 ## Retina renderer (WebGL2)
 
-- **Sky**: analytic gradient + sun disk/halo + clouds sampled from a seamless 256² procedural cloud-density
-  texture (tileable lattice noise baked at startup, replacing per-pixel fbm); shared `skyColor()` also colours fog
-  and water reflections so terrain/sea blend seamlessly into the horizon.
+- **Sky**: analytic zenith→horizon gradient (fixed blend order), sun disk with tight warm corona, and clouds sampled
+  from a seamless 512² procedural cloud-density texture (tileable lattice noise baked at startup) through an
+  equirectangular sky-dome mapping: 360° wrap, no planar pinch or flat pole looking straight up. Coverage thresholds
+  scale with the preset's cloud value and the cloud colour separates shaded cores from sunlit edges. Shared
+  `skyColor()` also colours fog and water reflections so terrain/sea blend seamlessly into the horizon.
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, 1024² tileable meadow/rock pattern
   maps (clumps, strands, cracks, strata, flecks) plus a 512² six-octave detail map at multiple scales, triplanar
   cliff grain, sand wind-ripple normals, wet pebble riverbanks, snow glints, slope cavity AO, PBR sun + hemisphere
-  ambient. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
+  ambient. An optional CC0 albedo texture array (12 Poly Haven layers, `?notex=1` disables) is luminance-matched
+  into the palette for photographic surface detail. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
   sites via terrain-cost-routed splines and shore lanes) blends packed dirt, Voronoi-jittered cobblestones and packed-snow lanes into the terrain
   splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
-- **Vegetation**: conifers are slim bark trunks plus seven tiers of crossed needle-bough cards; broadleaf trees use
-  crossed leaf-cluster sprays with green-to-autumn variation; bushes have their own card clusters. Beyond the near
-  LOD (~200 m) trees switch to **three crossed silhouette-card impostors** with canvas-painted conifer/broadleaf
-  silhouettes (6 tris, alpha-tested). Foliage is backlit/translucent, sways in wind (main + shadow passes) and takes
-  a winter dusting.
+- **Vegetation**: conifers are slim bark trunks plus ten tiers of three crossed needle-bough cards (30 cards); broadleaf
+  crowns use eight leaf-spray clusters with three planes each (24 cards) and pointed, lobed leaves painted with midribs
+  and lit halves; bushes have their own card clusters. Beyond the near LOD (~200 m) trees switch to **three crossed
+  silhouette-card impostors** with canvas-painted conifer/broadleaf silhouettes (6 tris, alpha-tested). Foliage is
+  custom-lit (wrap sun, upward sky fill, height AO, backlit translucency), flutters per card at high frequency and
+  sways in wind (main + shadow passes), and takes a winter dusting.
 - **Grass**: a two-ring shader field wraps the camera — a dense 96² near ring of 5-row curved blades with wildflower
   heads (white/butter/lilac) and a cheaper 88² far ring of single-quad blades — with world-cell randomness, wind
   waves, road/plaza suppression, water/snow-line exclusion and a near-lens fade so blades never fill the screen.
@@ -82,12 +86,15 @@ Why two cores:
   plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang and ridge beam, chimneys,
   framed doors with iron bands/studs/handles, framed windows with mullions and **slatted shutters**) plus wells,
   fence runs, street lanterns, crate/barrel stacks, a stone watchtower and a coastal lighthouse. Materials are
-  fully procedural in the prop shader (cracked/stained plaster, irregular stone masonry with moss, timber grain
-  and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron, lit glass, painted shutters)
-  with **screen-space derivative bump mapping** from procedural height fields, PBR lighting, snow caps on roofs
-  and foliage in winter worlds, desert adobe tinting for Dune Sea, and warm emissive windows/lanterns that bloom at
-  dusk. Walk mode collides with building footprints. Each building has a far LOD (box + gable roof, ~20 tris) past
-  ~135 m.
+  fully procedural in the prop shader (softly mottled limewash plaster without contour-line cracks, irregular stone
+  masonry with moss, timber grain and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron,
+  curtained leaded glass, painted shutters) with **screen-space derivative bump mapping** from procedural height
+  fields, PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea, and warm
+  emissive windows/lanterns at dusk. Front façades use clean layered joinery: door centred with jambs/lintel/step,
+  windows spaced clear of the door, shutters hung outside the frame. The two nearest lamps (lanterns, lit homes or the
+  lighthouse) feed a small signed-distance-free point-light loop in the terrain and prop shaders at dusk. Walk mode
+  collides with oriented building/fence boxes, trunks, rocks, wells and lamps. Each building has a far LOD (box +
+  gable roof, ~20 tris) past ~135 m.
 - **Shadows**: 2048² directional depth map snapped to texels with a rotated 10-tap Vogel-disk PCF (smooth
   penumbra, no blocker-search shimmer); grass uses a single-tap shadow test.
 - **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
@@ -107,13 +114,15 @@ Why two cores:
   Cloud shadows project the sky's cloud noise onto the ground.
 - **Sun & time**: Blood's `sun_for` drives a full **solar arc** across the time slider (4h–21h): low warm dawn,
   high noon, low dusk with rotating azimuth (east to west), driving lighting, sky, shadows, water glint and the
-  dusk lamp/window glow.
-- **Effects**: instanced billboard **chimney smoke** rises and drifts from every cottage/longhouse with soft noise
-  puffs, lit by sun/sky and fogged; additive **lantern and lighthouse glow halos** fade in as the sun drops; birds
-  flock above the valleys; wind sways grass and foliage.
+  dusk lamp/window glow. Sky ambient is lifted with the horizon and sun colour so shaded plaster stays readable.
+- **Effects**: instanced billboard **chimney smoke** rises and drifts from every cottage/longhouse, eroded by a detail
+  layer into ragged wisps lit by sun/sky and fogged; additive **lantern and lighthouse glow halos** fade in as the sun
+  drops; the Blood flock mixes **swifts, gulls and soaring raptors** wheeling over the main village, with glide cycles,
+  flutter bursts, nose pitch and species colours; wind sways grass and foliage with per-card flutter.
 - **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
-  chain, 5-tap radial sun-shaft march toward the sun's screen position, ACES filmic tonemap, cool-shadow /
+  chain (bright pass energy clamped, bloom soft-capped before compositing), 6-step radial sun-shaft march toward the
+  sun's screen position that turns off when depth at the sun is occluded, gentle in-scatter volume fog, ACES tonemap, cool-shadow /
   warm-highlight grade with contrast S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans
   edges and upscales the internal render target to the fixed-size canvas.
 - **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; three index slices per chunk (vertex stride 1/2/4)
@@ -127,7 +136,8 @@ Why two cores:
   far LODs past ~135 m (tower 220 m, lighthouse 250 m), bushes past 95 m, small props (well 130 m, fence 115 m,
   lantern 165 m, crates 115 m, grass tufts 150 m) are dropped entirely past their kind distance, and buildings
   beyond 420–460 m or inside the reflection pass beyond 150 m are skipped.
-- **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
+- **Live Blood runtime**: each frame calls into WASM for the mixed-species boid flock (140 birds around the main village,
+  streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
 - **Visibility & culling**: fully submerged seabed chunks (>1 m deep) are skipped in every pass, and lanes are
   routed between settlements by a terrain-cost search so roads follow low ground. A conservative terrain-horizon occlusion test (64-bin angular horizon built from
