@@ -8,7 +8,7 @@
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.25-ff5a3c?style=for-the-badge&logo=rust&logoColor=white)](#blood-is-the-brain)
 [![WebGL2](https://img.shields.io/badge/WebGL2-PBR%20Retina-38bdf8?style=for-the-badge&logo=webgl2&logoColor=white)](#retina-is-the-retina)
-[![Tests](https://img.shields.io/badge/tests-37%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
+[![Tests](https://img.shields.io/badge/tests-40%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
 [![Assets](https://img.shields.io/badge/textures-CC0%20Poly%20Haven-f59e0b?style=for-the-badge)](#assets--credits)
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
@@ -24,9 +24,10 @@
 **VESPERA** is a complete, original, from-scratch game engine experiment. Its simulation core is written in
 Blood (a deterministic systems language) and compiled to WebAssembly; its renderer is a raw
 WebGL2 pipeline with no third-party 3D libraries. The Blood side grows worlds, carves rivers, grades village pads,
-scatters forests and settlements, runs physics/flocking/sun/wind at a fixed 60 Hz, and streams typed buffers straight
-to the GPU. The GPU side paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog,
-cinematic post-processing and an engineered visibility stack.
+scatters forests and settlements, runs physics/flocking/sun/wind and a full gameplay layer (interaction, inventory,
+bounty quests, slime melee combat) at a fixed 60 Hz, and streams typed buffers straight to the GPU. The GPU side
+paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog, cinematic post-processing and
+an engineered visibility stack.
 
 **Geometry, worlds and details are generated procedurally** — every tree, house, roof, chimney, cloud, drop of water,
 snowflake and star is built by code at startup. A **CC0 PBR texture pack** from
@@ -73,6 +74,10 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 <tr>
 <td><img src="docs/media/hud-stats.webp" alt="In-engine HUD over the dusk village showing frame rate, resolution scale, triangle and draw-call counts and Blood tick time" /></td>
 <td><img src="docs/media/hero-island-sun.webp" alt="Poster frame from the animated island-sun hero: the sun low beside the forested peak with a bright water-reflection path leading toward the camera" /></td>
+</tr>
+<tr>
+<td><img src="docs/media/gameplay-village.webp" alt="Walk-mode gameplay HUD: village bounty board, vitality bar and herb/tonic/ember slots, interaction prompt at a marsh herb clump beside the well" /></td>
+<td><img src="docs/media/gameplay-slime.webp" alt="A bramble slime in a sunlit alpine meadow, a glossy moss-green blob with glowing ember eyes" /></td>
 </tr>
 </table>
 
@@ -148,7 +153,12 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 - **Road mask** (513² RGBA) is built from the Blood sites in JS: terrain-cost-routed lanes between villages, short
   lanes toward the shore, and cobbled village plazas.
 - **Live runtime** (fixed 60 Hz): 140-bird three-species flocking around the main village, first-person player
-  physics against the heightfield, solar arc and wind; all streamed to the GPU every frame.
+  physics against the heightfield, solar arc, wind and the gameplay layer; all streamed to the GPU every frame.
+- **Gameplay layer** (`gameplay/`, deterministic Blood): 24 harvestable marsh-herb clumps around the plaza wells,
+  bramble slimes in a home ring around every settlement, supply crates, restorative wells and a hall bounty board;
+  3-slot inventory (Marsh Herb, Tonic, Wisp Ember), a three-stage village bounty chain that rewinds into a new loop,
+  melee combat with hit flash/knockback/respawn, player damage/death/respawn and a full HUD. All rules run inside
+  the fixed 60 Hz WASM tick — the renderer only reads the typed state arrays.
 
 ### Rendering (retina — raw WebGL2)
 - **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map at multiple scales, **16 CC0 Poly Haven
@@ -204,6 +214,25 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   canvas backing store with FXAA upscale, one free `?gpu=1` GPU timer and `?res=1` full-resolution pin. The desktop
   launcher keeps browser vsync on (disabling it causes partial-frame tears on macOS).
 
+### Gameplay (Blood truth + retina HUD)
+- **Interaction**: walk up to a herb clump, supply crate, well or the hall bounty board and press `E`. Herbs are 24
+  deterministic clumps in a ring around the three plaza wells; each settlement crate gives one Tonic once; wells
+  restore vitality to full; the hall board posts a new bounty loop after the chain is cleared, regrowing herbs and
+  crates while keeping upgrades and bag contents.
+- **Inventory & quests**: three bag slots — **Marsh Herb** (+12 vitality on use, max 9), **Tonic** (+45 vitality,
+  max 3) and **Wisp Ember** (slime loot, max 9). Bounty chain: gather 3 herbs (+1 Tonic) → cleanse 3 bramble slimes
+  (+1 Tonic) → draw from the village well (+25 max vitality). Score, loop count and progress live in Blood state.
+- **Combat prototype**: five **bramble slimes** per settlement (60 HP) hover around a home ring, aggro within 9.5 m,
+  chase, hit for 7 damage on a 1.8 s cooldown and leash back home; two melee swings (3 m reach, cone check, 0.42 s
+  cooldown) fell one, dropping a Wisp Ember, and it respawns 24 s later. Slimes are instanced wobbling glossy blobs
+  with ember eyes, hit flash and a squash/bob vertex deformation; they are dynamic prop buckets (kinds 29/30) drawn
+  by the existing prop shader with no shadow-cache invalidation. Player death shows a death card and wakes beside the
+  plaza well after 2.5 s.
+- **HUD & feel**: mission card, vitality bar, highlighted item slots with inline SVG glyphs, target/combat crosshair
+  states, interaction prompt, toasts, hit marker, slash sweep, hurt vignette and death overlay; the gameplay HUD only
+  appears in Walk mode. Everything is DOM/CSS over the canvas (no `backdrop-filter`) and keyboard-first, with a
+  deterministic `gameplay` test suite covering quests, inventory caps, enemy AI, damage, death and respawn.
+
 ### Visibility & performance engineering
 | Technique | What it saves |
 |---|---|
@@ -257,7 +286,8 @@ the Blood runtime tick stays around **0.1–0.2 ms** with 6,029 props in Misty M
 │                                                                                            │
 │  world:  f32 noise → heightfield → rivers → village pads → scatter → presets               │
 │  runtime: 60 Hz flock + player physics + solar arc + wind                                  │
-│  bridge:  @export world_generate / height_at / preset_info / sites / boids / player / sun  │
+│  gameplay: interaction + inventory + bounty quests + slime combat (state/nodes/enemies)    │
+│  bridge:  @export world / runtime / gameplay (state, nodes, enemies, step, attack, act)    │
 └───────────────────────────────────────────┬────────────────────────────────────────────────┘
                                             │ typed buffers in WASM linear memory
 ┌───────────────────────────────────────────▼────────────────────────────────────────────────┐
@@ -288,8 +318,9 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for internals and **[AGENTS.md](AGENT
 | `render` | Blood | Q8 camera/projection, Gouraud frame, primitives, 5×7 vector font |
 | `world` | Blood | Terrain, rivers, settlement sites, presets, scatter, biomes |
 | `runtime` | Blood | Live 60 Hz flocking, player physics, solar arc, wind |
-| `bridge` | Blood | WASM exports for world + runtime |
-| `retina` | WebGL2 / JS | GPU backend: terrain, props, water, sky, FX, post, HUD |
+| `gameplay` | Blood | Interaction, 3-slot inventory, bounty quests, bramble-slime combat, HUD state |
+| `bridge` | Blood | WASM exports for world + runtime + gameplay |
+| `retina` | WebGL2 / JS | GPU backend: terrain, props, water, sky, FX, post, HUD, gameplay UI |
 | `studio` | Blood | Native `pkg/ui` host + vector showcase scene |
 
 ---
@@ -326,19 +357,21 @@ are independent and can run side by side during development.
 ### Controls
 - **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
 - **Cinematic** — automatic orbit camera with focus-pull DOF
-- **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`
+- **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`; `E` interact,
+  `F` or left click attack, `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember)
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
 - Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`
-- Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion helpers
+- Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion/player/teleport helpers plus
+  `game()` (state, enemies, nodes, current interaction target)
 
 ---
 
 ## Blood is the brain
 
 The simulation core is ordinary Blood (not a custom runtime): fixed-point Q8 math and integer hashing in
-`math`/`sim`/`physics`/`ecs` it is property-tested (`37` tests), and the world/runtime code is compiled by the
+`math`/`sim`/`physics`/`ecs` it is property-tested (`40` tests), and the world/runtime/gameplay code is compiled by the
 standard Blood compiler to a WebAssembly cdylib. The bridge exposes bounds-checked slices so the backend cannot read
 or write out of range.
 
@@ -351,7 +384,7 @@ pub fn sites(preset_id: i64, seed: u64, mut out: [f32]) -> u64 { ... }
 
 ```sh
 make check   # blood check
-make test    # 37 tests — math, ECS, sim, physics, particles, render, world property tests, runtime
+make test    # 40 tests — math, ECS, sim, physics, particles, render, world property tests, runtime, gameplay
 make lint    # 0 findings
 ```
 
@@ -376,11 +409,12 @@ make lint    # 0 findings
 This is a serious, complete engine foundation and a genuinely playable world showcase — not a finished AAA title.
 It already delivers deterministic procedural worlds, clustered forests and plains, a full swamp realm, villages,
 roads, rivers, snow, deserts, wildflowers, a solar day cycle, horizon-accurate low sun, dusk lighting, water
-reflections, effects, an animated sunset-over-water hero and 60–120 fps at full resolution.
+reflections, effects, an animated sunset-over-water hero, a deterministic gameplay loop (herb gathering, bounties,
+bramble-slime melee combat) and 60–120 fps at full resolution.
 The art direction is **stylised-realistic procedural with real CC0 PBR materials**: trees, rocks, buildings, birds and
 props are still original generated geometry and painted sprites, so it is not photoreal AAA. Reaching that last mile
-needs hero meshes, 4K texture sets, rigged characters, animation, audio, gameplay systems and netcode — the dual-core
-split is designed so each can be added without touching the simulation or renderer core.
+needs hero meshes, 4K texture sets, rigged characters, skeletal animation, audio, deeper quests/NPCs and netcode — the
+dual-core split is designed so each can be added without touching the simulation or renderer core.
 
 ## Roadmap
 - [ ] Cascaded sun shadows + screen-space global illumination / reflections for buildings
@@ -390,7 +424,7 @@ split is designed so each can be added without touching the simulation or render
 - [x] Forest/plains clustering, Misty Mire swamp realm, understory props, world-fixed grass and feathered birds
 - [x] Moving-sun timelapse in the tour GIF
 - [ ] Weather system (rain, wet surfaces, snow accumulation over time)
-- [ ] Gameplay layer: interaction, inventory, quests, combat prototype
+- [x] Gameplay layer: interaction, inventory, quests, combat prototype
 - [ ] Headless deterministic replay + netcode transport
 
 ## Contributing

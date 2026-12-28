@@ -7,7 +7,8 @@
 │  math → ecs → sim → physics → particles → render   (deterministic organs, property-tested) │
 │                                                                                            │
 │  world:  f32 noise → terrain heightfield → splat rules → deterministic scatter → presets   │
-│  bridge: @export vespera_world_generate / vespera_height_at / vespera_preset_info / sites  │
+│  runtime: boids + player physics + sun/wind · gameplay: interaction/inventory/quests/combat │
+│  bridge: @export world / runtime / gameplay typed buffers (state, nodes, enemies, actions)  │
 └───────────────────────────────────────────┬────────────────────────────────────────────────┘
                                             │ typed buffers in WASM linear memory
 ┌───────────────────────────────────────────▼────────────────────────────────────────────────┐
@@ -32,6 +33,9 @@ Why two cores:
   Replays are byte-identical.
 - World generation (`world`): deterministic f32 noise on the integer hash from `math`; a seed fully defines terrain
   and every scattered prop. No external files or random state.
+- Gameplay (`gameplay`): fixed 60 Hz deterministic rules over flat f32 state/enemy/node buffers — harvest masks,
+  inventory, bounty stages, melee cone hits, slime chase/leash/attack cooldowns, player damage/death/respawn timers.
+  Same inputs + dt sequence produce identical state, enemy positions and quest progress on every run.
 - Presentation (`render`, `retina`): floating point, screen space, resolution-dependent. Never feeds back into
   simulation.
 
@@ -70,6 +74,37 @@ Why two cores:
 4. **Bridge** (`bridge/api.blood`): writes the 513² heightfield and instance buffer into JS-owned memory
    (bounds-checked Blood slices), returns the instance count; preset info written as 35 f32 words; `vespera_sites`
    returns the three `(x, z, pad_height, pad_radius)` site records.
+
+## Gameplay pipeline (Blood → HUD/props)
+
+- **Package** `gameplay/` (added to the workspace and bridge deps): pure functions over bounds-checked slices, no
+  wall-clock or DOM access. Exports in `bridge/gameplay_api.blood`:
+  `vespera_game_init`, `vespera_game_nodes`, `vespera_game_enemies_init`, `vespera_game_step`, `vespera_game_attack`,
+  `vespera_game_gather`, `vespera_game_select`, `vespera_game_use`, `vespera_game_interact`.
+- **State** (`STATE_WORDS` 32 f32): `hp, max_hp, selected_slot, attack_cd, hurt_flash, swing, alive, respawn_timer,
+  herb_count, tonic_count, ember_count, quest_index (0 herbs/1 slimes/2 well/3 done), quest_progress, quest_loop, kills,
+  herbs_total, crates_opened, wells_used, elapsed_s, harvested_mask (24 bits), crate_mask (3 bits), score`.
+- **Nodes** (`NODE_WORDS` 6): 8 herb clumps per settlement (`24` total) placed in a deterministic ring around each
+  plaza well (`2.55–3.4 m`), clear of houses/fences; `gather` flips the node bit, adds a Herb, advances bounty 0 and
+  rewards a Tonic. **Crates** (`kind 13`) give one Tonic per site once; **wells** (`kind 10`) full-heal and turn in
+  bounty 2 for `+25 max HP`; the **hall board** (`kind 8`, site 0) takes priority near the hall wall and posts a new
+  bounty loop, resetting herb/crate masks while keeping upgrades/bag.
+- **Enemies** (`ENEMY_WORDS` 12): 5 bramble slimes per settlement (`15` total) with deterministic home rings at
+  `15.15–15.7 m` (`SLIME_HP 60`). AI: aggro inside `9.5 m` with a `22 m` leash, chase at `2.7 m/s`, stop at `1.65 m`,
+  strike for `7` damage on a `1.8 s` cooldown, soft-separate from packmates and respawn `24 s` after death. Player
+  melee (`attack`) has a `0.42 s` cooldown, `3.0 m` reach, facing cone (`dot > 0.15` or `<1.5 m`), `34` damage,
+  knockback and `0.22 s` hit flash; kills drop a Wisp Ember.
+- **Renderer integration**: `makeGameplayBucket` creates two dynamic prop buckets appended to `scene.props`:
+  kind 29 herb cards (material 31: procedural serrated leaves + tiny pale blossoms) and kind 30 slime blobs
+  (material 32: glossy moss body + ember-eye vertices marked by `uv.x = 1`, hit-flash in `iParams.z`/`vAux`, bob and
+  squash in `VS_PROPS`). `syncGameplayProps()` rewrites compact instance arrays each frame from Blood state (no
+  WASM allocation, no shadow-cache invalidation since both buckets have `shadow: false`). `stepSim` runs
+  `vespera_game_step` in the fixed 60 Hz tick, gates movement while dead and respawns the player on the plaza spawn
+  when Blood returns the respawn event. HUD updates are throttled to ~11 Hz; interaction/crosshair updates run per
+  frame. `?notex=1` only disables the Poly Haven arrays — gameplay props are procedural and work identically.
+- **HUD**: DOM/CSS overlay inside `.hud` (so existing HUD-hide tooling covers it): quest card, vitality bar, 3 item
+  slots, crosshair target/combat rings, prompt, toast, hit marker, SVG slash sweep, hurt vignette and death card.
+  Shown only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
 
 ## Retina renderer (WebGL2)
 
@@ -186,9 +221,11 @@ Why two cores:
   far LODs past ~135 m (tower 220 m, lighthouse 250 m), bushes past 95 m, small props (well 130 m, fence 115 m,
   lantern 165 m, crates 115 m, grass tufts 150 m) are dropped entirely past their kind distance, and buildings
   beyond 420–460 m or inside the reflection pass beyond 150 m are skipped.
-- **Live Blood runtime**: each frame calls into WASM for the mixed-species boid flock (140 birds around the main village,
-  streamed to an instanced GPU buffer),
-  player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
+- **Live Blood runtime**: each fixed 60 Hz tick calls into WASM for the mixed-species boid flock (140 birds around the
+  main village, streamed to an instanced GPU buffer), player physics (Walk mode camera), sun/wind and the gameplay
+  layer (interaction, inventory, bounties, slime AI/combat); the renderer only compacts gameplay state into two
+  dynamic prop buckets and updates the DOM HUD. The full Blood tick is typically 0.4–1.5 ms on an M3 Pro including
+  world queries; gameplay itself adds 15 slimes + 24 herb nodes per tick.
 - **Visibility & culling**: fully submerged seabed chunks (>1 m deep) are skipped in every pass, and lanes are
   routed between settlements by a terrain-cost search so roads follow low ground. A conservative terrain-horizon occlusion test (64-bin angular horizon built from
   radial heightfield rings; a chunk/prop is culled only when the minimum horizon across its whole azimuth span
@@ -225,8 +262,10 @@ Why two cores:
   props come from the preset descriptor.
 - **New prop kind**: add geometry in `retina/renderer.js` `buildPropGeos()`, metadata in `PROP_META`, collider/lamps
   in `rebuildScene()` and scatter rules in `world/scatter.blood`.
-- **Gameplay**: add a Blood package that imports `math/ecs/sim/physics`, compile with the bridge, export a
-  `vespera_tick(input)` entry; the retina loop calls it in the fixed-step accumulator.
+- **Gameplay**: extend `gameplay/gameplay.blood` and `bridge/gameplay_api.blood`, keeping all rules in Blood and
+  adding matching assertions in `gameplay/gameplay_tests.blood`. New interactables only need an entry in
+  `scene.gameplay.interactables` and a prompt/label branch in `findGameTarget`; new enemy/item behaviours belong in
+  the fixed `vespera_game_step` tick, never in renderer-only code. HUD elements live in `retina/index.html`.
 - **Author art pipeline**: replace procedural shader details with sampled albedo/normal/roughness maps fed as
   textures — the PBR lighting model already consumes roughness and normal.
 

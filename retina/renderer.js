@@ -618,7 +618,7 @@ uniform mat4 uViewProj, uLightVP;
 uniform float uTime;
 out vec3 vPos, vNormal;
 out vec4 vShadow;
-out float vMat, vVar, vLocalY;
+out float vMat, vVar, vLocalY, vAux;
 out vec2 vUv;
 out vec3 vLeafN, vLocal, vLocalN;
 void main(){
@@ -649,8 +649,16 @@ void main(){
     lp.y -= abs(fl) * fk * 0.50;
     lp.z += cos(uTime * 3.9 + aUv.x * 4.0 + iPos.z) * fk * 0.55;
   }
+  if (m > 31.5 && m < 32.5) {
+    // Bramble slimes float, breathe and squash for a living silhouette.
+    float wob = sin(uTime * 2.6 + iPos.x * 1.7 + iPos.z * 1.3);
+    lp.y += 0.18 + 0.05 * wob;
+    lp.xz *= 1.0 + 0.045 * sin(uTime * 2.1 + iPos.z + iPos.x);
+    lp.y *= 1.0 - 0.06 * wob;
+  }
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
+  vAux = iParams.z;
   vUv = aUv;
   if (m > 29.5 && m < 30.5) vUv = vec2((floor(fract(variation * 9.71) * 2.999) + clamp(aUv.x, 0.015, 0.985)) / 3.0, aUv.y);
   vLeafN = normalize(lnLeaf); vLocal = aPos; vLocalN = normalize(aNormal);
@@ -694,7 +702,7 @@ precision highp float;
 precision highp sampler2DArray;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
-in float vMat, vVar, vLocalY;
+in float vMat, vVar, vLocalY, vAux;
 in vec2 vUv;
 in vec3 vLeafN, vLocal, vLocalN;
 out vec4 o;
@@ -760,7 +768,7 @@ void main(){
   vec3 emit = vec3(0.0);
   float heightM = 0.0;
   bool bumpy = false;
-  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30);
+  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30 || m == 31);
   vec3 bp = vPos;
   vec2 gMatUv = vec2(0.0);
   float gMatLayer = 0.0, gMatK = 0.0;
@@ -1036,6 +1044,49 @@ void main(){
     albedo = tint * (0.17 + 1.12 * lr) * mix(vec3(1.0), tx.rgb / lr, 0.18) * (0.84 + 0.30 * vVar) * mix(0.66, 1.04, smoothstep(0.0, 0.58, hgt));
     if (uSwamp > 0.5) albedo *= vec3(0.78, 0.88, 0.70);
     rough = 0.92;
+  } else if (m == 31) { // marsh herb clump: slender serrated leaves + tiny pale blossoms
+    float h = 1.0 - vUv.y;
+    float x = vUv.x - 0.5;
+    float mask = 0.0;
+    float blossom = 0.0;
+    float tone = 0.0;
+    for (int i = 0; i < 5; i++) {
+      float fi = (float(i) - 2.0) * 0.5;
+      float len = 0.70 + 0.18 * (1.0 - abs(fi)) + 0.06 * sin(vVar * 15.0 + float(i) * 2.3);
+      float t = clamp(h / len, 0.0, 1.0);
+      float bend = fi * 0.34 * t * t + fi * 0.04;
+      float w = 0.070 * sin(3.14159265 * t) * (0.70 + 0.30 * sin(t * 30.0 + vVar * 7.0));
+      float lf = smoothstep(w, w * 0.30, abs(x - bend)) * step(h, len);
+      if (lf > mask) { mask = lf; tone = t; }
+      if (i == 0 || i == 4) {
+        float bl = length(vec2((x - fi * 0.34) * 1.6, h - len - 0.02));
+        blossom = max(blossom, smoothstep(0.034, 0.012, bl));
+      }
+    }
+    if (mask < 0.38 && blossom < 0.38) discard;
+    vec3 leafC = mix(vec3(0.026, 0.058, 0.028), vec3(0.082, 0.158, 0.062), clamp(tone, 0.0, 1.0));
+    float vein = vnoise(vec2(vUv.x * 14.0, h * 7.0) + vVar * 6.0);
+    vec3 petal = vec3(0.88, 0.82, 0.62);
+    albedo = mix(leafC * (0.84 + 0.32 * vein), petal, blossom);
+    rough = mix(0.88, 0.58, blossom);
+    emit = vec3(0.62, 0.48, 0.24) * blossom * (0.22 + 0.18 * uGlow);
+  } else if (m == 32) { // bramble slime: glossy moss body with ember eyes (uv.x = 1 marks eyes)
+    float spots = vnoise(vLocal.xz * 5.5 + vVar * 9.0 + vLocal.y * 2.5);
+    float core = smoothstep(0.05, 0.8, vLocal.y);
+    vec3 bodyC = mix(vec3(0.030, 0.082, 0.046), vec3(0.15, 0.33, 0.13), spots * 0.75 + core * 0.35);
+    bodyC *= mix(0.70, 1.0, smoothstep(-0.25, 0.35, vLocal.y));
+    albedo = bodyC;
+    rough = 0.24;
+    if (vUv.x > 0.5) {
+      albedo = vec3(1.0, 0.66, 0.20);
+      rough = 0.16;
+      emit = vec3(1.75, 0.72, 0.14);
+    }
+    float flash = clamp(vAux, 0.0, 1.0);
+    albedo = mix(albedo, vec3(1.0, 0.92, 0.78), flash * 0.78);
+    emit += vec3(1.0, 0.85, 0.6) * flash * 0.55;
+    heightM = spots * 0.012;
+    bumpy = true;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
@@ -1058,6 +1109,7 @@ void main(){
   if (m == 9 || m == 12) snowW *= 0.12;
   if (m == 19 || m == 20) snowW *= 0.22;
   if (m == 18) snowW *= 1.1;
+  if (m == 31 || m == 32) snowW *= 0.15;
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
 
@@ -1072,7 +1124,7 @@ void main(){
     float outer = smoothstep(0.18, 2.30, rCan);
     float heightT = smoothstep(0.4, 7.0, vLocalY);
     float aoF;
-    if (m == 17 || m == 19 || m == 30) aoF = mix(0.78, 1.04, smoothstep(0.0, 1.4, vLocalY));
+    if (m == 17 || m == 19 || m == 30 || m == 31) aoF = mix(0.78, 1.04, smoothstep(0.0, 1.4, vLocalY));
     else if (m == 21) aoF = mix(0.68, 1.02, smoothstep(0.05, 0.95, vLocalY));
     else if (m == 15 || m == 16) aoF = 0.82;
     else aoF = mix(0.52, 1.0, outer) * mix(0.70, 1.0, heightT);
@@ -2024,7 +2076,13 @@ function cloudShadowAt(p) {
 let GRID = 513;
 let wasm = null;
 const BOIDS_N = 140;
+const GAME_STATE_WORDS = 32;
+const GAME_ENEMY_WORDS = 12;
+const GAME_NODE_WORDS = 6;
+const GAME_MAX_ENEMIES = 15;
+const GAME_MAX_NODES = 24;
 let boidsPtr = 0, playerPtr = 0, inputPtr = 0, sunOutPtr = 0, windOutPtr = 0;
+let gameStatePtr = 0, gameEnemiesPtr = 0, gameNodesPtr = 0;
 function f32view(ptr, len) { return new Float32Array(wasm.memory.buffer, ptr, len); }
 let world = null; // { heights, store, info, instances }
 
@@ -2039,6 +2097,9 @@ async function initWasm() {
   inputPtr = wasm.blood_alloc(8 * 4, 16);
   sunOutPtr = wasm.blood_alloc(8 * 4, 16);
   windOutPtr = wasm.blood_alloc(8 * 4, 16);
+  gameStatePtr = wasm.blood_alloc(GAME_STATE_WORDS * 4, 16);
+  gameEnemiesPtr = wasm.blood_alloc(GAME_MAX_ENEMIES * GAME_ENEMY_WORDS * 4, 16);
+  gameNodesPtr = wasm.blood_alloc(GAME_MAX_NODES * GAME_NODE_WORDS * 4, 16);
   f32view(sunOutPtr, 8).set([30, 0, 0, 0, 0, 0, 0, 0]);
 }
 
@@ -2837,6 +2898,31 @@ function buildPropGeos() {
     pushQuad(g, [-tx * 0.24, 0.0, -tz * 0.24], [tx * 0.24, 0.0, tz * 0.24], [tx * 0.47, 0.64, tz * 0.47], [-tx * 0.47, 0.64, -tz * 0.47], 30, [0.015, 1], [0.985, 1], [0.985, 0], [0.015, 0]);
   }
   geos[28] = makeGeo(g);
+
+  // --- Gameplay herb node (kind 29): three crossed leafy cards, procedural blossom silhouette in FS ---
+  g = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI + 0.15; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.38, 0.0, -tz * 0.38], [tx * 0.38, 0.0, tz * 0.38], [tx * 0.38, 0.60, tz * 0.38], [-tx * 0.38, 0.60, -tz * 0.38], 31, [0, 1], [1, 1], [1, 0], [0, 0]);
+  }
+  geos[29] = makeGeo(g);
+
+  // --- Bramble slime (kind 30): blob body + two ember eyes; uv.x = 1 marks eye vertices ---
+  g = [];
+  const bodyStart = g.length;
+  icosphereSmoothGeo(g, 0.62, 32, 2, 0.07, 3.2);
+  for (let i = bodyStart; i < g.length; i += 9) { g[i + 7] = 0; g[i + 8] = 0; }
+  const eye = (cx, cy, cz, r) => {
+    const start = g.length;
+    icosphereSmoothGeo(g, r, 32, 1, 0.0, 1.0);
+    for (let i = start; i < g.length; i += 9) {
+      g[i] += cx; g[i + 1] += cy; g[i + 2] += cz;
+      g[i + 7] = 1; g[i + 8] = 1;
+    }
+  };
+  eye(-0.17, 0.33, 0.60, 0.115);
+  eye(0.17, 0.33, 0.60, 0.115);
+  geos[30] = makeGeo(g);
   return geos;
 }
 
@@ -3246,6 +3332,8 @@ const PROP_META = {
   26: { low: 0, lowDist: 0, cy: 0.52, r: 1.1, top: 1.15, shadow: false, maxDist: 95 },
   27: { low: 0, lowDist: 0, cy: 0.42, r: 2.0, top: 1.15, shadow: true, maxDist: 115 },
   28: { low: 0, lowDist: 0, cy: 0.30, r: 0.68, top: 0.70, shadow: false, maxDist: 52 },
+  29: { low: 0, lowDist: 0, cy: 0.32, r: 0.52, top: 0.72, shadow: false, maxDist: 85 },
+  30: { low: 0, lowDist: 0, cy: 0.50, r: 0.85, top: 1.05, shadow: false, maxDist: 150 },
 };
 const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27, 28]);
 function buildInstanceVAOs(instances, count) {
@@ -4325,6 +4413,316 @@ function render(time) {
   if (gpuQuery) { gl.endQuery(timerExt.TIME_ELAPSED_EXT); gpuPending = gpuQuery; gpuQuery = null; }
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Blood gameplay layer: HUD, interaction, inventory, quests and melee combat
+// ---------------------------------------------------------------------------------------------
+let gameTarget = null;
+let hudLast = 0, toastTimer = 0, hitTimer = 0;
+const QUEST_ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+
+function gameState() { return f32view(gameStatePtr, GAME_STATE_WORDS); }
+function gameEnemiesView() { return scene && scene.gameplay ? f32view(gameEnemiesPtr, scene.gameplay.enemyCount * GAME_ENEMY_WORDS) : null; }
+function gameNodesView() { return scene && scene.gameplay ? f32view(gameNodesPtr, scene.gameplay.nodeCount * GAME_NODE_WORDS) : null; }
+
+function makeGameplayBucket(kind, cap) {
+  const meta = PROP_META[kind];
+  const geo = propGeos[kind];
+  const buf = dynamicInstBuffer(cap);
+  const high = { vao: makeInstVAO(geo, buf), buf, verts: geo.length / 9, tmp: new Float32Array(cap * 7) };
+  return { kind, inst: new Float32Array(cap * 7), n: 0, high, low: null, meta };
+}
+
+function syncGameplayProps() {
+  if (!scene || !scene.gameplay || !wasm) return;
+  const gp = scene.gameplay;
+  const st = gameState();
+  const nd = f32view(gameNodesPtr, gp.nodeCount * GAME_NODE_WORDS);
+  const en = f32view(gameEnemiesPtr, gp.enemyCount * GAME_ENEMY_WORDS);
+  const hb = gp.herbBucket;
+  const mask = Math.trunc(st[19]);
+  let hn = 0;
+  for (let i = 0; i < gp.nodeCount; i++) {
+    if (mask & (1 << i)) continue;
+    const o = i * GAME_NODE_WORDS, b = hn * 7;
+    const variant = nd[o + 4];
+    hb.inst[b] = nd[o]; hb.inst[b + 1] = nd[o + 1]; hb.inst[b + 2] = nd[o + 2];
+    hb.inst[b + 3] = 0.82 + variant * 0.30;
+    hb.inst[b + 4] = variant * 6.2831853;
+    hb.inst[b + 5] = 0;
+    hb.inst[b + 6] = variant;
+    hn++;
+  }
+  hb.n = hn;
+  const sb = gp.slimeBucket;
+  let sn = 0;
+  for (let i = 0; i < gp.enemyCount; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    const b = sn * 7;
+    const variant = en[o + 11];
+    sb.inst[b] = en[o]; sb.inst[b + 1] = en[o + 1]; sb.inst[b + 2] = en[o + 2];
+    sb.inst[b + 3] = 0.78 + variant * 0.20;
+    sb.inst[b + 4] = en[o + 3];
+    sb.inst[b + 5] = Math.min(1, Math.max(0, en[o + 7] / 0.22));
+    sb.inst[b + 6] = variant;
+    sn++;
+  }
+  sb.n = sn;
+}
+
+function showToast(msg, cls = '') {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast show' + (cls ? ' ' + cls : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast' + (cls ? ' ' + cls : ''); }, 2400);
+}
+
+function flashHit(kill) {
+  const el = document.getElementById('hitmark');
+  if (!el) return;
+  el.classList.remove('show', 'kill');
+  void el.offsetWidth;
+  el.classList.add('show');
+  if (kill) el.classList.add('kill');
+  clearTimeout(hitTimer);
+  hitTimer = setTimeout(() => el.classList.remove('show', 'kill'), 190);
+}
+
+function playSlash() {
+  const el = document.getElementById('slash');
+  if (!el) return;
+  el.classList.remove('swing');
+  void el.offsetWidth;
+  el.classList.add('swing');
+}
+
+function checkQuestProgress(prevQ, prevLoop) {
+  const st = gameState();
+  const q = Math.round(st[11]), loop = Math.round(st[13]);
+  if (loop > prevLoop) { showToast('New bounty posted · herbs and crates refreshed', 'gold'); return; }
+  if (q > prevQ) {
+    if (q === 1) showToast('Bounty complete · +1 tonic', 'good');
+    else if (q === 2) showToast('Bramble slimes cleared · +1 tonic', 'good');
+    else if (q === 3) showToast('All bounties complete · +25 max vitality', 'gold');
+  }
+}
+
+function findGameTarget() {
+  if (!scene || !scene.gameplay || cam.mode !== 'walk' || !wasm) return null;
+  const st = gameState();
+  if (st[6] < 0.5) return null;
+  const px = playerCur[0], pz = playerCur[2];
+  const q = Math.round(st[11]);
+  // The hall board takes priority at the hall wall/door (its centre is far from the door sill),
+  // even when a herb clump by the well is technically a little closer.
+  if (q === 3) {
+    for (const c of scene.gameplay.interactables) {
+      if (c.kind !== 8) continue;
+      if (Math.hypot(c.x - px, c.z - pz) < 3.85) return { kind: 'hall', id: 0, label: 'Read bounty board · post a new bounty' };
+    }
+  }
+  let best = null, bestD = 1e9;
+  const nd = gameNodesView();
+  const mask = Math.trunc(st[19]);
+  for (let i = 0; i < scene.gameplay.nodeCount; i++) {
+    if (mask & (1 << i)) continue;
+    const o = i * GAME_NODE_WORDS;
+    const d = Math.hypot(nd[o] - px, nd[o + 2] - pz);
+    if (d < 2.55 && d < bestD) { bestD = d; best = { kind: 'herb', id: i, label: 'Gather marsh herb' }; }
+  }
+  const crateMask = Math.trunc(st[20]);
+  for (const c of scene.gameplay.interactables) {
+    const d = Math.hypot(c.x - px, c.z - pz);
+    if (c.kind === 13) {
+      if (d < 2.55 && d < bestD && !(crateMask & (1 << c.site))) {
+        bestD = d; best = { kind: 'crate', id: c.site, label: 'Search supply crate' };
+      }
+    } else if (c.kind === 10) {
+      if (d < 3.2 && d < bestD) {
+        let label = 'Draw water from the well';
+        if (q === 2) label = 'Draw from the well · turn in bounty';
+        else if (st[0] < st[1] - 0.5) label = 'Draw water · restore vitality';
+        bestD = d; best = { kind: 'well', id: c.site, label };
+      }
+    }
+  }
+  return best;
+}
+
+function refreshGameTarget() {
+  const el = document.getElementById('prompt');
+  const cross = document.getElementById('crosshair');
+  if (!el) return;
+  gameTarget = findGameTarget();
+  if (gameTarget) {
+    if (el.dataset.label !== gameTarget.label) {
+      document.getElementById('promptText').textContent = gameTarget.label;
+      el.dataset.label = gameTarget.label;
+    }
+    el.classList.add('show');
+  } else {
+    el.classList.remove('show');
+    el.dataset.label = '';
+  }
+  if (cross) {
+    cross.classList.toggle('target', !!gameTarget);
+    let combat = false;
+    const en = gameEnemiesView();
+    if (en && cam.mode === 'walk' && gameState()[6] > 0.5) {
+      const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+      for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+        const o = i * GAME_ENEMY_WORDS;
+        if (en[o + 6] < 0.5) continue;
+        const dx = en[o] - playerCur[0], dz = en[o + 2] - playerCur[2];
+        const d = Math.hypot(dx, dz);
+        if (d < 7.5 && d > 0.05 && (dx * fx + dz * fz) / d > 0.45) { combat = true; break; }
+      }
+    }
+    cross.classList.toggle('combat', combat);
+  }
+}
+
+function useGameTarget() {
+  if (!wasm || cam.mode !== 'walk') return;
+  refreshGameTarget();
+  if (!gameTarget) return;
+  const t = gameTarget;
+  const st = gameState();
+  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
+  if (t.kind === 'herb') {
+    const code = Number(wasm.vespera_game_gather(BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
+    if (code === 8) showToast('Herb satchel is full', 'gold');
+    else if (code === 9) showToast('Already gathered');
+    else { showToast('Marsh herb gathered', 'good'); checkQuestProgress(prevQ, prevLoop); }
+  } else if (t.kind === 'crate') {
+    const code = Number(wasm.vespera_game_interact(0n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
+    if (code === 10) showToast('Supply crate · +1 tonic', 'good');
+    else if (code === 11) showToast('Tonic pouch is full', 'gold');
+    else if (code === 12) showToast('Already searched');
+  } else if (t.kind === 'well') {
+    const code = Number(wasm.vespera_game_interact(1n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
+    if (code === 20) showToast('Well water restores vitality', 'good');
+    else if (code === 21) checkQuestProgress(prevQ, prevLoop);
+  } else if (t.kind === 'hall') {
+    Number(wasm.vespera_game_interact(2n, 0n, gameStatePtr, GAME_STATE_WORDS));
+    checkQuestProgress(prevQ, prevLoop);
+  }
+  refreshGameTarget();
+  refreshHud(true);
+}
+
+function selectGameSlot(slot) {
+  if (!wasm) return;
+  wasm.vespera_game_select(BigInt(((slot % 3) + 3) % 3), gameStatePtr, GAME_STATE_WORDS);
+  refreshHud(true);
+}
+
+function cycleGameSlot(dir) {
+  if (!wasm) return;
+  selectGameSlot(Math.round(gameState()[2]) + dir);
+}
+
+function useSelectedItem() {
+  if (!wasm || cam.mode !== 'walk') return;
+  const st = gameState();
+  if (st[6] < 0.5) return;
+  const sel = Math.round(st[2]);
+  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
+  const code = Number(wasm.vespera_game_use(gameStatePtr, GAME_STATE_WORDS));
+  if (code === 1) showToast(sel === 0 ? 'Ate a marsh herb · +12 vitality' : 'Drank a tonic · +45 vitality', 'good');
+  else if (code === 2) showToast('Already at full vitality');
+  else if (code === 3) showToast('Bag slot is empty');
+  else if (code === 4) showToast('Wisp embers are bounty loot');
+  checkQuestProgress(prevQ, prevLoop);
+  refreshHud(true);
+}
+
+function tryAttack() {
+  if (!wasm || cam.mode !== 'walk' || !scene || !scene.gameplay) return;
+  const st = gameState();
+  if (st[6] < 0.5) return;
+  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
+  const ev = Number(wasm.vespera_game_attack(gameStatePtr, GAME_STATE_WORDS, gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS,
+    BigInt(scene.gameplay.enemyCount), playerCur[0], playerCur[2], cam.yaw));
+  if (ev === 8) return;
+  playSlash();
+  if (ev & 1) {
+    flashHit((ev & 2) !== 0);
+    cam.pitch = Math.min(1.45, cam.pitch + 0.006);
+  }
+  if (ev & 2) {
+    showToast((ev & 4) ? 'Bramble slime cleansed · +1 wisp ember' : 'Bramble slime cleansed', 'good');
+    checkQuestProgress(prevQ, prevLoop);
+  }
+  refreshHud(true);
+}
+
+function refreshHud(force = false) {
+  if (!wasm || !scene) return;
+  const now = performance.now();
+  if (!force && now - hudLast < 90) return;
+  hudLast = now;
+  const st = gameState();
+  const hp = Math.max(0, Math.round(st[0])), hpMax = Math.max(1, Math.round(st[1]));
+  const pct = Math.max(0, Math.min(1, st[0] / hpMax));
+  const bar = document.getElementById('hpBar');
+  if (bar) {
+    bar.style.width = (pct * 100).toFixed(1) + '%';
+    bar.classList.toggle('low', pct < 0.34);
+    bar.classList.toggle('hurt', st[4] > 0.02);
+  }
+  const hpText = document.getElementById('hpText');
+  if (hpText) hpText.textContent = `${hp} / ${hpMax}`;
+  const counts = [Math.round(st[8]), Math.round(st[9]), Math.round(st[10])];
+  const sel = Math.round(st[2]);
+  document.querySelectorAll('#slots .slot').forEach((el) => {
+    const i = Number(el.dataset.slot);
+    el.classList.toggle('on', i === sel);
+    el.classList.toggle('zero', counts[i] <= 0);
+    const ct = el.querySelector('.ct');
+    if (ct && ct.textContent !== String(counts[i])) ct.textContent = String(counts[i]);
+  });
+  const q = Math.round(st[11]), loop = Math.round(st[13]), prog = Math.round(st[12]), score = Math.round(st[21]);
+  const roman = QUEST_ROMAN[Math.min(loop, QUEST_ROMAN.length - 1)] || String(loop + 1);
+  let kicker, title, progress, reward, frac;
+  if (q === 0) { kicker = `Village bounty · ${roman}`; title = 'Gather marsh herbs'; progress = `${prog} / 3`; reward = 'Reward · Tonic'; frac = prog / 3; }
+  else if (q === 1) { kicker = `Village bounty · ${roman}`; title = 'Clear the bramble slimes'; progress = `${prog} / 3`; reward = 'Reward · Tonic'; frac = prog / 3; }
+  else if (q === 2) { kicker = `Village bounty · ${roman}`; title = 'Draw from the village well'; progress = 'Return to the plaza'; reward = 'Reward · +25 vitality'; frac = 1; }
+  else { kicker = `Score ${score}`; title = 'Bounties complete'; progress = `Loop ${loop + 1} cleared`; reward = 'Hall board · new bounty'; frac = 1; }
+  const setText = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
+  setText('questKicker', kicker); setText('questTitle', title); setText('questProgress', progress); setText('questReward', reward);
+  const qb = document.getElementById('questBar');
+  if (qb) qb.style.width = (Math.max(0, Math.min(1, frac)) * 100).toFixed(1) + '%';
+  const hurtEl = document.getElementById('hurt');
+  if (hurtEl) hurtEl.style.opacity = String(Math.min(0.9, Math.max(0, st[4] / 0.36) * 0.78));
+  const dead = st[6] < 0.5;
+  const deathEl = document.getElementById('death');
+  if (deathEl) {
+    deathEl.classList.toggle('show', dead);
+    if (dead) setText('deathText', `Returning to the plaza in ${Math.max(0, st[7]).toFixed(1)}s…`);
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat || cam.mode !== 'walk') return;
+  if (e.code === 'KeyE') { e.preventDefault(); useGameTarget(); }
+  else if (e.code === 'KeyF') { e.preventDefault(); tryAttack(); }
+  else if (e.code === 'KeyR') { e.preventDefault(); useSelectedItem(); }
+  else if (e.code === 'Digit1') selectGameSlot(0);
+  else if (e.code === 'Digit2') selectGameSlot(1);
+  else if (e.code === 'Digit3') selectGameSlot(2);
+  else if (e.code === 'KeyQ') cycleGameSlot(1);
+});
+window.addEventListener('wheel', (e) => {
+  if (cam.mode === 'walk' && pointerLocked) { e.preventDefault(); cycleGameSlot(e.deltaY > 0 ? 1 : -1); }
+}, { passive: false });
+document.addEventListener('mousedown', (e) => {
+  if (cam.mode === 'walk' && pointerLocked && e.button === 0) { e.preventDefault(); tryAttack(); }
+});
+
 // ---------------------------------------------------------------------------------------------
 // World rebuild + HUD
 // ---------------------------------------------------------------------------------------------
@@ -4405,10 +4803,42 @@ function rebuildScene(preset, seed) {
   cineT = 0;
   cam.mode = 'cine';
   cam.pos = [0, groundAt(0, 0) + 24, 120];
+  document.body.dataset.mode = 'cine';
+  document.querySelectorAll('#modes button').forEach((c) => c.classList.toggle('on', c.dataset.mode === 'cine'));
   // Reset lighting to the preset's own time of day.
   const baseElev = world.info[4];
   sunTime = 7.2;
   wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
+  // Reset the Blood gameplay layer and gather interactables (wells, crates, hall board).
+  wasm.vespera_game_init(gameStatePtr, GAME_STATE_WORDS);
+  const gpNodeN = Number(wasm.vespera_game_nodes(BigInt(preset), BigInt(seed), gameNodesPtr, GAME_MAX_NODES * GAME_NODE_WORDS, BigInt(GAME_MAX_NODES)));
+  const gpEnemyN = Number(wasm.vespera_game_enemies_init(BigInt(preset), BigInt(seed), gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(GAME_MAX_ENEMIES)));
+  const siteOf = (x, z) => {
+    let bi = 0, bd = 1e18;
+    for (let s = 0; s < 3; s++) {
+      const dx = x - world.sites[s * 4], dz = z - world.sites[s * 4 + 1];
+      const d = dx * dx + dz * dz;
+      if (d < bd) { bd = d; bi = s; }
+    }
+    return bi;
+  };
+  const interactables = [];
+  for (let i = 0; i < world.count; i++) {
+    const o = i * 8, kind = Math.round(world.instances[o + 5]);
+    if (kind === 10 || kind === 13 || kind === 8) {
+      const ix = world.instances[o], iz = world.instances[o + 2];
+      interactables.push({ kind, x: ix, z: iz, site: siteOf(ix, iz) });
+    }
+  }
+  scene.interactables = interactables;
+  const herbBucket = makeGameplayBucket(29, GAME_MAX_NODES);
+  const slimeBucket = makeGameplayBucket(30, GAME_MAX_ENEMIES);
+  scene.props.push(herbBucket, slimeBucket);
+  scene.gameplay = { nodeCount: gpNodeN, enemyCount: gpEnemyN, herbBucket, slimeBucket, interactables };
+  gameTarget = null;
+  syncGameplayProps();
+  refreshGameTarget();
+  refreshHud(true);
   document.getElementById('worldName').textContent = PRESET_NAMES[preset] || 'REALM';
   document.getElementById('time').value = String(sunTime);
   window.VESPERA = {
@@ -4419,7 +4849,23 @@ function rebuildScene(preset, seed) {
     freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
     stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
     sun: () => sunDir.slice(),
+    player: () => playerCur.slice(),
+    teleport: (x, z, yaw) => {
+      const r = resolveCollisions(x, z);
+      const gy = groundAt(r[0], r[1]);
+      const pr = f32view(playerPtr, 8);
+      pr.set([r[0], gy, r[1], 0, 1, 0, 0, 0]);
+      playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
+      cam.pos = [r[0], gy + 1.7, r[1]];
+      if (yaw !== undefined) cam.yaw = yaw;
+    },
     boids: () => Array.from(f32view(boidsPtr, BOIDS_N * 8)),
+    game: () => ({
+      state: Array.from(f32view(gameStatePtr, GAME_STATE_WORDS)),
+      enemies: Array.from(f32view(gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS)),
+      nodes: Array.from(f32view(gameNodesPtr, GAME_MAX_NODES * GAME_NODE_WORDS)),
+      target: gameTarget ? { ...gameTarget } : null,
+    }),
   };
 }
 
@@ -4455,6 +4901,7 @@ function wireHud() {
   const modesEl = document.getElementById('modes');
   const setMode = (m) => {
     cam.mode = m;
+    document.body.dataset.mode = m;
     [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
     if (m === 'walk') {
       // Spawn on the main village plaza, facing the well and houses.
@@ -4471,7 +4918,13 @@ function wireHud() {
     } else if (m === 'fly') {
       cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
     }
-    document.getElementById('hint').textContent = m === 'cine' ? 'Cinematic camera · switch to Walk or Fly to explore' : 'Click to capture mouse · WASD move · Shift sprint · Space jump/up · Esc release';
+    const hint = document.getElementById('hint');
+    if (m === 'cine') hint.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
+    else if (m === 'walk') hint.textContent = 'Click to capture mouse · WASD move · Shift sprint · Space jump · E interact · F / Click attack · R use item · 1–3 / Q items · Esc release';
+    else hint.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+    refreshGameTarget();
+    syncGameplayProps();
+    refreshHud(true);
   };
   [...modesEl.children].forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
@@ -4570,11 +5023,13 @@ function stepSim(fixedDt) {
   wasm.vespera_boids_step(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N), fixedDt, timeS, wind[0], wind[1]);
   if (cam.mode === 'walk') {
     playerPrev = playerCur.slice();
+    const gst = f32view(gameStatePtr, GAME_STATE_WORDS);
+    const dead = gst[6] < 0.5;
     const inp = f32view(inputPtr, 8);
-    inp[0] = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
-    inp[1] = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
-    inp[2] = keys.Space ? 1 : 0;
-    inp[3] = (keys.ShiftLeft || keys.ShiftRight) ? 1 : 0;
+    inp[0] = dead ? 0 : ((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0));
+    inp[1] = dead ? 0 : ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0));
+    inp[2] = dead ? 0 : (keys.Space ? 1 : 0);
+    inp[3] = dead ? 0 : ((keys.ShiftLeft || keys.ShiftRight) ? 1 : 0);
     inp[4] = cam.yaw;
     inp[5] = fixedDt;
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
@@ -4590,6 +5045,19 @@ function stepSim(fixedDt) {
     const minY = Math.max(groundAt(st[0], st[2]) - 0.05, world.info[1] - 1.05);
     if (st[1] < minY) { st[1] = minY; if (st[3] < 0) st[3] = 0; st[4] = 1; }
     playerCur = [st[0], st[1], st[2]];
+    // Blood gameplay tick: slime AI, player damage/death/respawn timers. Zero movement inputs while dead.
+    const gev = Number(wasm.vespera_game_step(BigInt(preset), BigInt(seed), gameStatePtr, GAME_STATE_WORDS,
+      gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2]));
+    if (gev & 4) {
+      const r = pickWalkSpawn(world.sites[0], world.sites[1]);
+      const gy = groundAt(r[0], r[1]);
+      const pr = f32view(playerPtr, 8);
+      pr.set([r[0], gy, r[1], 0, 1, 0, 0, 0]);
+      playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
+      cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
+      cam.pitch = -0.04;
+      showToast('You wake beside the village well', 'gold');
+    }
   }
   simMs = performance.now() - t0;
 }
@@ -4607,6 +5075,9 @@ function frame(now) {
     if (simAcc > SIM_DT * 4) simAcc = 0;
     updateCamera(dt);
   }
+  syncGameplayProps();
+  refreshGameTarget();
+  if (cam.mode === 'walk') refreshHud();
   if (timerExt && gpuPending && gl.getQueryParameter(gpuPending, gl.QUERY_RESULT_AVAILABLE)) {
     if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) gpuMs = gl.getQueryParameter(gpuPending, gl.QUERY_RESULT) / 1e6;
     gl.deleteQuery(gpuPending); gpuPending = null;

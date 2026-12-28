@@ -37,19 +37,34 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
   input `forward, strafe, jump, sprint, yaw, dt`.
 - `vespera_sun(preset, seed, hour: f32, mut out: [f32]) -> u64` — elevation/azimuth degrees.
 - `vespera_wind(preset, seed, time_s: f32, mut out: [f32]) -> u64` — wind x/z.
+- `vespera_game_init(mut state: [f32]) -> u64` — resets the 32-word gameplay state (`hp=100`, `alive=1`, empty bag).
+- `vespera_game_nodes(preset, seed, mut out: [f32], max_nodes) -> u64` — writes `n × 6` node words
+  `(x, y, z, kind, variant, site)`; 8 herb clumps per settlement (24 max) around each plaza well.
+- `vespera_game_enemies_init(preset, seed, mut out: [f32], max_n) -> u64` — writes `n × 12` enemy words
+  `(x, y, z, yaw, hp, max_hp, alive, hurt_timer, attack_cd, anim_phase, respawn_timer, variant)`; 5 slimes per site (15).
+- `vespera_game_step(preset, seed, mut state, mut enemies, n, dt, px, pz) -> i64` — fixed-tick timers, slime
+  AI/chase/leash/attacks, player death/respawn. Returns bitmask `1 damaged, 2 died, 4 respawned`.
+- `vespera_game_attack(mut state, mut enemies, n, px, pz, yaw) -> i64` — melee cone (`0.42 s` cd, `3 m`, `34` dmg,
+  `60 HP` slimes, `0.22 s` hit flash, `24 s` respawn). Returns bitmask `1 hit, 2 killed, 4 ember looted, 8 cooldown`.
+- `vespera_game_gather(node_id: u64, mut state) -> i64` — `1` gathered, `2` + quest complete, `8` bag full, `9` taken.
+- `vespera_game_select(slot: u64, mut state) -> i64`, `vespera_game_use(mut state) -> i64` — bag selection and item use.
+- `vespera_game_interact(kind: u64, site: u64, mut state) -> i64` — `0` crate (`10/11/12`), `1` well (`20/21`),
+  `2` hall board (`30/31`). State layout is documented at the top of `gameplay/gameplay.blood`.
 
 Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` runs check → WASM build →
 test + lint in parallel (never run concurrent Blood builds: its incremental cache is single-owner), and
 `scripts/pack-textures.py` (via `make textures PH_SRC=...`) encodes the texture pack in parallel.
 Keep interactive GPU benchmarking to one foreground tab (`?res=1&gpu=1`) so background browsers do not skew it.
 
-Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind); `retina` only uploads
-the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1–0.5 ms/tick
-for 140 boids on an M3 (preset site search included). Sun follows a full solar arc (elevation + rotating azimuth)
-across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum
+Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind, and the gameplay layer:
+interaction, inventory, bounty quests, slime AI/combat); `retina` only uploads the live WASM buffers to the GPU
+(instanced birds, player camera, 24 herb + 15 slime gameplay buckets) and paints the DOM HUD. Runtime cost is typically
+0.4–1.5 ms/tick including the 140 boids and 15 slimes on an M3 (preset site search included). Sun follows a full solar
+arc (elevation + rotating azimuth) across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum
 + horizon culling; props use per-kind far LODs, draw distances, sub-pixel culling and shadow-caster flags.
 
-Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats(), sun() }`.
+Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats(), sun(), player(),
+teleport(x, z, yaw?), boids(), game() }`; `game()` returns `{ state, enemies, nodes, target }` (copies).
 `occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame
 diffs, and the HUD reports `N culled` (chunks + props removed by frustum/horizon/sub-pixel tests) and draw calls.
 
@@ -84,6 +99,13 @@ Renderer visibility stack (keep these when adding geometry):
   projection; `vLocalN` is passed from VS_PROPS) — never revert material texture sampling to raw face `vUv`, which
   stretches one 0..1 tile across walls/beams and makes wood/walls blurry. Bark wraps cylindrically; layout details
   (door bands, shutter slats, windows, roof rows) still use `vUv`. Layer 10 is seamless Dark Wood grain (not planks).
+- Gameplay props: kind 29 (material 31, herb cards) and kind 30 (material 32, bramble slime blob + ember-eye vertices
+  with `uv.x = 1`). They live in two dynamic buckets appended to `scene.props` with `shadow: false`; `syncGameplayProps()`
+  rebuilds their 7-word instance arrays each frame from Blood state (`iParams.z` = hit flash read as `vAux` for slime).
+  Never put gameplay enemies into the static `world.instances` buffer or enable shadows on them (would invalidate the
+  cached shadow pass). HUD is inside `.hud` and shown only when `body[data-mode="walk"]`; keep `?notex=1` working
+  (gameplay materials are fully procedural). Slime scale/bob and herb geometry must stay small/natural (herbs ~0.3–0.4 m,
+  not oversized blossom cards). Interaction priority: hall board overrides nearby well-ring herbs when within 3.85 m.
 - Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp.
 - Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
   `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
