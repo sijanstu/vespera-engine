@@ -620,7 +620,7 @@ out vec3 vPos, vNormal;
 out vec4 vShadow;
 out float vMat, vVar, vLocalY;
 out vec2 vUv;
-out vec3 vLeafN, vLocal;
+out vec3 vLeafN, vLocal, vLocalN;
 void main(){
   float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
@@ -653,7 +653,7 @@ void main(){
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
   vUv = aUv;
   if (m > 29.5 && m < 30.5) vUv = vec2((floor(fract(variation * 9.71) * 2.999) + clamp(aUv.x, 0.015, 0.985)) / 3.0, aUv.y);
-  vLeafN = normalize(lnLeaf); vLocal = aPos;
+  vLeafN = normalize(lnLeaf); vLocal = aPos; vLocalN = normalize(aNormal);
   vShadow = uLightVP * vec4(world + normalize(ln) * 0.12, 1.0);
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
@@ -696,7 +696,7 @@ in vec3 vPos, vNormal;
 in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
-in vec3 vLeafN, vLocal;
+in vec3 vLeafN, vLocal, vLocalN;
 out vec4 o;
 uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex, uWaterPlant, uFernTex, uGrassTuftTex;
 uniform sampler2DArray uAlbArr, uMatArr;
@@ -732,6 +732,14 @@ vec3 bumpNormalUV(vec3 N, vec3 p, vec2 uv, vec2 nxy, float strength) {
   B = Bc * sign(dot(Bc, B) + 1e-5);
   return normalize(N + (T * nxy.x + B * nxy.y) * strength);
 }
+// Project physical-scale UVs from local position + facet normal: walls, beams, doors and roof planes all tile at a
+// consistent texel density instead of stretching one 0..1 UV across the whole face (the old blurry wood/wall look).
+vec2 projUV(vec3 p, vec3 n, float scale) {
+  vec3 an = abs(n);
+  if (an.y > an.x && an.y > an.z) return p.xz * scale;
+  if (an.x > an.z) return p.zy * scale;
+  return p.xy * scale;
+}
 vec3 texAlb(float layer, vec2 uv) { return texture(uAlbArr, vec3(uv, layer)).rgb; }
 vec3 lumMatch(vec3 proc, vec3 realA) {
   float lp = max(dot(proc, vec3(0.2126, 0.7152, 0.0722)), 0.004);
@@ -756,17 +764,25 @@ void main(){
   vec3 bp = vPos;
   vec2 gMatUv = vec2(0.0);
   float gMatLayer = 0.0, gMatK = 0.0;
-  if (m == 0) { // bark
-    float g1 = vnoise(vec2(vUv.x * 15.0 + bp.x * 0.3, bp.y * 2.2 + bp.z * 0.4) + vVar * 4.0);
-    float g2 = vnoise(vec2(vUv.x * 40.0, bp.y * 6.5 + vVar));
-    float furrow = 0.52 + 0.48 * sin(vUv.x * 58.0 + g1 * 10.0);
-    albedo = mix(vec3(0.062, 0.048, 0.034), vec3(0.19, 0.14, 0.092), g1 * 0.62 + g2 * 0.38) * furrow * (0.78 + 0.42 * vVar);
-    albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.22 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
-    vec2 bkUv = vec2(vUv.x * 1.5, vPos.y * 0.32);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(11.0, bkUv)), uTexOn * 0.64);
-    gMatUv = bkUv; gMatLayer = 11.0; gMatK = 0.50;
-    heightM = g1 * 0.018 + g2 * 0.009;
-    rough = 0.95;
+  if (m == 0) { // bark: cylindrical wrap on upright trunks/branches, wrapped around the X axis on fallen logs
+    vec2 bkUv;
+    if (abs(vLocal.x) > 0.95 && vLocal.y < 1.0) {
+      float la = atan(vLocal.y - 0.35, vLocal.z) * 0.6366198;
+      bkUv = vec2(vLocal.x * 0.85, la * 1.5);
+    } else {
+      float ang = atan(vLocal.x, vLocal.z) * 0.6366198;
+      bkUv = vec2(ang * 2.0, vLocal.y * 0.55);
+    }
+    float g1 = vnoise(vec2(bkUv.x * 8.0, bkUv.y * 3.2) + vVar * 4.0);
+    float g2 = vnoise(vec2(bkUv.x * 22.0, bkUv.y * 9.5 + vVar));
+    float furrow = 0.58 + 0.42 * sin(bkUv.x * 28.0 + g1 * 8.0);
+    albedo = mix(vec3(0.058, 0.044, 0.030), vec3(0.185, 0.135, 0.085), g1 * 0.62 + g2 * 0.38) * furrow * (0.80 + 0.38 * vVar);
+    albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.20 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
+    vec3 bkA = texAlb(11.0, bkUv);
+    albedo = mix(albedo, mix(lumMatch(albedo, bkA), bkA, 0.20), uTexOn * 0.82);
+    gMatUv = bkUv; gMatLayer = 11.0; gMatK = 0.62;
+    heightM = g1 * 0.011 + g2 * 0.005;
+    rough = 0.93;
     bumpy = true;
   } else if (m == 1) { // conifer bough card (needle sprays with baked light/shade)
     vec4 tx = texture(uFoliage0, vUv);
@@ -821,62 +837,65 @@ void main(){
     albedo = mix(albedo, lumMatch(albedo, texAlb(1.0, rkUv)), uTexOn * 0.60);
     gMatUv = rkUv; gMatLayer = 1.0; gMatK = 0.46;
     rough = 0.80;
-  } else if (m == 4) { // plaster wall
-    float g1 = vnoise(bp.xz * 1.6 + bp.y * 2.4);
-    float g2 = vnoise(bp.xz * 7.5 + bp.y * 9.0 + 4.0);
-    // Limewash: soft trowel mottling and damp stains, no contour-line "crack" arcs.
-    float trowel = vnoise(vec2(bp.x + bp.z, bp.y * 1.6) * 1.15 + 7.0);
-    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.83, 0.80, 0.73), vVar) * (0.86 + 0.16 * g1 + 0.08 * g2 + 0.06 * trowel);
-    albedo *= mix(0.80, 1.0, smoothstep(0.0, 1.1, vLocalY));
-    float stain = smoothstep(0.58, 0.92, vnoise(vec2((bp.x + bp.z) * 2.2, bp.y * 0.42)));
-    albedo *= 1.0 - 0.085 * stain;
+  } else if (m == 4) { // plaster wall: physical-scale limewash + scanned rough plaster PBR
+    vec2 wuv = projUV(vLocal, vLocalN, 0.62);
+    float g1 = vnoise(wuv * 2.2 + vVar * 3.0);
+    float g2 = vnoise(wuv * 11.0 + 4.0);
+    float trowel = vnoise(wuv * 1.35 + 7.0);
+    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.84, 0.81, 0.74), vVar) * (0.88 + 0.14 * g1 + 0.06 * g2 + 0.06 * trowel);
+    albedo *= mix(0.84, 1.0, smoothstep(0.0, 1.0, vLocalY));
+    float stain = smoothstep(0.60, 0.94, vnoise(vec2(wuv.x * 1.4, wuv.y * 0.55) + 3.0));
+    albedo *= 1.0 - 0.075 * stain;
     if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.42), vec3(0.70, 0.51, 0.32), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2 + 0.05 * trowel), 0.92);
-    vec2 plUv = vec2(vUv.x * 2.0, vUv.y * 1.6);
-    vec3 plA = texAlb(6.0, plUv);
+    vec3 plA = texAlb(6.0, wuv);
     float plL = max(dot(plA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
-    vec3 plT = mix(albedo * clamp(plL / 0.17, 0.55, 1.55), lumMatch(albedo, plA), 0.42) * 1.04;
-    albedo = mix(albedo, plT, uTexOn * 0.72);
-    gMatUv = plUv; gMatLayer = 6.0; gMatK = 0.50;
+    vec3 plT = mix(albedo * clamp(plL / 0.17, 0.72, 1.32), lumMatch(albedo, plA), 0.30) * 1.03;
+    albedo = mix(albedo, plT, uTexOn * 0.84);
+    gMatUv = wuv; gMatLayer = 6.0; gMatK = 0.58;
     if (uStyle > 0.5) albedo = mix(albedo, albedo * vec3(1.06, 0.86, 0.62), 0.6);
-    heightM = g1 * 0.007 + g2 * 0.005 + trowel * 0.004;
+    heightM = g1 * 0.004 + g2 * 0.003 + trowel * 0.003;
     rough = 0.88;
     bumpy = true;
-  } else if (m == 5) { // stone masonry
-    vec2 sq = vec2((bp.x + bp.z) * 0.78, bp.y * 1.45);
+  } else if (m == 5) { // stone masonry: projected scanned stone blocks
+    vec2 wuv = projUV(vLocal, vLocalN, 1.0); // metres
+    vec2 sq = vec2(wuv.x * 1.15, wuv.y * 2.0);
     float row = floor(sq.y);
     float rowJ = hash12(vec2(row, 3.7)) * 0.9;
     float colF = sq.x + rowJ + hash12(vec2(row, 9.1)) * 0.5;
-    float cellX = floor(colF);
-    vec2 cell = vec2(cellX, row);
+    vec2 cell = vec2(floor(colF), row);
     vec2 f = vec2(fract(colF), fract(sq.y));
     float sh = hash12(cell + 3.1);
     float edge = smoothstep(0.0, 0.10, f.x) * smoothstep(1.0, 0.90, f.x) * smoothstep(0.0, 0.12, f.y) * smoothstep(1.0, 0.88, f.y);
-    albedo = mix(vec3(0.33, 0.32, 0.30), vec3(0.63, 0.60, 0.54), sh) * (0.46 + 0.54 * edge) * (0.84 + 0.28 * vnoise(bp.xz * 0.5 + bp.y * 0.8));
-    albedo *= mix(0.70, 1.0, smoothstep(0.0, 1.2, vLocalY));
+    albedo = mix(vec3(0.33, 0.32, 0.30), vec3(0.63, 0.60, 0.54), sh) * (0.46 + 0.54 * edge) * (0.84 + 0.28 * vnoise(wuv * 2.1 + 1.7));
+    albedo *= mix(0.74, 1.0, smoothstep(0.0, 1.2, vLocalY));
     if (uStyle > 0.5) albedo *= vec3(1.14, 1.0, 0.80);
-    float moss = (1.0 - smoothstep(0.2, 1.4, vLocalY)) * smoothstep(0.42, 0.8, vnoise(bp.xz * 2.2 + bp.y * 1.7));
-    albedo = mix(albedo, vec3(0.15, 0.22, 0.09), moss * 0.38);
-    vec2 stUv = vec2((bp.x + bp.z) * 0.22, bp.y * 0.24);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(7.0, stUv)), uTexOn * 0.66);
-    gMatUv = stUv; gMatLayer = 7.0; gMatK = 0.50;
+    float moss = (1.0 - smoothstep(0.2, 1.4, vLocalY)) * smoothstep(0.42, 0.8, vnoise(wuv * 3.6 + 2.2));
+    albedo = mix(albedo, vec3(0.15, 0.22, 0.09), moss * 0.28);
+    vec2 stUv = wuv * 0.52;
+    vec3 stA = texAlb(7.0, stUv);
+    albedo = mix(albedo, mix(lumMatch(albedo, stA), stA, 0.42), uTexOn * 0.88);
+    gMatUv = stUv; gMatLayer = 7.0; gMatK = 0.62;
     if (uStyle > 0.5) albedo *= vec3(1.10, 0.97, 0.80);
-    heightM = edge * 0.018 + sh * 0.006;
-    rough = 0.84;
-    bumpy = true;
-  } else if (m == 6) { // timber beam
-    float g1 = vnoise(vec2((bp.x + bp.z) * 2.4, bp.y * 22.0));
-    float g2 = vnoise(vec2((bp.x + bp.z) * 7.0, bp.y * 3.2));
-    float knot = smoothstep(0.76, 0.95, vnoise(vec2(bp.x * 3.0 + bp.z * 3.0, bp.y * 5.0) + vVar * 3.0));
-    albedo = mix(vec3(0.23, 0.145, 0.078), vec3(0.50, 0.335, 0.18), g1 * 0.6 + g2 * 0.4);
-    albedo *= 0.84 + 0.32 * vVar;
-    albedo = mix(albedo, albedo * 0.52, knot * 0.65);
-    vec2 tbUv = vec2(vUv.x * 1.8, vUv.y * 1.2);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, tbUv)), uTexOn * 0.56);
-    gMatUv = tbUv; gMatLayer = 10.0; gMatK = 0.42;
-    heightM = g1 * 0.010 + g2 * 0.005;
+    heightM = edge * 0.008 + sh * 0.003;
     rough = 0.82;
     bumpy = true;
-  } else if (m == 7) { // roof shingles
+  } else if (m == 6) { // timber beam / frame: crisp projected planks
+    vec2 wuv = projUV(vLocal, vLocalN, 1.05);
+    float g1 = vnoise(wuv * 1.7 + vVar * 3.0);
+    float g2 = vnoise(wuv * vec2(6.0, 15.0) + 2.0);
+    float knot = smoothstep(0.82, 0.96, vnoise(wuv * 3.2 + 7.0));
+    albedo = mix(vec3(0.115, 0.072, 0.042), vec3(0.285, 0.185, 0.105), g1 * 0.55 + g2 * 0.45);
+    albedo *= 0.86 + 0.28 * vVar;
+    albedo = mix(albedo, albedo * 0.58, knot * 0.50);
+    vec3 tbA = texAlb(10.0, wuv);
+    float tbL = max(dot(tbA, vec3(0.2126, 0.7152, 0.0722)), 0.008);
+    float tbK = clamp(tbL / 0.043, 0.42, 2.1);
+    albedo = mix(albedo, mix(albedo * tbK, tbA * 0.55 + albedo * tbK * 0.45, 0.25), uTexOn * 0.92);
+    gMatUv = wuv; gMatLayer = 10.0; gMatK = 0.62;
+    heightM = g1 * 0.005 + g2 * 0.003;
+    rough = 0.80;
+    bumpy = true;
+  } else if (m == 7) { // roof shingles: procedural rows + projected scanned tile relief
     vec2 q = vec2(vUv.x * 9.5, vUv.y * 6.0);
     float row = floor(q.y);
     q.x += mod(row, 2.0) * 0.5 + hash12(vec2(row, 1.3)) * 0.16;
@@ -890,26 +909,25 @@ void main(){
     rc *= 0.86 + 0.30 * streak;
     albedo = rc * (0.56 + 0.44 * bevel);
     float mossT = smoothstep(0.80, 0.98, streak) * (1.0 - bevel * 0.5) * (1.0 - smoothstep(0.0, 0.5, vUv.y));
-    albedo = mix(albedo, vec3(0.29, 0.34, 0.21) * (0.6 + 0.6 * streak), mossT * 0.26);
-    vec2 rfUv = vec2(vUv.x * 2.4, vUv.y * 2.2);
-    vec3 rfA = texAlb(8.0, rfUv);
-    float rfL = max(dot(rfA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
-    vec3 rfT = mix(albedo * clamp(rfL / 0.13, 0.35, 2.0), lumMatch(albedo, rfA), 0.30);
-    albedo = mix(albedo, rfT, uTexOn * 0.68);
-    gMatUv = rfUv; gMatLayer = 8.0; gMatK = 0.50;
-    heightM = bevel * 0.022 + th * 0.006;
+    albedo = mix(albedo, vec3(0.29, 0.34, 0.21) * (0.6 + 0.6 * streak), mossT * 0.24);
+    vec2 wuv = projUV(vLocal, vLocalN, 0.72);
+    vec3 rfA = texAlb(8.0, wuv);
+    vec3 rfT = mix(lumMatch(albedo, rfA), rfA * 1.04, 0.22);
+    albedo = mix(albedo, rfT, uTexOn * 0.74);
+    gMatUv = wuv; gMatLayer = 8.0; gMatK = 0.56;
+    heightM = bevel * 0.016 + th * 0.004;
     rough = 0.72;
     bumpy = true;
-  } else if (m == 8) { // thatch
+  } else if (m == 8) { // thatch: layered straw rows + projected scanned thatch
     float st = vnoise(vec2(vUv.x * 42.0, vUv.y * 4.0 + bp.x * 0.3));
     float st2 = vnoise(vec2(vUv.x * 13.0 + 3.0, vUv.y * 11.0));
     albedo = mix(vec3(0.33, 0.24, 0.11), vec3(0.72, 0.58, 0.31), 0.34 + 0.5 * st2) * (0.62 + 0.58 * st);
     albedo *= mix(0.68, 1.0, smoothstep(0.0, 0.5, vUv.y));
-    vec2 thUv = vec2(vUv.x * 2.2, vUv.y * 1.8);
-    vec3 thA = texAlb(9.0, thUv);
-    albedo = mix(albedo, mix(lumMatch(albedo, thA), thA * 1.35, 0.35), uTexOn * 0.64);
-    gMatUv = thUv; gMatLayer = 9.0; gMatK = 0.46;
-    heightM = st2 * 0.014 + st * 0.010;
+    vec2 wuv = projUV(vLocal, vLocalN, 0.82);
+    vec3 thA = texAlb(9.0, wuv);
+    albedo = mix(albedo, mix(lumMatch(albedo, thA), thA * 1.28, 0.28), uTexOn * 0.82);
+    gMatUv = wuv; gMatLayer = 9.0; gMatK = 0.55;
+    heightM = st2 * 0.010 + st * 0.007;
     rough = 0.96;
     bumpy = true;
   } else if (m == 9) { // leaded window glass with linen curtains, warm interior at dusk
@@ -926,19 +944,23 @@ void main(){
     float room = 0.56 + 0.44 * vnoise(vec2(vUv.x * 3.0 + paneVar * 9.0, vUv.y * 2.2));
     emit = vec3(1.0, 0.57, 0.23) * uGlow * (1.85 + 0.70 * paneVar) * fr * room
       * (0.72 + 0.28 * (1.0 - abs(vUv.x - 0.5))) * mix(1.0, 0.68, sideC);
-  } else if (m == 10) { // plank door with iron bands and studs
-    float pl = vnoise(vec2(vUv.x * 18.0, vUv.y * 2.2 + bp.x * 0.4));
+  } else if (m == 10) { // plank door with iron bands and studs (texture applied before iron overlays)
+    vec2 drUv = projUV(vLocal, vLocalN, 1.10);
+    float pl = vnoise(drUv * vec2(3.5, 8.0) + 1.5);
     float seam = smoothstep(0.94, 1.0, abs(fract(vUv.x * 5.0) - 0.5) * 2.0);
     float bandY = abs(fract(vUv.y * 3.0 + 0.25) - 0.5);
     float band = smoothstep(0.075, 0.042, bandY);
     float stud = smoothstep(0.055, 0.02, length(fract(vec2(vUv.x * 10.0 + 0.5, vUv.y * 3.0 + 0.25)) - 0.5)) * band;
-    albedo = mix(vec3(0.225, 0.145, 0.080), vec3(0.44, 0.30, 0.17), pl) * (1.0 - 0.26 * seam);
-    albedo = mix(albedo, vec3(0.052, 0.058, 0.064), band);
-    albedo = mix(albedo, vec3(0.32, 0.30, 0.27), stud * 0.75);
-    vec2 drUv = vec2(vUv.x * 1.4, vUv.y * 1.0);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, drUv)), uTexOn * 0.52);
-    gMatUv = drUv; gMatLayer = 10.0; gMatK = 0.42;
-    heightM = band * 0.009 + pl * 0.004;
+    vec3 woodC = mix(vec3(0.12, 0.075, 0.043), vec3(0.30, 0.195, 0.11), pl);
+    vec3 drA = texAlb(10.0, drUv);
+    float drL = max(dot(drA, vec3(0.2126, 0.7152, 0.0722)), 0.008);
+    float drK = clamp(drL / 0.043, 0.42, 2.1);
+    woodC = mix(woodC, mix(woodC * drK, drA * 0.55 + woodC * drK * 0.45, 0.25), uTexOn * 0.92);
+    albedo = woodC * (1.0 - 0.24 * seam);
+    albedo = mix(albedo, vec3(0.055, 0.060, 0.066), band);
+    albedo = mix(albedo, vec3(0.34, 0.32, 0.29), stud * 0.75);
+    gMatUv = drUv; gMatLayer = 10.0; gMatK = 0.55;
+    heightM = band * 0.006 + pl * 0.002;
     rough = 0.76;
     bumpy = true;
   } else if (m == 11) { // iron
@@ -952,29 +974,33 @@ void main(){
     albedo = vec3(0.24, 0.17, 0.08);
     rough = 0.3;
     emit = vec3(1.0, 0.68, 0.30) * (0.35 + 3.1 * uGlow) * (0.55 + 0.6 * max(core, 0.2));
-  } else if (m == 13) { // crates / planks
-    float g = vnoise(vec2(vUv.x * 11.0, vUv.y * 2.0) + bp.xz);
-    float g2 = vnoise(vec2(vUv.x * 34.0, vUv.y * 6.0));
-    float slat = 0.80 + 0.20 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
+  } else if (m == 13) { // crates / planks: projected planks + slat pattern from face UV
+    vec2 crUv = projUV(vLocal, vLocalN, 1.0);
+    float g = vnoise(crUv * vec2(3.5, 5.5) + vVar * 2.0);
+    float g2 = vnoise(crUv * 11.0 + 3.0);
+    float slat = 0.82 + 0.18 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
     float seam = smoothstep(0.95, 1.0, abs(fract(vUv.x * 3.0) - 0.5) * 2.0);
-    albedo = mix(vec3(0.33, 0.22, 0.12), vec3(0.54, 0.39, 0.22), g * 0.7 + g2 * 0.3) * slat * (1.0 - 0.22 * seam);
-    vec2 crUv = vec2(vUv.x * 1.6, vUv.y * 1.6);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(10.0, crUv)), uTexOn * 0.54);
-    gMatUv = crUv; gMatLayer = 10.0; gMatK = 0.44;
-    heightM = g * 0.007 + g2 * 0.003;
+    vec3 woodC = mix(vec3(0.15, 0.094, 0.054), vec3(0.34, 0.225, 0.13), g * 0.65 + g2 * 0.35) * slat * (1.0 - 0.22 * seam);
+    vec3 crA = texAlb(10.0, crUv);
+    float crL = max(dot(crA, vec3(0.2126, 0.7152, 0.0722)), 0.008);
+    float crK = clamp(crL / 0.043, 0.42, 2.1);
+    albedo = mix(woodC, mix(woodC * crK, crA * 0.50 + woodC * crK * 0.50, 0.22), uTexOn * 0.92);
+    gMatUv = crUv; gMatLayer = 10.0; gMatK = 0.58;
+    heightM = g * 0.004 + g2 * 0.002;
     rough = 0.82;
     bumpy = true;
-  } else if (m == 18) { // painted slatted shutters
+  } else if (m == 18) { // painted slatted shutters (projected wood detail, face-UV slats)
     vec3 paint = mix(vec3(0.17, 0.36, 0.30), vec3(0.48, 0.21, 0.14), smoothstep(0.45, 0.8, vVar));
     float slat = smoothstep(0.0, 0.10, abs(fract(vUv.y * 7.0) - 0.5) * 2.0);
-    float grain = vnoise(vec2(vUv.x * 22.0, vUv.y * 4.0 + bp.x));
+    vec2 shUv = projUV(vLocal, vLocalN, 1.25);
+    float grain = vnoise(shUv * vec2(5.0, 9.0) + vVar * 4.0);
     albedo = paint * (0.70 + 0.55 * slat) * (0.84 + 0.28 * grain);
-    albedo *= mix(0.72, 1.0, smoothstep(0.0, 0.25, vUv.y));
-    vec2 shUv = vec2(vUv.x * 1.4, vUv.y * 1.4);
+    albedo *= mix(0.74, 1.0, smoothstep(0.0, 0.25, vUv.y));
     vec3 shT = texAlb(10.0, shUv);
-    albedo = mix(albedo, paint * (0.45 + dot(shT, vec3(0.35, 0.45, 0.20)) * 1.9), uTexOn * 0.55);
-    gMatUv = shUv; gMatLayer = 10.0; gMatK = 0.36;
-    heightM = slat * 0.008 + grain * 0.003;
+    float shL = max(dot(shT, vec3(0.2126, 0.7152, 0.0722)), 0.01);
+    albedo = mix(albedo, paint * clamp(shL / 0.115, 0.52, 1.60) * (0.70 + 0.45 * slat), uTexOn * 0.84);
+    gMatUv = shUv; gMatLayer = 10.0; gMatK = 0.55;
+    heightM = slat * 0.006 + grain * 0.002;
     rough = 0.74;
     bumpy = true;
   } else if (m == 19) { // cattails and reeds (wetland margin cards)
@@ -4263,9 +4289,11 @@ function render(time) {
     dofFocus = Math.hypot(target[0] - cam.pos[0], target[1] - cam.pos[1], target[2] - cam.pos[2]);
     dofAperture = 0.22; dofMaxBlur = 5.0;
   } else if (cam.mode === 'walk') {
-    dofFocus = 7.0; dofAperture = 0.26; dofMaxBlur = 3.5;
+    // First-person eyes stay sharp on nearby walls/wood; only a whisper of far blur remains.
+    dofFocus = 8.0; dofAperture = 0.012; dofMaxBlur = 1.2;
   } else {
-    dofFocus = 22.0; dofAperture = 0.30; dofMaxBlur = 4.0;
+    // Fly mode: keep close-up inspection crisp, soften only the far distance gently.
+    dofFocus = 26.0; dofAperture = 0.045; dofMaxBlur = 1.8;
   }
   gl.uniform1f(progComposite.u.uFocus, dofFocus);
   gl.uniform1f(progComposite.u.uAperture, dofAperture);

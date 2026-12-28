@@ -16,7 +16,7 @@ export const TEX_LAYERS = [
   { id: 'stone_wall_04', role: 'stone' },            // 7
   { id: 'clay_roof_tiles_02', role: 'roof' },        // 8
   { id: 'thatch_roof_angled', role: 'thatch' },      // 9
-  { id: 'dark_planks', role: 'wood' },               // 10
+  { id: 'dark_wood', role: 'wood' },                 // 10
   { id: 'bark_brown_01', role: 'bark' },             // 11
   { id: 'forest_ground_04', role: 'forest' },        // 12
   { id: 'brown_mud_leaves_01', role: 'marsh' },      // 13
@@ -60,7 +60,7 @@ function makeArray(gl, images, size, internal, mipLevels) {
   const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic');
   if (anisoExt) {
     const max = gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 4;
-    gl.texParameterf(gl.TEXTURE_2D_ARRAY, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, max));
+    gl.texParameterf(gl.TEXTURE_2D_ARRAY, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, max));
   }
   for (let i = 0; i < images.length; i++) {
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, images[i]);

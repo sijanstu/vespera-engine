@@ -11,7 +11,7 @@
     "stone_wall_04",
     "clay_roof_tiles_02",
     "thatch_roof_angled",
-    "dark_planks",
+    "dark_wood",
     "bark_brown_01",
     "forest_ground_04",
     "brown_mud_leaves_01",
@@ -80,11 +80,11 @@
       "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/thatch_roof_angled/thatch_roof_angled_nor_gl_1k.jpg",
       "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/thatch_roof_angled/thatch_roof_angled_arm_1k.jpg"
     },
-    "dark_planks": {
+    "dark_wood": {
       "role": "wood",
-      "diff": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_planks/dark_planks_diff_1k.jpg",
-      "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_planks/dark_planks_nor_gl_1k.jpg",
-      "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_planks/dark_planks_arm_1k.jpg"
+      "diff": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_wood/dark_wood_diff_1k.jpg",
+      "nor": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_wood/dark_wood_nor_gl_1k.jpg",
+      "arm": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/dark_wood/dark_wood_arm_1k.jpg"
     },
     "bark_brown_01": {
       "role": "bark",

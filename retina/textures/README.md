@@ -23,7 +23,7 @@ materials with no external files required.
 | 7 | Stone Wall 04 | Amal Kumar | https://polyhaven.com/a/stone_wall_04 |
 | 8 | Clay Roof Tiles 02 | Amal Kumar | https://polyhaven.com/a/clay_roof_tiles_02 |
 | 9 | Thatch Roof Angled | Rob Tuytel, Dimitrios Savva | https://polyhaven.com/a/thatch_roof_angled |
-| 10 | Dark Planks | Rob Tuytel | https://polyhaven.com/a/dark_planks |
+| 10 | Dark Wood | Dario Barresi, Dimitrios Savva, Rico Cilliers | https://polyhaven.com/a/dark_wood |
 | 11 | Bark Brown 01 | Rob Tuytel | https://polyhaven.com/a/bark_brown_01 |
 | 12 | Forest Ground 04 | Rob Tuytel, Rico Cilliers | https://polyhaven.com/a/forest_ground_04 |
 | 13 | Brown Mud Leaves 01 | Rob Tuytel | https://polyhaven.com/a/brown_mud_leaves_01 |

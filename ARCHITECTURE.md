@@ -120,7 +120,8 @@ Why two cores:
   masonry with moss, timber grain and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron,
   curtained leaded glass, painted shutters) with **screen-space derivative bump mapping** from procedural height
   fields plus real normal/roughness/AO samples from the packed Poly Haven material array (tangent frame derived from
-  UV derivatives; Stone Wall 04 drives plinths, masonry and foundations), PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea,
+  UV derivatives; Stone Wall 04 drives plinths, masonry and foundations; Dark Wood drives timber, doors and crates),
+  PBR lighting, snow caps on roofs and foliage in winter worlds, desert adobe tinting for Dune Sea,
   and warm emissive windows/lanterns at dusk. Front façades use clean layered joinery: door centred with
   jambs/lintel/step, windows spaced clear of the door, shutters hung outside the frame. The two nearest lamps
   (lanterns, lit homes or the lighthouse) feed a small point-light loop in the terrain and prop shaders at dusk. Each
@@ -146,7 +147,11 @@ Why two cores:
 - **Materials**: 512² tileable pattern maps (meadow with clumps/soil/strands; fractured rock with cracks and
   strata; packed as albedo pattern + normal + occlusion) are sampled at two world scales on terrain and rocks,
   combined with a procedural detail normal map, packed PBR normal/roughness/AO maps, triplanar-style rock mapping and
-  wet-shoreline handling. Cloud shadows project the sky's cloud noise onto the ground. Swamp water stills its waves
+  wet-shoreline handling. Cloud shadows project the sky's cloud noise onto the ground. **Material UVs are projected
+  per facet in local space** (`projUV(vLocal, vLocalN, scale)`): wood grain, limewash, scanned masonry, roof tiles
+  and thatch tile at physical texel density on every wall, beam, door, crate, soffit and curved well/lighthouse
+  surface; bark uses a cylindrical trunk/log wrap; face-0..1 UVs remain only for layout-driven details (window
+  curtains, door bands/studs, shutter slats, roof rows). Swamp water stills its waves
   and darkens body/reflection toward peat-green.
 - **Sun & time**: Blood's `sun_for` drives a full **solar arc** across the time slider (4h–21h): low warm dawn,
   high noon, low dusk with rotating azimuth (east to west), driving lighting, sky, shadows, water glint and the
@@ -163,7 +168,8 @@ Why two cores:
   and their dotted glow were removed. Camera safety: the fly camera uses a collision sphere against oriented
   boxes/cylinders (sliding around walls/trunks or landing on roofs), walk/cinematic cameras clamp above terrain/water,
   and walk spawns are chosen clear of every collider.
-- **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
+- **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull; walk/fly use tiny apertures so
+  close-up walls and timber stay crisp), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
   chain (bright pass energy clamped, bloom soft-capped before compositing), 6-step radial sun-shaft march toward the
   sun's screen position that turns off when depth at the sun is occluded, gentle in-scatter volume fog, ACES tonemap, cool-shadow /

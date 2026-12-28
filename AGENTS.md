@@ -80,6 +80,11 @@ Renderer visibility stack (keep these when adding geometry):
   ferns, logs and rocks compare squared distances against those ranges. Keep new scatter kinds in that chain.
 - FX: `buildFxVAOs` derives chimney smoke (kinds 7/8) and lantern/lighthouse glow (12/14) from instances; drawn with
   alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write. Fireflies were removed.
+- Material UVs: building/wood/stone/plaster/roof/thatch use `projUV(vLocal, vLocalN, scale)` (local-space per-facet
+  projection; `vLocalN` is passed from VS_PROPS) — never revert material texture sampling to raw face `vUv`, which
+  stretches one 0..1 tile across walls/beams and makes wood/walls blurry. Bark wraps cylindrically; layout details
+  (door bands, shutter slats, windows, roof rows) still use `vUv`. Layer 10 is seamless Dark Wood grain (not planks).
+- Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp.
 - Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
   `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
 - Lighting: `terrainHorizon` marches the heightmap toward the sun (4 steps, skips above ~21° sun elevation, early-out

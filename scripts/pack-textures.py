@@ -34,7 +34,7 @@ LAYERS = [
     ("stone_wall_04", "stone"),
     ("clay_roof_tiles_02", "roof"),
     ("thatch_roof_angled", "thatch"),
-    ("dark_planks", "wood"),
+    ("dark_wood", "wood"),
     ("bark_brown_01", "bark"),
     ("forest_ground_04", "forest"),
     ("brown_mud_leaves_01", "marsh"),

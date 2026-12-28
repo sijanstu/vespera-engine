@@ -159,8 +159,10 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
 - **Villages**: fully procedural geometry and materials — rough **White Plaster** limewash with soft trowel mottling
   and damp stains, irregular stone masonry with moss, timber framing with knots, staggered beveled roof shingles,
   layered thatch, plank doors with iron bands and studs, framed two-tier windows with linen curtains, slatted shutters
-  hung clear of the joinery, timber **soffit boards** under every roof overhang, chimneys; **real normal maps +
-  roughness/AO** combined with procedural bump mapping;
+  hung clear of the joinery, timber **soffit boards** under every roof overhang, chimneys; **physical-scale projected
+  UVs** for every building material (beam/plank grain, limewash, scanned stone blocks and roof tiles tile at a
+  consistent texel density on walls, posts, doors, crates and curved wells instead of stretching one 0–1 UV across
+  each face), **real normal maps + roughness/AO** combined with procedural bump mapping;
   desert adobe tinting; snow caps in winter; emissive windows and lanterns at dusk. Buildings switch to box/gable far
   LODs beyond ~135 m.
 - **Nature & biomes**: 1K needle/leaf atlases drawn as distinct leaves and sprays on 10-tier conifers (40 bough
@@ -183,8 +185,10 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   Fog and aerial perspective use a sun-free `skyFog()` (no disk/corona), so looking toward the sun never paints a
   bright sun spot onto distant mountains, snow or roofs; Misty Mire uses cooler, lower-lying blue mist instead of a
   flat gray washout.
-- **Post**: depth-of-field bokeh, volumetric height fog, half-res SSAO, energy-clamped soft-capped bloom chain, ACES
-  filmic tonemap, cool-shadow/warm-highlight grade, vignette, subtle film grain, 2-tap crispness unsharp and FXAA.
+- **Post**: cinematic depth-of-field bokeh (walk and fly cameras are kept sharp so close-up wood/plaster inspection
+  never blurs), volumetric height fog, half-res SSAO, energy-clamped soft-capped bloom chain, ACES filmic tonemap,
+  cool-shadow/warm-highlight grade, vignette, subtle film grain, 2-tap crispness unsharp and FXAA. Terrain and
+  material arrays use 8× anisotropic filtering.
 - **Effects**: wispy **chimney smoke** eroded by noise, additive **lantern/lighthouse halos** at dusk, a mixed Blood
   flock of **swifts, gulls and soaring raptors** that circles the village on separate species orbits with individual
   slots on a rotating formation ring (spread out instead of swarming), banked turns, clamped climb angles, tail fans
@@ -355,7 +359,8 @@ make lint    # 0 findings
 
 - **Texture pack**: 16 CC0 materials from [Poly Haven](https://polyhaven.com) — Leafy Grass, Rock Face, Coast Sand 01,
   Snow 02, Cobblestone Floor 08, Brown Mud 02, White Plaster Rough 01, Stone Wall 04, Clay Roof Tiles 02, Thatch
-  Roof Angled, Dark Planks, Bark Brown 01, Forest Ground 04, Brown Mud Leaves 01, Mossy Rock, Dense Sand. Ships as
+  Roof Angled, Dark Wood (seamless semi-matte timber), Bark Brown 01, Forest Ground 04, Brown Mud Leaves 01, Mossy
+  Rock, Dense Sand. Ships as
   1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs (~7.6 MB total), built in parallel by
   `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
