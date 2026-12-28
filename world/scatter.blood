@@ -1,0 +1,92 @@
+namespace world
+
+/// Instance kinds shared with the GPU backend.
+/// 0 conifer, 1 broadleaf, 2 rock small, 3 rock large, 4 grass tuft, 5 dead snag.
+pub const KIND_TREE: f32 = 0.0
+pub const KIND_BUSH: f32 = 1.0
+pub const KIND_ROCK: f32 = 2.0
+pub const KIND_BOULDER: f32 = 3.0
+pub const KIND_GRASS: f32 = 4.0
+
+fn rand01(mut r: math.Rng) -> f32 {
+    (math.Rng.next(mut r) >> 40u64).to_f32() / 16777216.0
+}
+
+fn put(mut out: [f32], index: u64, x: f32, y: f32, z: f32, scale: f32, rot: f32, kind: f32, variation: f32) {
+    let base: u64 = index * 8u64
+    out[base] = x
+    out[base + 1u64] = y
+    out[base + 2u64] = z
+    out[base + 3u64] = scale
+    out[base + 4u64] = rot
+    out[base + 5u64] = kind
+    out[base + 6u64] = variation
+    out[base + 7u64] = 0.0
+}
+
+/// Deterministically scatters every prop for a preset into a flat f32 buffer (8 words per instance).
+/// Returns the number of instances written. Pure: same preset + seed -> byte-identical layout.
+pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
+    let half: f32 = p.size * 0.5 * 0.96
+    let area: f32 = p.size * p.size
+    let count: u64 = 0u64
+
+    // Conifers and bushes.
+    let tree_tries: u64 = (area * 0.0046 * p.tree_density).to_u64()
+    let trng = math.Rng.new(p.seed ^ 0x7ee5u64)
+    for _ in 0..tree_tries {
+        let x: f32 = (rand01(mut trng) * 2.0 - 1.0) * half
+        let z: f32 = (rand01(mut trng) * 2.0 - 1.0) * half
+        let rot: f32 = rand01(mut trng) * 6.2831853
+        let variation: f32 = rand01(mut trng)
+        let scale: f32 = 0.8 + rand01(mut trng) * 1.15
+        if count < max_inst {
+            let h: f32 = height_at(p, x, z)
+            let slope: f32 = slope_at(p, x, z)
+            if h > p.water_level + 0.5 && h < p.snow_line - 4.0 && slope < 0.72 {
+                let kind: f32 = if variation < 0.22 { KIND_BUSH } else { KIND_TREE }
+                put(mut out, count, x, h, z, scale, rot, kind, variation)
+                count = count + 1u64
+            }
+        }
+    }
+
+    // Rocks and boulders.
+    let rock_tries: u64 = (area * 0.0026 * p.rock_density).to_u64()
+    let rrng = math.Rng.new(p.seed ^ 0x70ccu64)
+    for _ in 0..rock_tries {
+        let x: f32 = (rand01(mut rrng) * 2.0 - 1.0) * half
+        let z: f32 = (rand01(mut rrng) * 2.0 - 1.0) * half
+        let rot: f32 = rand01(mut rrng) * 6.2831853
+        let variation: f32 = rand01(mut rrng)
+        let scale: f32 = 0.45 + rand01(mut rrng) * 1.9
+        if count < max_inst {
+            let h: f32 = height_at(p, x, z)
+            if h > p.water_level + 0.1 {
+                let kind: f32 = if variation > 0.78 { KIND_BOULDER } else { KIND_ROCK }
+                put(mut out, count, x, h, z, scale, rot, kind, variation)
+                count = count + 1u64
+            }
+        }
+    }
+
+    // Grass tufts.
+    let grass_tries: u64 = (area * 0.026 * p.grass_density).to_u64()
+    let grng = math.Rng.new(p.seed ^ 0x67a5u64)
+    for _ in 0..grass_tries {
+        let x: f32 = (rand01(mut grng) * 2.0 - 1.0) * half
+        let z: f32 = (rand01(mut grng) * 2.0 - 1.0) * half
+        let rot: f32 = rand01(mut grng) * 6.2831853
+        let variation: f32 = rand01(mut grng)
+        let scale: f32 = 0.6 + rand01(mut grng) * 0.9
+        if count < max_inst {
+            let h: f32 = height_at(p, x, z)
+            let slope: f32 = slope_at(p, x, z)
+            if h > p.water_level + 0.3 && h < p.snow_line - 1.0 && slope < 0.9 {
+                put(mut out, count, x, h, z, scale, rot, KIND_GRASS, variation)
+                count = count + 1u64
+            }
+        }
+    }
+    count
+}

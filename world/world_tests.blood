@@ -1,0 +1,53 @@
+namespace world.tests
+
+test "noise and fbm stay in the unit range" {
+    verify.property(seed: 5u64, trials: 200u64) { mut t =>
+        let x: f32 = (t.draw<u64>() % 100_000u64).to_f32() / 500.0 - 100.0
+        let z: f32 = (t.draw<u64>() % 100_000u64).to_f32() / 500.0 - 100.0
+        let n: f32 = world.vnoise(x, z, 9u64)
+        let f: f32 = world.fbm(x, z, 9u64, 4u32, 2.0, 0.5)
+        n >= 0.0 && n <= 1.0 && f >= 0.0 && f <= 1.0
+    }
+}
+
+test "height_at is deterministic and bounded" {
+    verify.property(seed: 11u64, trials: 120u64) { mut t =>
+        let p = world.preset((t.draw<u64>() % 4u64).to_i64(), 42u64)
+        let x: f32 = (t.draw<u64>() % 512u64).to_f32() - 256.0
+        let z: f32 = (t.draw<u64>() % 512u64).to_f32() - 256.0
+        let a: f32 = world.height_at(p, x, z)
+        let b: f32 = world.height_at(p, x, z)
+        a == b && a > -60.0 && a < 400.0
+    }
+}
+
+test "scatter is deterministic, bounded and uses known kinds" {
+    let p = world.preset(0i64, 42u64)
+    let cap: u64 = 16000u64
+    let a: Vec<f32> = Vec.filled<f32>(cap * 8u64, 0.0)
+    let b: Vec<f32> = Vec.filled<f32>(cap * 8u64, 0.0)
+    let ca: u64 = world.scatter_into(p, mut a, cap)
+    let cb: u64 = world.scatter_into(p, mut b, cap)
+    assert ca == cb
+    assert ca > 0u64 && ca <= cap
+    let half: f32 = p.size * 0.5
+    for i in 0..ca {
+        let base: u64 = i * 8u64
+        assert a[base] == b[base]
+        assert a[base] >= -half && a[base] <= half
+        assert a[base + 2u64] >= -half && a[base + 2u64] <= half
+        let kind: f32 = a[base + 5u64]
+        assert kind >= 0.0 && kind <= 4.0
+        assert a[base + 3u64] > 0.0
+    }
+}
+
+test "presets differ in mood and clamp out-of-range ids" {
+    assert world.preset_count() == 4i64
+    let p0 = world.preset(0i64, 1u64)
+    let p1 = world.preset(1i64, 1u64)
+    let p2 = world.preset(-4i64, 1u64)
+    assert p0.sun_elev != p1.sun_elev
+    assert p0.mountain_amp == p2.mountain_amp
+    assert p0.seed == p2.seed
+}

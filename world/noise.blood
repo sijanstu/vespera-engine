@@ -1,0 +1,67 @@
+namespace world
+
+/// Deterministic f32 noise built on the engine's integer hash. No external data, no floating-point state.
+fn ifloor(x: f32) -> i64 {
+    let t: i64 = x.to_i64()
+    if x < 0.0 && t.to_f32() != x { t - 1i64 } else { t }
+}
+
+pub fn hash01(ix: i64, iz: i64, seed: u64) -> f32 {
+    (math.hash2(ix, iz, seed) >> 40u64).to_f32() / 16777216.0
+}
+
+pub fn smoothf(t: f32) -> f32 {
+    let x: f32 = std.f32.clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+pub fn vnoise(x: f32, z: f32, seed: u64) -> f32 {
+    let ix: i64 = ifloor(x)
+    let iz: i64 = ifloor(z)
+    let fx: f32 = smoothf(x - ix.to_f32())
+    let fz: f32 = smoothf(z - iz.to_f32())
+    let a: f32 = hash01(ix, iz, seed)
+    let b: f32 = hash01(ix + 1i64, iz, seed)
+    let c: f32 = hash01(ix, iz + 1i64, seed)
+    let d: f32 = hash01(ix + 1i64, iz + 1i64, seed)
+    let top: f32 = a + (b - a) * fx
+    let bot: f32 = c + (d - c) * fx
+    top + (bot - top) * fz
+}
+
+pub fn fbm(x: f32, z: f32, seed: u64, octaves: u32, lacunarity: f32, gain: f32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 1.0
+    let norm: f32 = 0.0
+    let fx: f32 = x
+    let fz: f32 = z
+    for i in 0..octaves.to_u64() {
+        sum = sum + vnoise(fx, fz, seed ^ i.wrapping_mul(0x9e3779b97f4a7c15u64)) * amp
+        norm = norm + amp
+        amp = amp * gain
+        fx = fx * lacunarity
+        fz = fz * lacunarity
+    }
+    if norm == 0.0 { return 0.0 }
+    sum / norm
+}
+
+/// Ridged multifractal in 0..1: sharp alpine crests instead of soft hills.
+pub fn ridged(x: f32, z: f32, seed: u64, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 1.0
+    let norm: f32 = 0.0
+    let fx: f32 = x
+    let fz: f32 = z
+    for i in 0..octaves.to_u64() {
+        let n: f32 = vnoise(fx, fz, seed ^ i.wrapping_mul(0xbf58476d1ce4e5b9u64))
+        let r: f32 = 1.0 - std.f32.abs(2.0 * n - 1.0)
+        sum = sum + r * r * amp
+        norm = norm + amp
+        amp = amp * 0.52
+        fx = fx * 2.0
+        fz = fz * 2.0
+    }
+    if norm == 0.0 { return 0.0 }
+    sum / norm
+}

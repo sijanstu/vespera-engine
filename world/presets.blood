@@ -1,0 +1,153 @@
+namespace world
+
+@derive(Copy)
+pub struct V3f { pub x: f32, pub y: f32, pub z: f32 }
+
+/// One default environment: terrain shape, climate colours, sun, fog and scatter densities.
+/// Everything is data, so a game can ship dozens of worlds with zero new code.
+pub struct Preset {
+    pub seed: u64,
+    pub size: f32,
+    pub island: f32,
+    pub base_amp: f32,
+    pub mountain_amp: f32,
+    pub mountain_freq: f32,
+    pub lake_amp: f32,
+    pub water_level: f32,
+    pub snow_line: f32,
+    pub rock_slope: f32,
+    pub sun_elev: f32,
+    pub sun_azim: f32,
+    pub sun_intensity: f32,
+    pub sun_color: V3f,
+    pub fog_density: f32,
+    pub fog_height: f32,
+    pub clouds: f32,
+    pub grass_color: V3f,
+    pub rock_color: V3f,
+    pub sand_color: V3f,
+    pub snow_color: V3f,
+    pub water_color: V3f,
+    pub tree_color: V3f,
+    pub tree_density: f32,
+    pub rock_density: f32,
+    pub grass_density: f32,
+}
+
+pub fn preset_count() -> i64 { 4i64 }
+
+/// Deterministic preset table. `id` picks the world; `seed` shifts every noise field.
+pub fn preset(id: i64, seed: u64) -> Preset {
+    let k: i64 = ((id % 4i64) + 4i64) % 4i64
+    let s: u64 = seed ^ (0x1000_0000u64 + k.to_u64() * 0x9e3779b9u64)
+    if k == 1i64 {
+        // DUNE SEA — wind-carved sand and sandstone, hard warm light.
+        Preset {
+            seed: s, size: 512.0, island: 0.55, base_amp: 16.0, mountain_amp: 88.0, mountain_freq: 0.0036, lake_amp: 0.0,
+            water_level: 0.0, snow_line: 900.0, rock_slope: 0.62,
+            sun_elev: 44.0, sun_azim: 120.0, sun_intensity: 5.6,
+            sun_color: V3f { x: 1.0, y: 0.86, z: 0.68 },
+            fog_density: 0.0007, fog_height: 30.0, clouds: 0.12,
+            grass_color: V3f { x: 0.42, y: 0.36, z: 0.22 },
+            rock_color: V3f { x: 0.46, y: 0.33, z: 0.24 },
+            sand_color: V3f { x: 0.72, y: 0.55, z: 0.33 },
+            snow_color: V3f { x: 0.9, y: 0.88, z: 0.84 },
+            water_color: V3f { x: 0.05, y: 0.12, z: 0.12 },
+            tree_color: V3f { x: 0.25, y: 0.24, z: 0.12 },
+            tree_density: 0.22, rock_density: 0.85, grass_density: 0.28,
+        }
+    } else if k == 2i64 {
+        // COASTAL ISLES — ocean horizon, bright beaches, lush green interior.
+        Preset {
+            seed: s, size: 512.0, island: 1.0, base_amp: 11.0, mountain_amp: 110.0, mountain_freq: 0.0042, lake_amp: 3.0,
+            water_level: 0.0, snow_line: 900.0, rock_slope: 0.70,
+            sun_elev: 48.0, sun_azim: 205.0, sun_intensity: 5.2,
+            sun_color: V3f { x: 1.0, y: 0.96, z: 0.88 },
+            fog_density: 0.0008, fog_height: 30.0, clouds: 0.26,
+            grass_color: V3f { x: 0.17, y: 0.34, z: 0.11 },
+            rock_color: V3f { x: 0.34, y: 0.33, z: 0.32 },
+            sand_color: V3f { x: 0.78, y: 0.70, z: 0.52 },
+            snow_color: V3f { x: 0.9, y: 0.92, z: 0.95 },
+            water_color: V3f { x: 0.02, y: 0.13, z: 0.16 },
+            tree_color: V3f { x: 0.10, y: 0.30, z: 0.10 },
+            tree_density: 0.8, rock_density: 0.4, grass_density: 1.0,
+        }
+    } else if k == 3i64 {
+        // SNOW BASIN — frozen ridges, cold low sun, dense mist.
+        Preset {
+            seed: s, size: 512.0, island: 0.25, base_amp: 16.0, mountain_amp: 165.0, mountain_freq: 0.0044, lake_amp: 6.0,
+            water_level: 0.0, snow_line: 42.0, rock_slope: 0.62,
+            sun_elev: 20.0, sun_azim: 300.0, sun_intensity: 3.8,
+            sun_color: V3f { x: 0.86, y: 0.92, z: 1.0 },
+            fog_density: 0.0010, fog_height: 40.0, clouds: 0.58,
+            grass_color: V3f { x: 0.34, y: 0.38, z: 0.36 },
+            rock_color: V3f { x: 0.26, y: 0.28, z: 0.31 },
+            sand_color: V3f { x: 0.55, y: 0.58, z: 0.62 },
+            snow_color: V3f { x: 0.86, y: 0.90, z: 0.96 },
+            water_color: V3f { x: 0.04, y: 0.09, z: 0.12 },
+            tree_color: V3f { x: 0.08, y: 0.18, z: 0.14 },
+            tree_density: 0.95, rock_density: 0.85, grass_density: 0.45,
+        }
+    } else {
+        // ALPINE DAWN — golden hour over a mountain valley and lake.
+        Preset {
+            seed: s, size: 512.0, island: 0.0, base_amp: 15.0, mountain_amp: 185.0, mountain_freq: 0.0038, lake_amp: 12.0,
+            water_level: 0.0, snow_line: 122.0, rock_slope: 0.58,
+            sun_elev: 24.0, sun_azim: 36.0, sun_intensity: 5.4,
+            sun_color: V3f { x: 1.0, y: 0.80, z: 0.58 },
+            fog_density: 0.0006, fog_height: 46.0, clouds: 0.28,
+            grass_color: V3f { x: 0.125, y: 0.205, z: 0.072 },
+            rock_color: V3f { x: 0.255, y: 0.245, z: 0.235 },
+            sand_color: V3f { x: 0.62, y: 0.55, z: 0.42 },
+            snow_color: V3f { x: 0.93, y: 0.95, z: 0.99 },
+            water_color: V3f { x: 0.015, y: 0.065, z: 0.085 },
+            tree_color: V3f { x: 0.05, y: 0.155, z: 0.07 },
+            tree_density: 1.12, rock_density: 0.6, grass_density: 1.5,
+        }
+    }
+}
+
+/// The single source of truth for terrain shape. Deterministic and pure.
+pub fn height_at(p: Preset, x: f32, z: f32) -> f32 {
+    // Rolling continental floor.
+    let floor_n: f32 = fbm(x * 0.0024, z * 0.0024, p.seed, 4u32, 2.0, 0.5)
+    let h: f32 = (floor_n - 0.42) * p.base_amp * 2.4
+
+    // Mountain mask: wide regions where peaks rise.
+    let mask_n: f32 = fbm(x * 0.0012 + 17.3, z * 0.0012 - 9.1, p.seed ^ 0x9e3779b97f4a7c15u64, 3u32, 2.0, 0.5)
+    let mask: f32 = smoothf((mask_n - 0.38) * 3.2)
+    let ridge: f32 = ridged(x * p.mountain_freq, z * p.mountain_freq, p.seed ^ 0x51ed270bu64, 5u32)
+    h = h + (ridge * 0.62 + ridge * ridge * 0.55) * p.mountain_amp * mask
+
+    // Medium detail and fine grain.
+    h = h + (fbm(x * 0.018, z * 0.018, p.seed ^ 0xa5a5u64, 3u32, 2.0, 0.5) - 0.5) * 4.6
+    h = h + (vnoise(x * 0.11, z * 0.11, p.seed ^ 0x7777u64) - 0.5) * 0.95
+    h = h + (vnoise(x * 0.26, z * 0.26, p.seed ^ 0x3333u64) - 0.5) * 0.35
+
+    // Lakes: carve basins where a low-frequency noise dips.
+    let lake_n: f32 = fbm(x * 0.0031 - 31.7, z * 0.0031 + 22.4, p.seed ^ 0x1a4bu64, 3u32, 2.0, 0.5)
+    let lake: f32 = smoothf((0.40 - lake_n) * 4.0)
+    h = h - lake * p.lake_amp
+
+    // Island falloff: sink the rim below the ocean.
+    if p.island > 0.0 {
+        let half: f32 = p.size * 0.5
+        let d: f32 = std.f32.hypot(x, z) / half
+        let edge: f32 = smoothf((1.0 - d) * 2.6)
+        let sunk: f32 = h * edge - (1.0 - edge) * 26.0
+        h = h * (1.0 - p.island) + sunk * p.island
+    }
+    // Every world ends in water: square safety falloff near the grid border.
+    let border: f32 = std.f32.max(std.f32.abs(x), std.f32.abs(z)) / (p.size * 0.5)
+    let rim: f32 = smoothf((0.90 - border) * 4.5)
+    h = h * rim - (1.0 - rim) * 24.0
+    h
+}
+
+/// Terrain steepness (tangent of the slope) by central differences.
+pub fn slope_at(p: Preset, x: f32, z: f32) -> f32 {
+    let e: f32 = 0.75
+    let dx: f32 = height_at(p, x + e, z) - height_at(p, x - e, z)
+    let dz: f32 = height_at(p, x, z + e) - height_at(p, x, z - e)
+    std.f32.hypot(dx, dz) / (2.0 * e)
+}
