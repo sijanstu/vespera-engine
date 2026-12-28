@@ -2118,9 +2118,9 @@ function render(time) {
   gl.uniform1f(progComposite.u.uSunVis, sunVis);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-  // ---- 5. FXAA to screen -----------------------------------------------------------------
+  // ---- 5. FXAA + upscale to the fixed-size canvas -------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, w, h);
+  gl.viewport(0, 0, canvas.width, canvas.height);
   gl.useProgram(progFxaa.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.ldrTex);
   gl.uniform1i(progFxaa.u.uTex, 0);
@@ -2219,11 +2219,15 @@ function wireHud() {
 }
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.75) * resScale;
-  const w = Math.max(320, Math.floor(window.innerWidth * dpr));
-  const h = Math.max(200, Math.floor(window.innerHeight * dpr));
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  ensureTargets(w, h);
+  // Canvas backing store changes only with the window; adaptive quality scales the internal
+  // render targets and the final FXAA pass upscales them. No compositor resize flashes.
+  const base = Math.min(window.devicePixelRatio || 1, 1.75);
+  const cw = Math.max(320, Math.floor(window.innerWidth * base));
+  const ch = Math.max(200, Math.floor(window.innerHeight * base));
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  const rw = Math.max(240, Math.floor(cw * resScale));
+  const rh = Math.max(160, Math.floor(ch * resScale));
+  ensureTargets(rw, rh);
 }
 window.addEventListener('resize', resize);
 
