@@ -154,15 +154,19 @@ vec3 skyColor(vec3 d) {
     if (cover > 0.01) {
       vec2 base = d.xz / (d.y + 0.16);
       vec2 uv = base * 0.34 + vec2(uTime * 0.004, uTime * 0.0015);
-      vec4 c1 = texture(uCloudTex, uv * 0.11);
-      vec4 c2 = texture(uCloudTex, uv * 0.23 + 0.31);
-      float n = c1.r * 0.6 + c1.g * 0.4;
-      float m = c2.r;
-      float cov = smoothstep(0.90 - cover, 1.10 - cover + 0.10, n + m * 0.16) * smoothstep(0.02, 0.16, d.y);
-      float lit = smoothstep(0.25, 0.85, m + 0.25 * n);
-      vec3 ccol = mix(uHorizon * 0.46, uSunColor * 0.82 + 0.22, 0.32 + 0.68 * lit);
-      ccol += uSunColor * pow(sd, 8.0) * 0.45 * sunUp;
-      col = mix(col, ccol, cov * 0.92);
+      vec4 c1 = texture(uCloudTex, uv * 0.11 + vec2(uTime * 0.002, 0.0));
+      vec4 c2 = texture(uCloudTex, uv * 0.26 + vec2(0.31, uTime * 0.003));
+      float n = c1.r * 0.62 + c1.g * 0.30 + c1.b * 0.08;
+      float m = c2.r * 0.55 + c2.g * 0.45;
+      float dens = n + m * 0.18;
+      float cov = smoothstep(0.92 - cover, 1.06 - cover + 0.10, dens) * smoothstep(0.02, 0.16, d.y);
+      float lit = smoothstep(0.30, 0.86, m + 0.28 * n + 0.12 * c1.b);
+      float thick = smoothstep(0.55, 1.0, dens);
+      vec3 shadowC = mix(uHorizon * 0.40, uZenith * 0.85, 0.40);
+      vec3 lightC = uSunColor * 0.86 + 0.20 + uHorizon * 0.25;
+      vec3 ccol = mix(mix(shadowC, lightC, lit), lightC, (1.0 - thick) * 0.35);
+      ccol += uSunColor * pow(sd, 8.0) * 0.55 * sunUp + uSunColor * pow(sd, 48.0) * 0.25 * sunUp * (1.0 - thick);
+      col = mix(col, ccol, cov * 0.94);
     }
   }
   vec3 below = mix(uHorizon * 0.62, vec3(0.015, 0.02, 0.026), smoothstep(0.0, 0.30, -d.y));
@@ -295,101 +299,127 @@ void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   float h = vSurfaceH;
-  // Fine procedural detail normals: strata on rock, ripples on sand.
   float n1 = vnoise(vPos.xz * 0.045) * 0.6 + vnoise(vPos.xz * 0.09 + 3.1) * 0.4;
   float n2 = vnoise(vPos.xz * 0.22 + 3.7);
   float slope = 1.0 - N.y;
   float grain = (vnoise(vPos.xz * 1.7) - 0.5) * 2.0;
   float nearDist = length(vPos - uCamPos);
-  float nearK = 1.0 - smoothstep(8.0, 60.0, nearDist);
+  float nearK = 1.0 - smoothstep(6.0, 55.0, nearDist);
 
   float wSand = 1.0 - smoothstep(uWaterLevel + 0.15, uWaterLevel + 1.05, h + (n2 - 0.5) * 0.5);
   float wRock = smoothstep(uRockSlope - 0.10, uRockSlope + 0.10, slope + (n1 - 0.5) * 0.12);
   float wSnow = smoothstep(uSnowLine - 9.0 + (n1 - 0.5) * 12.0, uSnowLine + 4.0, h) * (1.0 - smoothstep(0.40, 0.78, slope) * 0.92);
-  // High peaks turn to bare rock before snow.
   wRock = max(wRock, smoothstep(uSnowLine - 22.0, uSnowLine - 4.0, h) * 0.55);
   float wGrass = clamp(1.0 - wSand - wRock - wSnow, 0.0, 1.0);
   float sum = wSand + wRock + wSnow + wGrass + 1e-5;
   wSand /= sum; wRock /= sum; wSnow /= sum; wGrass /= sum;
 
-  // PBR-style pattern maps: tiled meadow (grass/soil/blades) and fractured rock.
-  vec4 m1 = texture(uMeadowTex, vPos.xz * 0.16);
-  vec4 m2 = texture(uMeadowTex, vPos.xz * 0.62 + 0.37);
-  vec4 r1 = texture(uRockTex, vPos.xz * 0.11);
-  vec4 r2 = texture(uRockTex, vPos.xz * 0.45 + 0.19);
+  // High-detail tiling patterns (1024²): meadow clumps/strands and fractured rock.
+  vec4 m1 = texture(uMeadowTex, vPos.xz * 0.21);
+  vec4 m2 = texture(uMeadowTex, vPos.xz * 0.83 + 0.37);
+  vec4 r1 = texture(uRockTex, vPos.xz * 0.13);
+  vec4 r2 = texture(uRockTex, vPos.xz * 0.55 + 0.19);
   float patchN = vnoise(vPos.xz * 0.045 + 11.0);
-  vec3 grass = uGrass * (0.42 + 1.15 * m1.r) * (0.72 + 0.56 * m2.r);
-  grass = mix(grass, grass * vec3(1.30, 1.14, 0.64), smoothstep(0.45, 0.8, patchN));
+  float patch2 = vnoise(vPos.xz * 0.013 + 5.0);
+  vec3 grass = uGrass * (0.40 + 1.35 * m1.r) * (0.66 + 0.68 * m2.r);
+  grass = mix(grass, grass * vec3(1.38, 1.18, 0.64), smoothstep(0.42, 0.82, patchN) * 0.65);
+  grass = mix(grass, grass * vec3(0.80, 1.08, 0.72), smoothstep(0.55, 0.90, patch2) * 0.50);
+  grass *= 0.82 + 0.36 * m2.a;
   float rn = vnoise(vPos.xz * 0.22 + vPos.y * 0.13);
   float strata = 0.5 + 0.5 * sin(vPos.y * 0.42 + rn * 5.0 + n1 * 4.0);
-  vec3 rock = uRock * (0.55 + 0.85 * r1.r) * (0.72 + 0.56 * r2.r) * (0.80 + 0.36 * strata);
-  vec3 sand = uSand * (0.82 + 0.25 * n2);
-  vec3 snow = uSnow * (0.93 + 0.07 * grain);
+  vec3 rock = uRock * (0.50 + 1.00 * r1.r) * (0.64 + 0.76 * r2.r) * (0.74 + 0.46 * strata);
+  rock = mix(rock, rock * vec3(1.18, 1.10, 0.96), smoothstep(0.50, 0.85, patch2) * 0.40);
+  // Cliff detail grain from the detail map (avoids stretched planar rock texture on steep faces).
+  vec4 dCliff4 = texture(uDetail, vPos.zy * 0.31 + 7.3);
+  vec3 dCliff = dCliff4.xyz * 2.0 - 1.0;
+  rock *= 0.86 + 0.28 * dCliff4.a;
+  vec3 sand = uSand * (0.80 + 0.30 * n2 + 0.14 * m2.r);
+  vec3 snow = uSnow * (0.92 + 0.10 * grain + 0.05 * patch2);
   vec3 albedo = grass * wGrass + rock * wRock + sand * wSand + snow * wSnow;
   float rough = 0.92 * wGrass + 0.80 * wRock + 0.86 * wSand + 0.50 * wSnow;
-  // Roads: packed dirt lanes with pebbles, cobbled village plazas.
+
+  // Roads: packed dirt lanes with pebbles + irregular cobblestone village plazas.
   vec2 ruv = vPos.xz / uSize + 0.5;
   vec3 road = texture(uRoadTex, ruv).rgb;
   float pathW = smoothstep(0.06, 0.68, road.r);
   float cobbleW = smoothstep(0.10, 0.62, road.g);
   float roadW = clamp(max(pathW, cobbleW), 0.0, 1.0);
   if (roadW > 0.001) {
-    vec3 dirt = mix(vec3(0.29, 0.24, 0.17), vec3(0.41, 0.34, 0.25), vnoise(vPos.xz * 2.4)) * (0.82 + 0.28 * vnoise(vPos.xz * 9.5));
-    float peb = smoothstep(0.58, 0.82, vnoise(vPos.xz * 15.0));
-    dirt = mix(dirt, vec3(0.52, 0.49, 0.45), peb * 0.35);
-    vec2 cq = vPos.xz * 2.6;
-    vec2 ci = floor(cq), cf = fract(cq);
-    float ch = hash12(ci);
-    float cm = smoothstep(0.0, 0.11, cf.x) * smoothstep(1.0, 0.89, cf.x) * smoothstep(0.0, 0.11, cf.y) * smoothstep(1.0, 0.89, cf.y);
-    vec3 cob = mix(vec3(0.26, 0.255, 0.245), vec3(0.49, 0.47, 0.43), ch) * (0.52 + 0.48 * cm);
-    vec3 roadCol = mix(dirt, cob, cobbleW);
-    // In snow country lanes keep their ruts but pick up packed snow.
+    vec3 roadCol = vec3(0.35, 0.29, 0.21);
+    if (pathW > 0.02) {
+      float dn1 = vnoise(vPos.xz * 2.6), dn2 = vnoise(vPos.xz * 11.0);
+      vec3 dirt = mix(vec3(0.27, 0.22, 0.155), vec3(0.43, 0.36, 0.26), dn1) * (0.78 + 0.34 * dn2);
+      float peb = smoothstep(0.66, 0.88, dn2);
+      dirt = mix(dirt, vec3(0.56, 0.53, 0.48), peb * 0.40);
+      roadCol = dirt;
+    }
+    if (cobbleW > 0.02) {
+      // Jittered-cell cobblestones: domed stones, mortar gaps, per-stone tint.
+      vec2 cq = vPos.xz * 2.35;
+      vec2 ci = floor(cq), cf = fract(cq);
+      float best = 1e9, cid = 0.0;
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        vec2 g = vec2(float(i), float(j));
+        vec2 cellId = ci + g;
+        vec2 jit = vec2(hash12(cellId), hash12(cellId + 17.3)) * 0.62 + 0.19;
+        vec2 d = g + jit - cf;
+        float dist = dot(d, d);
+        if (dist < best) { best = dist; cid = hash12(cellId + 41.7); }
+      }
+      float stoneEdge = smoothstep(0.62, 0.28, best);
+      float dome = smoothstep(0.62, 0.06, best);
+      vec3 cob = mix(vec3(0.23, 0.225, 0.215), vec3(0.50, 0.47, 0.42), cid) * (0.40 + 0.60 * stoneEdge) * (0.86 + 0.18 * dome);
+      cob *= 0.90 + 0.20 * vnoise(vPos.xz * 14.0);
+      roadCol = mix(roadCol, cob, cobbleW);
+    }
     float winter = step(uSnowLine, 80.0);
     float snowRoad = clamp(max(winter * 0.72, smoothstep(uSnowLine - 8.0, uSnowLine + 4.0, h)), 0.0, 1.0);
     roadCol = mix(roadCol, uSnow * 0.94, snowRoad * (0.62 - 0.25 * pathW));
-    albedo = mix(albedo, roadCol, roadW * 0.93);
-    rough = mix(rough, mix(0.95, 0.80, cobbleW), roadW);
+    albedo = mix(albedo, roadCol, roadW * 0.94);
+    rough = mix(rough, mix(0.95, 0.78, cobbleW), roadW);
     wSnow *= (1.0 - roadW * 0.55);
   }
+
   // Slope cavity darkening grounds crevices.
-  float cavity = mix(1.0, 0.72, smoothstep(0.15, 0.7, slope));
+  float cavity = mix(1.0, 0.70, smoothstep(0.15, 0.7, slope));
   albedo *= cavity;
 
-  // Wet shoreline darkening.
+  // Wet shoreline / riverbank pebble band.
   float wet = 1.0 - smoothstep(uWaterLevel, uWaterLevel + 0.55, h);
-  albedo *= (1.0 - wet * 0.35);
-  rough = mix(rough, 0.35, wet * 0.6);
+  float wetBank = 1.0 - smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.6, h);
+  albedo *= (1.0 - wet * 0.35) * (1.0 - wetBank * 0.14);
+  albedo = mix(albedo, albedo * vec3(0.82, 0.84, 0.82) + vec3(0.018, 0.018, 0.016), wetBank * (1.0 - roadW) * 0.35);
+  rough = mix(rough, 0.34, wet * 0.6);
+  rough = mix(rough, 0.42, wetBank * 0.35);
 
   // Soil / dry-grass breaks and mottling.
   float soil = smoothstep(0.58, 0.82, vnoise(vPos.xz * 0.55 + 3.1));
-  albedo = mix(albedo, albedo * vec3(1.22, 1.12, 0.82), soil * 0.5 * wGrass);
+  albedo = mix(albedo, albedo * vec3(1.20, 1.10, 0.80), soil * 0.5 * wGrass);
 
-  // Tiled procedural detail: three scales of height/normal grain break up flat faces.
-  vec4 dA = texture(uDetail, vPos.xz * 0.085);
-  vec4 dB = texture(uDetail, vPos.xz * 0.37 + 0.37);
-  vec4 dC = texture(uDetail, vPos.xz * 1.35 + 0.71);
-  vec2 dn = (dA.xy * 2.0 - 1.0) * 0.9 + (dB.xy * 2.0 - 1.0) * 0.55 + (dC.xy * 2.0 - 1.0) * (0.9 * nearK);
-  float detA = mix(1.0, 0.70 + 0.60 * dA.a, 0.55) * mix(1.0, 0.76 + 0.48 * dB.a, 0.45);
-  detA *= mix(1.0, 0.62 + 0.76 * dC.a, 0.75 * nearK);
+  // Multi-scale procedural detail: height/normal grain that stays crisp up close.
+  vec4 dA = texture(uDetail, vPos.xz * 0.10);
+  vec4 dB = texture(uDetail, vPos.xz * 0.46 + 0.37);
+  vec2 dn = (dA.xy * 2.0 - 1.0) * 1.15 + (dB.xy * 2.0 - 1.0) * (0.95 + 0.85 * nearK);
+  float detA = mix(1.0, 0.60 + 0.80 * dA.a, 0.60) * mix(1.0, 0.64 + 0.72 * dB.a, 0.55 + 0.25 * nearK);
   albedo *= detA;
 
-  // Pattern map normals (meadow blades/clumps, rock fractures) + occlusion in A.
-  vec2 mn = (m1.gb * 2.0 - 1.0) * 0.75 + (m2.gb * 2.0 - 1.0) * (0.85 * nearK);
-  vec2 rkn = (r1.gb * 2.0 - 1.0) * 0.95 + (r2.gb * 2.0 - 1.0) * (0.85 * nearK);
-  vec2 pnrm = mn * wGrass + rkn * wRock + (dn * 0.5) * (wSand + wSnow);
-  float patAO = mix(1.0, mix(m1.a, r1.a, wRock), 0.65);
-  albedo *= mix(0.78, 1.12, patAO);
-  // Micro normal perturbation from pattern maps, detail map and grain.
-  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.42 + 0.22 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.20 + 0.12 * wRock) + vec3(grain, 0.0, -grain) * 0.05);
+  vec2 mn = (m1.gb * 2.0 - 1.0) * 1.05 + (m2.gb * 2.0 - 1.0) * (1.15 * nearK);
+  vec2 rkn = (r1.gb * 2.0 - 1.0) * 1.35 + (r2.gb * 2.0 - 1.0) * (1.25 * nearK);
+  // Sand wind ripples.
+  float ripPhase = vPos.x * 0.75 + vPos.z * 0.35 + n2 * 6.0;
+  vec2 sn = vec2(cos(ripPhase) * 1.6, cos(ripPhase) * 0.7) * wSand * 0.55;
+  vec2 pnrm = mn * wGrass + rkn * wRock + (dn * 0.42 + sn) * (wSand + wSnow);
+  vec2 cliffN = dCliff.xy * wRock * (0.45 + 0.55 * smoothstep(0.2, 0.7, slope));
+  float patAO = mix(1.0, mix(m1.a, r1.a, wRock), 0.75);
+  albedo *= mix(0.74, 1.16, patAO);
+  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.62 + 0.35 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.26 + 0.16 * wRock) + vec3(cliffN.x, 0.0, cliffN.y) * 0.40 + vec3(grain, 0.0, -grain) * 0.07);
 
-  // Wet riverbank pebbles and cold snow glints.
-  float wetBank = 1.0 - smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.5, h);
-  albedo = mix(albedo, albedo * vec3(0.70, 0.73, 0.72), wetBank * 0.38);
-  float glint = pow(max(0.0, vnoise(vPos.xz * 7.5) - 0.62) * 2.6, 3.0);
-  albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.22;
+  float glint = pow(max(0.0, vnoise(vPos.xz * 8.5) - 0.62) * 2.6, 3.0);
+  albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.28;
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+  col += vec3(0.020, 0.025, 0.020) * glint * wSnow * sh;
 
   // Height + distance fog with sun in-scattering.
   float dist = length(vPos - uCamPos);
@@ -491,6 +521,14 @@ ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
 ${GLSL_PBR}
+// Screen-space bump from a procedural height field in metres (standard derivative tangent frame).
+vec3 bumpNormal(vec3 N, vec3 p, float hgt, float strength) {
+  vec3 dpdx = dFdx(p), dpdy = dFdy(p);
+  vec3 r1 = cross(dpdy, N), r2 = cross(N, dpdx);
+  float det = dot(dpdx, r1);
+  vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
+  return normalize(abs(det) * N - strength * grad);
+}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
@@ -499,123 +537,181 @@ void main(){
   vec3 albedo = vec3(0.5);
   float rough = 0.85;
   vec3 emit = vec3(0.0);
+  float heightM = 0.0;
+  bool bumpy = false;
   bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17);
   vec3 bp = vPos;
   if (m == 0) { // bark
-    float grain = vnoise(vec2(vUv.x * 7.0 + bp.x * 0.3, bp.y * 1.9 + bp.z * 0.4) + vVar * 4.0);
-    float furrow = 0.75 + 0.25 * sin(vUv.x * 42.0 + grain * 5.0);
-    albedo = mix(vec3(0.075, 0.058, 0.042), vec3(0.155, 0.115, 0.078), grain) * furrow * (0.75 + 0.5 * vVar);
+    float g1 = vnoise(vec2(vUv.x * 15.0 + bp.x * 0.3, bp.y * 2.2 + bp.z * 0.4) + vVar * 4.0);
+    float g2 = vnoise(vec2(vUv.x * 40.0, bp.y * 6.5 + vVar));
+    float furrow = 0.52 + 0.48 * sin(vUv.x * 58.0 + g1 * 10.0);
+    albedo = mix(vec3(0.062, 0.048, 0.034), vec3(0.19, 0.14, 0.092), g1 * 0.62 + g2 * 0.38) * furrow * (0.78 + 0.42 * vVar);
+    albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.22 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
+    heightM = g1 * 0.035 + g2 * 0.018;
     rough = 0.95;
+    bumpy = true;
   } else if (m == 1) { // conifer bough card
     vec4 tx = texture(uFoliage0, vUv);
     if (tx.a < 0.42) discard;
-    albedo = uTreeCol * vec3(1.10, 1.18, 0.96) * (0.55 + 0.92 * tx.r) * (0.72 + 0.55 * vVar);
+    float shade = mix(0.56, 1.10, smoothstep(0.6, 8.2, vLocalY));
+    albedo = uTreeCol * vec3(1.10, 1.20, 0.96) * (0.48 + 0.98 * tx.r) * (0.70 + 0.55 * vVar) * shade;
     rough = 0.90;
   } else if (m == 2) { // broadleaf cluster card
     vec4 tx = texture(uFoliage1, vUv);
     if (tx.a < 0.42) discard;
-    vec3 tint = mix(vec3(1.22, 1.18, 0.80), vec3(1.52, 1.12, 0.46), smoothstep(0.66, 0.94, vVar));
-    albedo = uTreeCol * tint * (0.52 + 0.98 * tx.r) * (0.72 + 0.55 * vVar);
+    float shade = mix(0.62, 1.10, smoothstep(2.0, 7.2, vLocalY));
+    vec3 tint = mix(vec3(1.24, 1.20, 0.80), vec3(1.55, 1.12, 0.44), smoothstep(0.66, 0.94, vVar));
+    albedo = uTreeCol * tint * (0.50 + 1.0 * tx.r) * (0.72 + 0.55 * vVar) * shade;
     rough = 0.88;
   } else if (m == 15) { // conifer far silhouette
     vec4 tx = texture(uTreeTex0, vUv);
     if (tx.a < 0.45) discard;
-    albedo = uTreeCol * vec3(1.08, 1.15, 0.95) * (0.55 + 0.92 * tx.r) * (0.74 + 0.45 * vVar);
+    albedo = uTreeCol * vec3(1.08, 1.16, 0.95) * (0.55 + 0.95 * tx.r) * (0.74 + 0.45 * vVar);
     rough = 0.90;
   } else if (m == 16) { // broadleaf far silhouette
     vec4 tx = texture(uTreeTex1, vUv);
     if (tx.a < 0.45) discard;
-    vec3 tintF = mix(vec3(1.18, 1.14, 0.82), vec3(1.46, 1.08, 0.46), smoothstep(0.66, 0.94, vVar));
-    albedo = uTreeCol * tintF * (0.54 + 0.92 * tx.r) * (0.74 + 0.45 * vVar);
+    vec3 tintF = mix(vec3(1.20, 1.16, 0.82), vec3(1.48, 1.08, 0.44), smoothstep(0.66, 0.94, vVar));
+    albedo = uTreeCol * tintF * (0.54 + 0.95 * tx.r) * (0.74 + 0.45 * vVar);
     rough = 0.88;
   } else if (m == 17) { // hillside grass clump card
     vec4 tx = texture(uGrassClumpTex, vUv);
     if (tx.a < 0.40) discard;
     float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
-    albedo = mix(uGrassCol, uGrassCol * vec3(1.25, 1.15, 0.75), 0.35) * (0.80 + 0.45 * vVar) * (0.72 + 0.38 * tx.r);
-    albedo = mix(albedo, albedo * vec3(1.30, 1.16, 0.72), smoothstep(0.42, 0.85, patchN0) * 0.5);
-    albedo *= mix(0.6, 1.12, 1.0 - vUv.y);
+    albedo = mix(uGrassCol, uGrassCol * vec3(1.25, 1.15, 0.75), 0.35) * (0.80 + 0.45 * vVar) * (0.70 + 0.42 * tx.r);
+    albedo = mix(albedo, albedo * vec3(1.26, 1.14, 0.76), smoothstep(0.42, 0.85, patchN0) * 0.5);
+    albedo *= mix(0.72, 1.12, 1.0 - vUv.y) * 1.18;
     rough = 0.92;
   } else if (m == 3) { // rock
     vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
-    float strata = 0.55 + 0.55 * vnoise(bp.xz * 0.9 + bp.y * 0.4) + 0.18 * sin(bp.y * 1.6 + vVar * 9.0);
-    albedo = mix(uRockCol * 0.72, uRockCol * vec3(0.95, 0.90, 0.82), vVar) * (0.5 + 0.95 * rp.r) * strata;
+    vec4 rp2 = texture(uRockPattern, bp.xz * 0.72 + bp.y * 0.41);
+    float strata = 0.50 + 0.60 * vnoise(bp.xz * 0.9 + bp.y * 0.4) + 0.20 * sin(bp.y * 1.6 + vVar * 9.0);
+    albedo = mix(uRockCol * 0.70, uRockCol * vec3(0.98, 0.92, 0.82), vVar) * (0.42 + 1.05 * rp.r) * (0.82 + 0.34 * rp2.r) * strata;
+    albedo *= 0.74 + 0.42 * rp.a;
+    N = normalize(N + vec3(rp.gb * 2.0 - 1.0, 0.0).xzy * 0.95 + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.45);
     rough = 0.80;
   } else if (m == 4) { // plaster wall
-    float gr = vnoise(bp.xz * 1.4 + bp.y * 2.2);
-    float crack = smoothstep(0.87, 0.98, vnoise(vec2(bp.x + bp.z, bp.y) * 3.6 + 7.0));
-    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.82, 0.79, 0.73), vVar) * (0.88 + 0.18 * gr) * (1.0 - 0.30 * crack);
-    if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.43), vec3(0.72, 0.53, 0.33), vVar) * (0.88 + 0.18 * gr) * (1.0 - 0.35 * crack), 0.92);
-    albedo *= mix(0.78, 1.0, smoothstep(0.0, 1.0, vLocalY));
+    float g1 = vnoise(bp.xz * 1.6 + bp.y * 2.4);
+    float g2 = vnoise(bp.xz * 7.5 + bp.y * 9.0 + 4.0);
+    float crackN = vnoise(vec2(bp.x + bp.z, bp.y) * 2.2 + 7.0);
+    float crack = smoothstep(0.022, 0.0, abs(crackN - 0.5)) * 0.65;
+    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.83, 0.80, 0.73), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2);
+    albedo *= 1.0 - 0.30 * crack;
+    albedo *= mix(0.76, 1.0, smoothstep(0.0, 1.1, vLocalY));
+    float stain = smoothstep(0.55, 0.9, vnoise(vec2((bp.x + bp.z) * 2.8, bp.y * 0.5)));
+    albedo *= 1.0 - 0.10 * stain;
+    if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.42), vec3(0.70, 0.51, 0.32), vVar) * (0.87 + 0.15 * g1 + 0.07 * g2) * (1.0 - 0.42 * crack), 0.92);
+    heightM = crack * 0.008 + g1 * 0.014 + g2 * 0.010;
     rough = 0.88;
-  } else if (m == 5) { // stone blocks
-    vec2 sq = vec2((bp.x + bp.z) * 0.85, bp.y * 1.65);
+    bumpy = true;
+  } else if (m == 5) { // stone masonry
+    vec2 sq = vec2((bp.x + bp.z) * 0.78, bp.y * 1.45);
     float row = floor(sq.y);
-    sq.x += mod(row, 2.0) * 0.5;
-    vec2 cell = floor(sq), f = fract(sq);
-    float sh = hash12(cell + row * 3.1);
-    float mort = smoothstep(0.0, 0.08, f.x) * smoothstep(1.0, 0.92, f.x) * smoothstep(0.0, 0.10, f.y) * smoothstep(1.0, 0.90, f.y);
-    albedo = mix(vec3(0.40, 0.39, 0.37), vec3(0.64, 0.62, 0.57), sh) * (0.56 + 0.44 * mort) * (0.90 + 0.22 * vnoise(bp.xz * 0.3 + bp.y * 0.5));
-    albedo *= mix(0.74, 1.0, smoothstep(0.0, 1.2, vLocalY));
+    float rowJ = hash12(vec2(row, 3.7)) * 0.9;
+    float colF = sq.x + rowJ + hash12(vec2(row, 9.1)) * 0.5;
+    float cellX = floor(colF);
+    vec2 cell = vec2(cellX, row);
+    vec2 f = vec2(fract(colF), fract(sq.y));
+    float sh = hash12(cell + 3.1);
+    float edge = smoothstep(0.0, 0.10, f.x) * smoothstep(1.0, 0.90, f.x) * smoothstep(0.0, 0.12, f.y) * smoothstep(1.0, 0.88, f.y);
+    albedo = mix(vec3(0.33, 0.32, 0.30), vec3(0.63, 0.60, 0.54), sh) * (0.46 + 0.54 * edge) * (0.84 + 0.28 * vnoise(bp.xz * 0.5 + bp.y * 0.8));
+    albedo *= mix(0.70, 1.0, smoothstep(0.0, 1.2, vLocalY));
     if (uStyle > 0.5) albedo *= vec3(1.14, 1.0, 0.80);
-    rough = 0.82;
-  } else if (m == 6) { // timber beam
-    float g = vnoise(vec2((bp.x + bp.z) * 2.2, bp.y * 18.0));
-    float g2 = vnoise(vec2(bp.x * 9.0 + bp.z * 9.0, bp.y * 2.0));
-    albedo = mix(vec3(0.21, 0.13, 0.075), vec3(0.38, 0.25, 0.14), g * 0.68 + g2 * 0.32) * (0.82 + 0.42 * vVar);
+    float moss = (1.0 - smoothstep(0.2, 1.4, vLocalY)) * smoothstep(0.42, 0.8, vnoise(bp.xz * 2.2 + bp.y * 1.7));
+    albedo = mix(albedo, vec3(0.15, 0.22, 0.09), moss * 0.38);
+    heightM = edge * 0.032 + sh * 0.012;
     rough = 0.84;
-  } else if (m == 7) { // roof tiles
-    vec2 q = vec2(vUv.x * 7.0, vUv.y * 4.5);
+    bumpy = true;
+  } else if (m == 6) { // timber beam
+    float g1 = vnoise(vec2((bp.x + bp.z) * 2.4, bp.y * 22.0));
+    float g2 = vnoise(vec2((bp.x + bp.z) * 7.0, bp.y * 3.2));
+    float knot = smoothstep(0.76, 0.95, vnoise(vec2(bp.x * 3.0 + bp.z * 3.0, bp.y * 5.0) + vVar * 3.0));
+    albedo = mix(vec3(0.19, 0.12, 0.065), vec3(0.42, 0.28, 0.15), g1 * 0.6 + g2 * 0.4);
+    albedo *= 0.84 + 0.32 * vVar;
+    albedo = mix(albedo, albedo * 0.52, knot * 0.65);
+    heightM = g1 * 0.020 + g2 * 0.009;
+    rough = 0.82;
+    bumpy = true;
+  } else if (m == 7) { // roof shingles
+    vec2 q = vec2(vUv.x * 9.5, vUv.y * 6.0);
     float row = floor(q.y);
-    q.x += mod(row, 2.0) * 0.5;
+    q.x += mod(row, 2.0) * 0.5 + hash12(vec2(row, 1.3)) * 0.16;
     vec2 cell = floor(q), f = fract(q);
     float th = hash12(cell + 5.0);
-    float edge = smoothstep(0.0, 0.09, f.y) * (0.72 + 0.28 * smoothstep(0.90, 1.0, f.y)) * smoothstep(0.0, 0.07, f.x) * smoothstep(1.0, 0.93, f.x);
-    vec3 rc = mix(vec3(0.30, 0.33, 0.38), vec3(0.48, 0.30, 0.21), smoothstep(0.70, 0.98, vVar));
-    if (uStyle > 0.5) rc = mix(vec3(0.44, 0.29, 0.19), vec3(0.58, 0.42, 0.27), vVar);
-    albedo = rc * (0.70 + 0.50 * th) * (0.58 + 0.42 * edge);
-    rough = 0.74;
+    float bevel = smoothstep(0.0, 0.10, f.y) * (0.66 + 0.34 * smoothstep(0.84, 1.0, f.y)) * smoothstep(0.0, 0.08, f.x) * smoothstep(1.0, 0.92, f.x);
+    vec3 rc = mix(vec3(0.28, 0.31, 0.37), vec3(0.52, 0.31, 0.20), smoothstep(0.70, 0.98, vVar));
+    if (uStyle > 0.5) rc = mix(vec3(0.46, 0.30, 0.19), vec3(0.64, 0.45, 0.28), vVar);
+    rc *= 0.72 + 0.56 * th;
+    float streak = vnoise(vec2(vUv.x * 17.0, vUv.y * 2.2 + th));
+    rc *= 0.86 + 0.30 * streak;
+    albedo = rc * (0.40 + 0.60 * bevel);
+    float mossT = smoothstep(0.80, 0.98, streak) * (1.0 - bevel * 0.5) * (1.0 - smoothstep(0.0, 0.5, vUv.y));
+    albedo = mix(albedo, vec3(0.29, 0.34, 0.21) * (0.6 + 0.6 * streak), mossT * 0.38);
+    heightM = bevel * 0.038 + th * 0.012;
+    rough = 0.72;
+    bumpy = true;
   } else if (m == 8) { // thatch
-    float st = vnoise(vec2(vUv.x * 30.0, vUv.y * 4.0 + bp.x * 0.4));
-    float st2 = vnoise(vec2(vUv.x * 12.0 + 3.0, vUv.y * 9.0));
-    albedo = mix(vec3(0.36, 0.27, 0.13), vec3(0.68, 0.55, 0.30), 0.35 + 0.5 * st2) * (0.66 + 0.56 * st);
+    float st = vnoise(vec2(vUv.x * 42.0, vUv.y * 4.0 + bp.x * 0.3));
+    float st2 = vnoise(vec2(vUv.x * 13.0 + 3.0, vUv.y * 11.0));
+    albedo = mix(vec3(0.33, 0.24, 0.11), vec3(0.72, 0.58, 0.31), 0.34 + 0.5 * st2) * (0.62 + 0.58 * st);
+    albedo *= mix(0.68, 1.0, smoothstep(0.0, 0.5, vUv.y));
+    heightM = st2 * 0.032 + st * 0.022;
     rough = 0.96;
-  } else if (m == 9) { // window glass (emissive lit panes at dusk)
+    bumpy = true;
+  } else if (m == 9) { // window glass (lit at dusk)
     float fr = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x) * smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
-    float var = hash12(vec2(floor(bp.x * 0.8 + bp.z * 0.8), floor(bp.y * 0.8)));
-    albedo = vec3(0.035, 0.052, 0.072) + uSkyAmb * 0.30 * (0.35 + 0.65 * vUv.y);
-    rough = 0.14;
-    emit = vec3(1.0, 0.60, 0.27) * uGlow * (1.35 + 0.7 * var) * fr * (0.72 + 0.28 * (1.0 - abs(vUv.x - 0.5)));
-  } else if (m == 10) { // plank door with iron bands
-    float pl = vnoise(vec2(vUv.x * 16.0, vUv.y * 2.2 + bp.x * 0.4));
-    float band = step(0.82, 1.0 - abs(fract(vUv.y * 3.0 + 0.1) - 0.5) * 2.0) * 0.0 + smoothstep(0.055, 0.0, abs(fract(vUv.y * 3.0 + 0.25) - 0.5));
-    albedo = mix(vec3(0.15, 0.095, 0.052), vec3(0.27, 0.18, 0.10), pl);
-    albedo = mix(albedo, vec3(0.07, 0.075, 0.08), band);
-    rough = 0.78;
+    float var = hash12(vec2(floor(bp.x * 0.8 + bp.z * 0.8 + vVar * 50.0), floor(bp.y * 0.8)));
+    vec3 skyRef = uSkyAmb * (0.35 + 0.9 * (1.0 - vUv.y)) + uSunColor * 0.07;
+    albedo = vec3(0.022, 0.032, 0.045) + skyRef * 0.44;
+    rough = 0.10;
+    float room = 0.62 + 0.38 * vnoise(vec2(vUv.x * 3.0 + var * 9.0, vUv.y * 2.0));
+    emit = vec3(1.0, 0.58, 0.24) * uGlow * (1.55 + 0.75 * var) * fr * room * (0.70 + 0.30 * (1.0 - abs(vUv.x - 0.5)));
+  } else if (m == 10) { // plank door with iron bands and studs
+    float pl = vnoise(vec2(vUv.x * 18.0, vUv.y * 2.2 + bp.x * 0.4));
+    float seam = smoothstep(0.94, 1.0, abs(fract(vUv.x * 5.0) - 0.5) * 2.0);
+    float bandY = abs(fract(vUv.y * 3.0 + 0.25) - 0.5);
+    float band = smoothstep(0.075, 0.042, bandY);
+    float stud = smoothstep(0.055, 0.02, length(fract(vec2(vUv.x * 10.0 + 0.5, vUv.y * 3.0 + 0.25)) - 0.5)) * band;
+    albedo = mix(vec3(0.15, 0.095, 0.052), vec3(0.31, 0.21, 0.115), pl) * (1.0 - 0.26 * seam);
+    albedo = mix(albedo, vec3(0.052, 0.058, 0.064), band);
+    albedo = mix(albedo, vec3(0.32, 0.30, 0.27), stud * 0.75);
+    heightM = band * 0.014 + pl * 0.008;
+    rough = 0.76;
+    bumpy = true;
   } else if (m == 11) { // iron
-    albedo = vec3(0.085, 0.09, 0.10) * (0.78 + 0.44 * vnoise(bp.xz * 3.0 + bp.y * 5.0));
-    rough = 0.48;
+    float r = vnoise(bp.xz * 4.0 + bp.y * 6.0);
+    albedo = mix(vec3(0.055, 0.06, 0.07), vec3(0.28, 0.155, 0.09), smoothstep(0.6, 0.9, r) * 0.55) * (0.8 + 0.4 * r);
+    heightM = r * 0.006;
+    rough = 0.42 + 0.26 * smoothstep(0.6, 0.9, r);
+    bumpy = true;
   } else if (m == 12) { // lantern glass
     float core = 1.0 - abs(vUv.x - 0.5) * 1.2 - abs(vUv.y - 0.5) * 0.6;
     albedo = vec3(0.24, 0.17, 0.08);
     rough = 0.3;
-    emit = vec3(1.0, 0.68, 0.30) * (0.35 + 3.0 * uGlow) * (0.55 + 0.6 * max(core, 0.2));
-  } else if (m == 13) { // planks / crates
-    float g = vnoise(vec2(vUv.x * 9.0, vUv.y * 2.0) + bp.xz);
-    float slat = 0.82 + 0.18 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
-    albedo = mix(vec3(0.34, 0.23, 0.125), vec3(0.52, 0.38, 0.22), g) * slat;
+    emit = vec3(1.0, 0.68, 0.30) * (0.35 + 3.1 * uGlow) * (0.55 + 0.6 * max(core, 0.2));
+  } else if (m == 13) { // crates / planks
+    float g = vnoise(vec2(vUv.x * 11.0, vUv.y * 2.0) + bp.xz);
+    float g2 = vnoise(vec2(vUv.x * 34.0, vUv.y * 6.0));
+    float slat = 0.80 + 0.20 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
+    float seam = smoothstep(0.95, 1.0, abs(fract(vUv.x * 3.0) - 0.5) * 2.0);
+    albedo = mix(vec3(0.33, 0.22, 0.12), vec3(0.54, 0.39, 0.22), g * 0.7 + g2 * 0.3) * slat * (1.0 - 0.22 * seam);
+    heightM = g * 0.014 + g2 * 0.006;
     rough = 0.82;
+    bumpy = true;
+  } else if (m == 18) { // painted slatted shutters
+    vec3 paint = mix(vec3(0.17, 0.36, 0.30), vec3(0.48, 0.21, 0.14), smoothstep(0.45, 0.8, vVar));
+    float slat = smoothstep(0.0, 0.10, abs(fract(vUv.y * 7.0) - 0.5) * 2.0);
+    float grain = vnoise(vec2(vUv.x * 22.0, vUv.y * 4.0 + bp.x));
+    albedo = paint * (0.70 + 0.55 * slat) * (0.84 + 0.28 * grain);
+    albedo *= mix(0.72, 1.0, smoothstep(0.0, 0.25, vUv.y));
+    heightM = slat * 0.014 + grain * 0.006;
+    rough = 0.74;
+    bumpy = true;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
-  // Rock micro detail.
-  if (m == 3) {
-    vec4 rp2 = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
-    vec4 rp0 = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
-    vec3 dTex = texture(uDetail, bp.xz * 0.30 + bp.y * 0.17).xyz * 2.0 - 1.0;
-    albedo *= 0.78 + 0.44 * rp2.a;
-    N = normalize(N + vec3(rp0.gb * 2.0 - 1.0, 0.0).xzy * 0.85 + dTex * 0.45);
-  }
+  if (bumpy) N = bumpNormal(N, vPos, heightM, 1.0);
+
   // Winter: snow settles on roofs, stone caps and upward-facing surfaces; foliage gets a dusting.
   float snowTop = smoothstep(0.22, 0.68, N.y);
   float snowAlt = smoothstep(uSnowLine - 6.0, uSnowLine + 3.0, vPos.y);
@@ -625,13 +721,14 @@ void main(){
     if (m == 15 || m == 16) snowW = uSnowCover * 0.45 * smoothstep(0.35, 0.95, vUv.y);
   }
   if (m == 9 || m == 12) snowW *= 0.12;
+  if (m == 18) snowW *= 1.1;
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
   if (foliage) {
-    col += albedo * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.45 * sh;
+    col += albedo * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.48 * sh;
     col += albedo * uSkyAmb * 0.30;
   }
   col += emit;
@@ -787,6 +884,77 @@ void main(){
   o = vec4(col, 1.0);
 }`;
 
+const VS_FX = `#version 300 es
+layout(location=0) in vec2 aCorner;
+layout(location=1) in vec4 iPosSize;
+layout(location=2) in vec4 iMisc; // mode (0 smoke, 1 glow), phase, variation, intensity
+uniform mat4 uViewProj;
+uniform vec3 uCamRight, uCamUp;
+uniform float uTime;
+out vec2 vUv;
+out vec4 vMisc;
+out vec3 vWorld;
+void main(){
+  float mode = iMisc.x;
+  vec3 center = iPosSize.xyz;
+  float size = iPosSize.w;
+  vec2 c = aCorner;
+  if (mode < 0.5) {
+    float rise = fract(uTime * 0.036 + iMisc.y);
+    center.y += rise * size * 5.2;
+    center.x += (iMisc.z - 0.5) * rise * 2.6 + sin(uTime * 0.55 + iMisc.y * 11.0) * rise * 1.4;
+    center.z += cos(uTime * 0.42 + iMisc.y * 7.0) * rise * 1.1;
+    float grow = mix(0.20, 1.55, rise);
+    vec3 side = normalize(vec3(uCamRight.x, 0.0, uCamRight.z) + vec3(0.0001, 0.0, 0.0));
+    vec3 world = center + side * c.x * size * grow + vec3(0.0, 1.0, 0.0) * c.y * size * grow * 1.25;
+    vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(rise, iMisc.y, mode, iMisc.w);
+    gl_Position = uViewProj * vec4(world, 1.0);
+  } else {
+    vec3 world = center + uCamRight * c.x * size + uCamUp * c.y * size;
+    vWorld = world; vUv = c * 0.5 + 0.5; vMisc = vec4(0.0, iMisc.y, mode, iMisc.w);
+    gl_Position = uViewProj * vec4(world, 1.0);
+  }
+}`;
+
+const FS_SMOKE = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in vec4 vMisc;
+in vec3 vWorld;
+out vec4 o;
+uniform sampler2D uPuff;
+uniform vec3 uCamPos, uSkyAmb, uSunColor;
+uniform float uTime, uFogDensity, uFogHeight, uWaterLevel;
+void main(){
+  float rise = vMisc.x;
+  vec2 uv = vUv + vec2(uTime * 0.018, uTime * 0.05);
+  vec4 t1 = texture(uPuff, uv);
+  vec4 t2 = texture(uPuff, vUv * 1.6 + vec2(-uTime * 0.02, uTime * 0.07));
+  float n = t1.r * 0.65 + t2.r * 0.35;
+  float a = t1.a * (0.80 + 0.20 * t2.a) * smoothstep(0.0, 0.08, rise) * (1.0 - smoothstep(0.38, 0.96, rise)) * 0.78;
+  if (a < 0.008) discard;
+  vec3 col = mix(vec3(0.55, 0.57, 0.62), vec3(0.98, 0.97, 0.95), n) * (uSunColor * 0.26 + uSkyAmb * 0.72 + 0.22);
+  float dist = length(vWorld - uCamPos);
+  float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
+  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
+  col = mix(col, uSkyAmb * 1.4 + 0.28, clamp(fog, 0.0, 0.9));
+  o = vec4(col, a);
+}`;
+
+const FS_GLOW = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in vec4 vMisc;
+out vec4 o;
+uniform sampler2D uGlowTex;
+uniform float uGlow;
+void main(){
+  float g = texture(uGlowTex, vUv).a;
+  float k = uGlow * vMisc.w;
+  if (k < 0.01) discard;
+  o = vec4(vec3(1.0, 0.60, 0.26) * g * k * 1.6, 1.0);
+}`;
+
 const VS_WATER = `#version 300 es
 layout(location=0) in vec2 aXZ;
 uniform mat4 uViewProj;
@@ -810,12 +978,16 @@ uniform float uSize, uWaterLevel, uFogDensity, uFogHeight, uReflOn;
 uniform vec3 uWaterCol, uCamPos, uSkyAmb;
 ${GLSL_NOISE}
 ${GLSL_SKY}
+float waveH(vec2 p, float t){
+  return sin(p.x * 0.22 + t * 1.4) * 0.14 + sin(p.y * 0.27 - t * 1.7) * 0.11
+    + sin((p.x + p.y) * 0.41 + t * 2.3) * 0.055
+    + sin(p.x * 0.93 - t * 2.1) * 0.022 + sin(p.y * 1.21 + t * 1.7) * 0.018
+    + vnoise(p * 0.28 + t * 0.2) * 0.24;
+}
 vec3 waterNormal(vec2 p, float t){
-  float e = 0.35;
-  float h0 = sin(p.x * 0.22 + t * 1.4) * 0.14 + sin(p.y * 0.27 - t * 1.7) * 0.11 + vnoise(p * 0.28 + t * 0.2) * 0.26;
-  float hx = sin((p.x + e) * 0.22 + t * 1.4) * 0.14 + sin(p.y * 0.27 - t * 1.7) * 0.11 + vnoise((p + vec2(e, 0.0)) * 0.28 + t * 0.2) * 0.26;
-  float hz = sin(p.x * 0.22 + t * 1.4) * 0.14 + sin((p.y + e) * 0.27 - t * 1.7) * 0.11 + vnoise((p + vec2(0.0, e)) * 0.28 + t * 0.2) * 0.26;
-  return normalize(vec3(-(hx - h0) * 1.7, 1.0, -(hz - h0) * 1.7));
+  float e = 0.30;
+  float h0 = waveH(p, t), hx = waveH(p + vec2(e, 0.0), t), hz = waveH(p + vec2(0.0, e), t);
+  return normalize(vec3(-(hx - h0) * 1.75, 1.0, -(hz - h0) * 1.75));
 }
 void main(){
   vec3 V = normalize(uCamPos - vPos);
@@ -857,13 +1029,21 @@ void main(){
   vec3 shallow = uWaterCol * 1.15 + vec3(0.012, 0.045, 0.045);
   vec3 deep = uWaterCol * 0.35 + vec3(0.008, 0.028, 0.038);
   vec3 body = mix(shallow, deep, smoothstep(0.0, 4.0, depth));
+  body += vec3(0.018, 0.050, 0.044) * (1.0 - smoothstep(0.0, 1.8, depth)) * (0.45 + 0.55 * vnoise(vPos.xz * 2.4 + uTime * 0.7));
   body *= mix(0.5, 1.0, max(uSunDir.y, 0.0)) * (uSunColor * 0.42 + uSkyAmb * 0.55);
 
+  // Sun glint: tight specular streak plus a sparkle layer that twinkles across wave crests.
+  float spN = vnoise(vPos.xz * 4.2 + vec2(uTime * 0.55, -uTime * 0.75));
+  float glint = pow(max(0.0, spN - 0.58) * 2.4, 4.0) * pow(max(ndh, 0.0), 90.0);
+  spec += glint * 30.0;
   vec3 col = mix(body, refl, fres) + uSunColor * spec * smoothstep(0.0, 0.15, uSunDir.y) * clamp(0.25 + 2.2 * fres, 0.25, 1.0);
-  // Shore foam.
-  float foamLine = 1.0 - smoothstep(0.0, 0.16, depth);
-  float foam = foamLine * smoothstep(0.70, 0.97, vnoise(vPos.xz * 1.6 + uTime * 0.4)) * 0.16;
-  col = mix(col, vec3(0.80, 0.86, 0.88) * (uSunColor * 0.35 + 0.45), foam);
+  // Layered shoreline foam: animated lace bands rolling toward the beach.
+  float shore = 1.0 - smoothstep(0.0, 0.34, depth);
+  float fnoise = vnoise(vPos.xz * 2.1 + vec2(uTime * 0.4, -uTime * 0.35));
+  float bands = 0.5 + 0.5 * sin(depth * 27.0 - uTime * 2.7 + fnoise * 5.5);
+  float foam = shore * smoothstep(0.52, 0.92, fnoise * 0.72 + bands * 0.36) * 0.34;
+  foam += (1.0 - smoothstep(0.0, 0.75, depth)) * smoothstep(0.80, 0.98, fnoise) * 0.10;
+  col = mix(col, vec3(0.82, 0.87, 0.89) * (uSunColor * 0.35 + 0.45), clamp(foam, 0.0, 0.42));
 
   float dist = dcam;
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
@@ -1013,11 +1193,15 @@ void main(){
       optical += d * stepLen;
     }
     float T = exp(-optical);
-    col = col * mix(1.0, T, 0.55) + scatterColor * (1.0 - T) * 0.22;
+    col = col * mix(1.0, T, 0.55) + scatterColor * (1.0 - T) * 0.17;
   }
 
   col *= mix(0.48, 1.0, texture(uAO, vUv).r);
   col += texture(uBloomA, vUv).rgb * 0.28 + texture(uBloomB, vUv).rgb * 0.22;
+  // Mild 2-tap diagonal unsharp mask restores micro-texture crispness lost to filtering and upscaling.
+  vec2 spx = 1.0 / uViewport;
+  vec3 nb = (texture(uScene, clamp(vUv + spx * 0.8, 0.001, 0.999)).rgb + texture(uScene, clamp(vUv - spx * 0.8, 0.001, 0.999)).rgb) * 0.5;
+  col = max(col + (col - nb) * 0.30, 0.0);
 
   // --- Screen-space sun shafts ---
   if (uSunVis > 0.001) {
@@ -1031,7 +1215,7 @@ void main(){
       acc += texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb * wgt;
       wsum += wgt;
     }
-    col += (acc / wsum) * uSunVis * 0.30;
+    col += (acc / wsum) * uSunVis * 0.36;
   }
 
   col = aces(col * uExposure);
@@ -1039,13 +1223,13 @@ void main(){
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(col, col * vec3(0.92, 0.97, 1.08), (1.0 - l) * 0.24);
   col = mix(col, col * vec3(1.05, 1.00, 0.93), l * 0.18);
-  col = col * col * (3.0 - 2.0 * col) * 0.35 + col * 0.65;
-  float sat = 1.08;
+  col = col * col * (3.0 - 2.0 * col) * 0.42 + col * 0.58;
+  float sat = 1.12;
   col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, sat);
   col = pow(max(col, 0.0), vec3(1.0 / 2.2));
   vec2 q = vUv - 0.5;
   col *= 1.0 - dot(q, q) * 0.6;
-  col += (hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime)) - 0.5) * 0.016;
+  col += (hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime)) - 0.5) * 0.012;
   o = vec4(col, 1.0);
 }`;
 
@@ -1088,6 +1272,8 @@ const progDepthTerrain = program(VS_DEPTH_TERRAIN, FS_DEPTH);
 const progProps = program(VS_PROPS, FS_PROPS);
 const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
 const progBirds = program(VS_BIRDS, FS_BIRDS);
+const progSmoke = program(VS_FX, FS_SMOKE);
+const progGlow = program(VS_FX, FS_GLOW);
 const progGrass = program(VS_GRASS, FS_GRASS);
 const progWater = program(VS_WATER, FS_WATER);
 const progAO = program(VS_FULL, FS_AO);
@@ -1106,54 +1292,68 @@ const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN'];
 // Procedural foliage cards (conifer needles, broadleaf cluster) drawn once on a canvas.
 let foliageTex = [null, null];
 function makeFoliageTexture(kind) {
-  const size = 256;
+  const size = 512;
   const cv = document.createElement('canvas'); cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, size, size);
   let seed = kind === 0 ? 987654321 : 123456789;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough: dense drooping needle sprays with layered gaps.
-    const boughs = 9;
+    // Conifer bough: layered drooping twigs with dense needle sprays, baked light/shade.
+    const boughs = 11;
     for (let b = 0; b < boughs; b++) {
-      const y0 = 0.05 + b * 0.098;
+      const y0 = 0.035 + b * 0.088;
       const dir = b % 2 === 0 ? 1 : -1;
-      const reach = 0.30 + b * 0.022;
-      ctx.strokeStyle = 'rgba(150,150,148,0.95)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.moveTo(128, y0 * size);
-      ctx.quadraticCurveTo(128 + dir * reach * 0.55 * size, y0 * size + 4, 128 + dir * reach * size, (y0 + 0.075) * size);
+      const reach = 0.31 + b * 0.018;
+      ctx.strokeStyle = 'rgba(122,112,96,0.95)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath(); ctx.moveTo(size * 0.5, y0 * size);
+      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 9, size * (0.5 + dir * reach), (y0 + 0.075) * size);
       ctx.stroke();
-      for (let i = 0; i < 300; i++) {
-        const t = Math.pow(rnd(), 0.75);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.05;
-        const py = y0 + 0.075 * t + 0.02 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.032;
-        const ang = Math.PI * 0.5 + dir * (0.3 + rnd() * 0.95);
-        const len = 0.016 + rnd() * 0.036;
-        const g = 135 + Math.floor(rnd() * 118);
-        ctx.strokeStyle = `rgba(${g},${g},${g},${0.55 + rnd() * 0.45})`;
-        ctx.lineWidth = 0.8 + rnd() * 1.2;
+      // side twigs
+      for (let w = 0; w < 5; w++) {
+        const t = 0.25 + w * 0.16;
+        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.075 * t * size;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 12 + (rnd() - 0.5) * 10, sy0 + 16 + rnd() * 10); ctx.stroke();
+      }
+      for (let i = 0; i < 720; i++) {
+        const t = Math.pow(rnd(), 0.72);
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.055;
+        const py = y0 + 0.075 * t + 0.022 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.04;
+        const ang = Math.PI * 0.5 + dir * (0.25 + rnd() * 1.0);
+        const len = 0.014 + rnd() * 0.032;
+        const lit = (0.45 + 0.55 * Math.min(1, t * 1.15)) * (0.72 + rnd() * 0.42);
+        const g = Math.floor(95 + lit * 145);
+        ctx.strokeStyle = `rgba(${g},${g + 6},${Math.floor(g * 0.92)},${0.55 + rnd() * 0.45})`;
+        ctx.lineWidth = 1.2 + rnd() * 1.8;
         ctx.beginPath(); ctx.moveTo(px * size, py * size);
         ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
         ctx.stroke();
       }
     }
   } else {
-    // Broadleaf spray: overlapping leaf clumps with gaps showing sky.
-    for (let c = 0; c < 11; c++) {
-      const ca = rnd() * Math.PI * 2, cr = Math.pow(rnd(), 0.6) * 0.30;
+    // Broadleaf spray: overlapping leaf clumps with fine leaves, darker core and sunlit rim.
+    for (let c = 0; c < 22; c++) {
+      const ca = rnd() * Math.PI * 2, cr = Math.pow(rnd(), 0.6) * 0.32;
       const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.9;
-      for (let i = 0; i < 170; i++) {
-        const r = Math.pow(rnd(), 0.55) * 0.155;
+      const core = Math.min(1, cr / 0.31);
+      for (let i = 0; i < 430; i++) {
+        const r = Math.pow(rnd(), 0.55) * 0.13;
         const a = rnd() * Math.PI * 2;
         const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.9;
         const ang = rnd() * Math.PI;
-        const g = 125 + Math.floor(rnd() * 125);
-        ctx.fillStyle = `rgba(${g},${g + 8},${g},${0.72 + rnd() * 0.28})`;
+        const lit = (0.46 + 0.54 * core) * (0.7 + rnd() * 0.5);
+        const g = Math.floor(90 + lit * 150);
+        ctx.fillStyle = `rgba(${g},${g + 7},${Math.floor(g * 0.88)},${0.72 + rnd() * 0.28})`;
         ctx.beginPath();
-        ctx.ellipse(x * size, y * size, 4 + rnd() * 5.5, 1.8 + rnd() * 2.2, ang, 0, Math.PI * 2);
+        ctx.ellipse(x * size, y * size, 3.4 + rnd() * 5.0, 1.7 + rnd() * 2.4, ang, 0, Math.PI * 2);
         ctx.fill();
       }
+      // twig hints inside the clump
+      ctx.strokeStyle = 'rgba(70,58,40,0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(size * 0.5, size * 0.5); ctx.lineTo(cx * size, cy * size); ctx.stroke();
     }
   }
   const tex = gl.createTexture();
@@ -1171,61 +1371,63 @@ function makeFoliageTexture(kind) {
 // Distant tree silhouettes (128×256): alpha-cut conifer / broadleaf impostors for far LOD cards.
 let treeTex = [null, null];
 function makeTreeImpostorTexture(kind) {
-  const W = 128, H = 256;
+  const W = 256, H = 512;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, W, H);
   let seed = kind === 0 ? 4242421 : 9876543;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer: full triangular crown of drooping, overlapping boughs over a tapered trunk.
-    ctx.fillStyle = 'rgb(82,80,78)';
-    ctx.fillRect(W * 0.455, H * 0.55, W * 0.09, H * 0.45);
-    const tiers = 22;
+    // Conifer: full triangular crown of drooping boughs, shaded core with lit tips.
+    ctx.fillStyle = 'rgb(72,64,54)';
+    ctx.fillRect(W * 0.455, H * 0.52, W * 0.09, H * 0.48);
+    const tiers = 30;
     for (let t = 0; t < tiers; t++) {
       const f = t / (tiers - 1);
-      const y = H * (0.045 + f * 0.87);
-      const half = W * (0.055 + f * 0.445) * (0.9 + 0.2 * Math.sin(t * 1.7));
-      const n = 9;
+      const y = H * (0.04 + f * 0.88);
+      const half = W * (0.045 + f * 0.455) * (0.88 + 0.22 * Math.sin(t * 1.7));
+      const n = 10;
       for (let b = 0; b < n; b++) {
         const side = b % 2 === 0 ? 1 : -1;
         const reach = half * (0.45 + rnd() * 0.55);
-        const droop = H * (0.035 + rnd() * 0.035);
+        const droop = H * (0.034 + rnd() * 0.036);
         const x0 = W * 0.5, x1 = W * 0.5 + side * reach, y1 = y + droop;
-        const g = 128 + Math.floor(rnd() * 105);
-        ctx.strokeStyle = `rgba(${g},${g + 10},${g - 4},0.92)`;
-        ctx.lineWidth = 3.0 + rnd() * 3.0;
+        const g = 88 + Math.floor(rnd() * 88);
+        ctx.strokeStyle = `rgba(${g},${g + 10},${g - 2},0.94)`;
+        ctx.lineWidth = 4.0 + rnd() * 4.0;
         ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y1); ctx.stroke();
-        for (let k = 0; k < 34; k++) {
+        for (let k = 0; k < 42; k++) {
           const u = 0.12 + rnd() * 0.88;
-          const nx = x0 + (x1 - x0) * u, ny = y + (y1 - y) * u + (rnd() - 0.5) * 12;
-          const gg = 120 + Math.floor(rnd() * 115);
+          const nx = x0 + (x1 - x0) * u, ny = y + (y1 - y) * u + (rnd() - 0.5) * 16;
+          const lit = 0.35 + 0.65 * u;
+          const gg = 82 + Math.floor(lit * 135 * (0.65 + rnd() * 0.5));
           ctx.fillStyle = `rgba(${gg},${gg + 12},${gg - 4},0.96)`;
           ctx.beginPath();
-          ctx.ellipse(nx + (rnd() - 0.5) * 9, ny + (rnd() - 0.5) * 12, 2.5 + rnd() * 5, 1.6 + rnd() * 3.2, rnd() * 3.14, 0, Math.PI * 2);
+          ctx.ellipse(nx + (rnd() - 0.5) * 12, ny + (rnd() - 0.5) * 16, 3.5 + rnd() * 7, 2.2 + rnd() * 4.5, rnd() * 3.14, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
   } else {
-    // Broadleaf: trunk, forks and a full rounded crown of leaf clusters.
-    ctx.fillStyle = 'rgb(86,78,70)';
-    ctx.fillRect(W * 0.44, H * 0.44, W * 0.12, H * 0.56);
-    ctx.strokeStyle = 'rgb(86,78,70)';
-    for (let b = 0; b < 5; b++) {
-      ctx.lineWidth = 3.5;
+    // Broadleaf: trunk, forks and a rounded crown with shaded core and lit edge.
+    ctx.fillStyle = 'rgb(78,66,54)';
+    ctx.fillRect(W * 0.44, H * 0.42, W * 0.12, H * 0.58);
+    ctx.strokeStyle = 'rgb(78,66,54)';
+    for (let b = 0; b < 6; b++) {
+      ctx.lineWidth = 5.0;
       const side = b % 2 === 0 ? 1 : -1;
-      ctx.beginPath(); ctx.moveTo(W * 0.5, H * 0.66); ctx.lineTo(W * 0.5 + side * W * (0.10 + rnd() * 0.14), H * (0.36 + rnd() * 0.12)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(W * 0.5, H * 0.64); ctx.lineTo(W * 0.5 + side * W * (0.10 + rnd() * 0.16), H * (0.34 + rnd() * 0.14)); ctx.stroke();
     }
-    for (let c = 0; c < 42; c++) {
-      const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.55) * 0.40;
-      const cx = W * 0.5 + Math.cos(a) * r * W, cy = H * 0.34 + Math.sin(a) * r * H * 0.80;
-      const g = 122 + Math.floor(rnd() * 120);
-      for (let i = 0; i < 30; i++) {
-        const la = rnd() * Math.PI * 2, lr = Math.sqrt(rnd()) * 23;
-        ctx.fillStyle = `rgba(${g},${g + 10},${g - 6},0.95)`;
+    for (let c = 0; c < 70; c++) {
+      const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.55) * 0.42;
+      const cx = W * 0.5 + Math.cos(a) * r * W, cy = H * 0.33 + Math.sin(a) * r * H * 0.78;
+      const lit = 0.35 + 0.65 * Math.min(1, (r / 0.42) * 1.15) * (0.7 + 0.3 * Math.cos(a + 2.4));
+      for (let i = 0; i < 34; i++) {
+        const la = rnd() * Math.PI * 2, lr = Math.sqrt(rnd()) * 30;
+        const g = Math.floor(78 + lit * 150 * (0.68 + rnd() * 0.5));
+        ctx.fillStyle = `rgba(${g},${g + 11},${g - 6},0.95)`;
         ctx.beginPath();
-        ctx.ellipse(cx + Math.cos(la) * lr, cy + Math.sin(la) * lr * 0.8, 3 + rnd() * 5, 1.8 + rnd() * 2.8, rnd() * 3.14, 0, Math.PI * 2);
+        ctx.ellipse(cx + Math.cos(la) * lr, cy + Math.sin(la) * lr * 0.8, 4 + rnd() * 7, 2.2 + rnd() * 3.8, rnd() * 3.14, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -1243,10 +1445,11 @@ function makeTreeImpostorTexture(kind) {
 
 // Tileable cloud density texture (256²): R = low, G = mid detail, B = high detail.
 let cloudTex = null;
-function makeCloudTexture(size = 256) {
+function makeCloudTexture(size = 512) {
   const data = new Uint8Array(size * size * 4);
+  const wrapM = (v) => ((v % size) + size) % size;
   const hash = (x, y, sd) => {
-    x = ((x % 256) + 256) % 256; y = ((y % 256) + 256) % 256;
+    x = wrapM(x); y = wrapM(y);
     let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(sd, 1442695041)) >>> 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
     return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
@@ -1262,9 +1465,9 @@ function makeCloudTexture(size = 256) {
   };
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const u = x / size, v = y / size;
-    const low = pn(u, v, 4, 51) * 0.55 + pn(u, v, 8, 52) * 0.3 + pn(u, v, 16, 53) * 0.15;
-    const mid = pn(u, v, 12, 61) * 0.6 + pn(u, v, 24, 62) * 0.4;
-    const hi = pn(u, v, 32, 71) * 0.55 + pn(u, v, 64, 72) * 0.45;
+    const low = pn(u, v, 4, 51) * 0.42 + pn(u, v, 8, 52) * 0.26 + pn(u, v, 16, 53) * 0.18 + pn(u, v, 32, 54) * 0.14;
+    const mid = pn(u, v, 10, 61) * 0.42 + pn(u, v, 22, 62) * 0.30 + pn(u, v, 48, 63) * 0.18 + pn(u, v, 96, 64) * 0.10;
+    const hi = pn(u, v, 28, 71) * 0.38 + pn(u, v, 64, 72) * 0.30 + pn(u, v, 128, 73) * 0.20 + pn(u, v, 220, 74) * 0.12;
     const i = (y * size + x) * 4;
     data[i] = Math.round(low * 255); data[i + 1] = Math.round(mid * 255); data[i + 2] = Math.round(hi * 255); data[i + 3] = 255;
   }
@@ -1281,10 +1484,10 @@ function makeCloudTexture(size = 256) {
 
 // Tileable terrain pattern maps (512²): R = albedo pattern, G/B = normal xy, A = height/occlusion.
 let patternTex = [null, null]; // 0 meadow, 1 rock
-function makePatternTexture(kind, size = 512) {
+function makePatternTexture(kind, size = 1024) {
   const data = new Uint8Array(size * size * 4);
   const hash = (x, y, sd) => {
-    x = ((x % 256) + 256) % 256; y = ((y % 256) + 256) % 256;
+    x = ((x % size) + size) % size; y = ((y % size) + size) % size;
     let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(sd, 1442695041)) >>> 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
     return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
@@ -1304,20 +1507,24 @@ function makePatternTexture(kind, size = 512) {
     const u = x / size, v = y / size;
     let hgt, a;
     if (kind === 0) {
-      const clump = pn(u, v, 14, 1) * 0.45 + pn(u, v, 42, 2) * 0.35 + pn(u, v, 120, 3) * 0.2;
-      const fine = hash(x, y, 99) * 0.5 + hash(x >> 1, y, 17) * 0.5;
-      const strand = pn(u, v * 4.0, 256, 5) * 0.5 + fine * 0.5;
-      const soil = pn(u, v, 7, 23);
-      hgt = clump * 0.72 + strand * 0.28;
-      a = 0.52 + (strand - 0.5) * 0.9 + (clump - 0.5) * 0.7;
-      if (soil < 0.40) { a *= 0.60; hgt *= 0.55; }
+      const clump = pn(u, v, 18, 1) * 0.40 + pn(u, v, 52, 2) * 0.32 + pn(u, v, 140, 3) * 0.18 + pn(u, v, 260, 4) * 0.10;
+      const fine = hash(x, y, 99) * 0.45 + hash(x >> 1, y, 17) * 0.35 + hash(x >> 2, y >> 1, 29) * 0.20;
+      const strand = pn(u, v * 6.0, 512, 5) * 0.45 + pn(u, v * 3.0, 256, 6) * 0.25 + fine * 0.30;
+      const soil = pn(u, v, 9, 23) * 0.7 + pn(u, v, 27, 24) * 0.3;
+      hgt = clump * 0.55 + strand * 0.45;
+      a = 0.50 + (strand - 0.5) * 1.15 + (clump - 0.5) * 0.75;
+      if (soil < 0.40) { a *= 0.56; hgt *= 0.52; }
+      if (soil > 0.72) { a *= 1.12; }
+      a += (fine - 0.5) * 0.18;
     } else {
-      const base = pn(u, v, 7, 31) * 0.5 + pn(u, v, 26, 32) * 0.3 + pn(u, v, 90, 33) * 0.2;
-      const crackN = Math.abs(pn(u, v, 11, 37) - 0.5) * 2.0;
-      const crack = Math.pow(1.0 - Math.min(1.0, crackN), 3.0);
-      const strata = Math.sin((v * 13.0 + base * 4.0) * 6.2831) * 0.5 + 0.5;
-      hgt = base * 0.7 + strata * 0.15 - crack * 0.45;
-      a = 0.55 + (base - 0.5) * 0.8 + (strata - 0.5) * 0.28 - crack * 0.35;
+      const base = pn(u, v, 9, 31) * 0.45 + pn(u, v, 32, 32) * 0.30 + pn(u, v, 110, 33) * 0.17 + pn(u, v, 230, 34) * 0.08;
+      const crackN = Math.abs(pn(u, v, 13, 37) - 0.5) * 2.0;
+      const crackN2 = Math.abs(pn(u, v * 2.0, 41, 38) - 0.5) * 2.0;
+      const crack = Math.pow(1.0 - Math.min(1.0, crackN), 4.0) * 0.75 + Math.pow(1.0 - Math.min(1.0, crackN2), 5.0) * 0.35;
+      const strata = Math.sin((v * 11.0 + base * 3.5) * 6.2831) * 0.5 + 0.5;
+      const fleck = Math.max(0, Math.min(1, (hash(x, y, 55) - 0.72) / 0.18));
+      hgt = base * 0.62 + strata * 0.22 - crack * 0.42 + fleck * 0.08;
+      a = 0.55 + (base - 0.5) * 0.9 + (strata - 0.5) * 0.32 - crack * 0.38 + fleck * 0.16;
     }
     height[y * size + x] = hgt;
     alb[y * size + x] = Math.max(0, Math.min(1, a));
@@ -1326,11 +1533,11 @@ function makePatternTexture(kind, size = 512) {
     const i = (y * size + x) * 4;
     const l = height[y * size + ((x - 1 + size) % size)], r = height[y * size + ((x + 1) % size)];
     const up = height[((y - 1 + size) % size) * size + x], dn = height[((y + 1) % size) * size + x];
-    const nx = (l - r) * 6.0, ny = (up - dn) * 6.0, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
+    const nx = (l - r) * 12.0, ny = (up - dn) * 12.0, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
     data[i] = Math.round(alb[y * size + x] * 255);
     data[i + 1] = Math.round((nx / nl * 0.5 + 0.5) * 255);
     data[i + 2] = Math.round((ny / nl * 0.5 + 0.5) * 255);
-    data[i + 3] = Math.round(Math.max(0, Math.min(1, height[y * size + x])) * 255);
+    data[i + 3] = Math.round(Math.min(1, Math.max(0, height[y * size + x] * 1.25 - 0.05)) * 255);
   }
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1345,11 +1552,16 @@ function makePatternTexture(kind, size = 512) {
 
 // Tileable procedural detail map (normal in RGB, height in A) generated once on the CPU.
 let detailTex = null;
-function makeDetailTexture(size = 256) {
+function makeDetailTexture(size = 512) {
   const data = new Uint8Array(size * size * 4);
-  const hash = (x, y) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0; h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const hash = (x, y) => {
+    x = ((x % size) + size) % size; y = ((y % size) + size) % size;
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
   const hgt = new Float32Array(size * size);
-  const oct = [[4, 0.55], [8, 0.28], [16, 0.17]];
+  const oct = [[3, 0.34], [6, 0.22], [12, 0.16], [24, 0.12], [48, 0.09], [96, 0.07]];
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     let v = 0;
     for (const [freq, amp] of oct) {
@@ -1365,12 +1577,12 @@ function makeDetailTexture(size = 256) {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const l = hgt[y * size + ((x - 1 + size) % size)], r = hgt[y * size + ((x + 1) % size)];
     const u = hgt[((y - 1 + size) % size) * size + x], dn = hgt[((y + 1) % size) * size + x];
-    const nx = (l - r) * 4.5, ny = (u - dn) * 4.5, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
+    const nx = (l - r) * 9.0, ny = (u - dn) * 9.0, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
     const i = (y * size + x) * 4;
     data[i] = Math.round((nx / nl * 0.5 + 0.5) * 255);
     data[i + 1] = Math.round((ny / nl * 0.5 + 0.5) * 255);
     data[i + 2] = Math.round((nz / nl * 0.5 + 0.5) * 255);
-    data[i + 3] = Math.round(Math.min(1, Math.max(0, hgt[y * size + x])) * 255);
+    data[i + 3] = Math.round(Math.min(1, Math.max(0, hgt[y * size + x] * 1.35 - 0.12)) * 255);
   }
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1730,6 +1942,60 @@ function pushQuad(out, a, b, c, d, mat, ua, ub, uc, ud) {
   pushTri(out, a, b, c, mat, ua, ub, uc);
   pushTri(out, a, c, d, mat, ua, uc, ud);
 }
+function pushTriN(out, a, b, c, na, nb, nc, mat, ua = [0, 0], ub = [1, 0], uc = [0, 1]) {
+  out.push(a[0], a[1], a[2], na[0], na[1], na[2], mat, ua[0], ua[1]);
+  out.push(b[0], b[1], b[2], nb[0], nb[1], nb[2], mat, ub[0], ub[1]);
+  out.push(c[0], c[1], c[2], nc[0], nc[1], nc[2], mat, uc[0], uc[1]);
+}
+function branchGeo(out, p0, p1, r0, r1, segs, mat) {
+  const axis = V3.norm(V3.sub(p1, p0));
+  const ref = Math.abs(axis[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = V3.norm(V3.cross(ref, axis));
+  const v = V3.cross(axis, u);
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+    const off = (a, r) => {
+      const c = Math.cos(a) * r, sn = Math.sin(a) * r;
+      return [u[0] * c + v[0] * sn, u[1] * c + v[1] * sn, u[2] * c + v[2] * sn];
+    };
+    pushQuad(out, V3.add(p0, off(a0, r0)), V3.add(p0, off(a1, r0)), V3.add(p1, off(a1, r1)), V3.add(p1, off(a0, r1)), mat);
+  }
+}
+// Smooth-shaded, noise-displaced icosphere rock (organic boulders instead of faceted polyhedra).
+function icosphereSmoothGeo(out, radius, mat, detail = 1, amp = 0.3, seed = 1.0) {
+  const t = (1 + Math.sqrt(5)) / 2;
+  let verts = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+  verts = verts.map(v => V3.norm(v));
+  let faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  for (let d = 0; d < detail; d++) {
+    const cache = new Map(); const nf = [];
+    const mid = (a, b) => {
+      const key = a < b ? a + '_' + b : b + '_' + a;
+      if (cache.has(key)) return cache.get(key);
+      const m = V3.norm([(verts[a][0] + verts[b][0]) / 2, (verts[a][1] + verts[b][1]) / 2, (verts[a][2] + verts[b][2]) / 2]);
+      const idx = verts.push(m) - 1; cache.set(key, idx); return idx;
+    };
+    for (const [a, b, c] of faces) {
+      const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+      nf.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = nf;
+  }
+  const pos = verts.map((v) => {
+    const n1 = Math.sin(v[0] * 3.1 + 1.7 + seed) * Math.sin(v[1] * 2.7 + 3.1) * 0.48
+      + Math.sin(v[2] * 4.3 + v[0] * 2.1 + seed) * 0.34
+      + Math.sin((v[0] + v[1] - v[2]) * 6.4 + seed * 2.0) * 0.18;
+    const k = 1 + amp * n1;
+    return [v[0] * radius * k, (v[1] * 0.74 + 0.30) * radius * k, v[2] * radius * k];
+  });
+  const nrm = pos.map(() => [0, 0, 0]);
+  for (const [a, b, c] of faces) {
+    const n = V3.cross(V3.sub(pos[b], pos[a]), V3.sub(pos[c], pos[a]));
+    for (const idx of [a, b, c]) { nrm[idx][0] += n[0]; nrm[idx][1] += n[1]; nrm[idx][2] += n[2]; }
+  }
+  for (let i = 0; i < nrm.length; i++) nrm[i] = V3.norm(nrm[i]);
+  for (const [a, b, c] of faces) pushTriN(out, pos[a], pos[b], pos[c], nrm[a], nrm[b], nrm[c], mat);
+}
 
 function coneGeo(out, yBase, radius, height, segs, mat) {
   const apex = [0, yBase + height, 0];
@@ -1791,23 +2057,36 @@ function pushFaceQuad(out, side, x, y, z, w, h, mat) {
   else if (side === 'x+') pushQuad(out, [x, y - hh, z + hw], [x, y - hh, z - hw], [x, y + hh, z - hw], [x, y + hh, z + hw], mat, ...U);
   else pushQuad(out, [x, y - hh, z - hw], [x, y - hh, z + hw], [x, y + hh, z + hw], [x, y + hh, z - hw], mat, ...U);
 }
-function pushWindow(out, side, x, y, z, w, h) {
+function pushWindow(out, side, x, y, z, w, h, withShutters = true) {
   pushFaceQuad(out, side, x, y, z, w, h, 9);
   const go = 0.045;
+  const sw = w * 0.46;
   if (side === 'z+' || side === 'z-') {
     const dz = side === 'z+' ? go : -go;
     pushBox(out, x - w * 0.5 - 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
     pushBox(out, x + w * 0.5 + 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
     pushBox(out, x, y + h * 0.5 + 0.05, z + dz, w + 0.22, 0.11, 0.13, 6);
-    pushBox(out, x, y - h * 0.5 - 0.05, z + dz, w + 0.22, 0.11, 0.13, 6);
+    pushBox(out, x, y - h * 0.5 - 0.05, z + dz, w + 0.22, 0.13, 0.18, 6);
     pushBox(out, x, y, z + dz + 0.01, 0.05, h, 0.08, 6);
+    if (withShutters) {
+      const sx = w * 0.5 + sw * 0.5 + 0.10;
+      const zs = z + (side === 'z+' ? 0.085 : -0.085);
+      pushBox(out, x - sx, y, zs, sw, h + 0.06, 0.065, 18);
+      pushBox(out, x + sx, y, zs, sw, h + 0.06, 0.065, 18);
+    }
   } else {
     const dx = side === 'x+' ? go : -go;
     pushBox(out, x + dx, y, z - w * 0.5 - 0.05, 0.13, h + 0.2, 0.11, 6);
     pushBox(out, x + dx, y, z + w * 0.5 + 0.05, 0.13, h + 0.2, 0.11, 6);
     pushBox(out, x + dx, y + h * 0.5 + 0.05, z, 0.13, 0.11, w + 0.22, 6);
-    pushBox(out, x + dx, y - h * 0.5 - 0.05, z, 0.13, 0.11, w + 0.22, 6);
+    pushBox(out, x + dx, y - h * 0.5 - 0.05, z, 0.18, 0.13, w + 0.22, 6);
     pushBox(out, x + dx + 0.01, y, z, 0.08, h, 0.05, 6);
+    if (withShutters) {
+      const sz2 = w * 0.5 + sw * 0.5 + 0.10;
+      const xs = x + (side === 'x+' ? 0.085 : -0.085);
+      pushBox(out, xs, y, z - sz2, 0.065, h + 0.06, sw, 18);
+      pushBox(out, xs, y, z + sz2, 0.065, h + 0.06, sw, 18);
+    }
   }
 }
 function pushGable(out, baseY, w, d, rise, roofMat, gableMat, trimMat, overhang) {
@@ -1859,7 +2138,8 @@ function pushDwelling(out, w, d, baseH, wallH, rise, overhang, roofMat, opts = {
   }
   pushWindow(out, 'x+', hw + 0.02, wy, 0.0, 0.9, wh);
   pushWindow(out, 'x-', -hw - 0.02, wy, 0.0, 0.9, wh);
-  pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.02, 0.5, 0.5);
+  pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.02, 0.46, 0.46, false);
+  pushBox(out, 0.28, baseH + doorH * 0.52, dz + 0.10, 0.075, 0.16, 0.06, 11);
 }
 function pushDwellingFar(out, w, d, baseH, wallH, rise, roofMat, bmat) {
   const hw = w * 0.5, hd = d * 0.5;
@@ -1880,15 +2160,16 @@ function buildPropGeos() {
   const geos = {};
   // --- Conifer (near): bark trunk + 7 tiers of crossed needle-bough cards (60 tris) ---
   let g = [];
-  cylinderGeo(g, 0, 3.2, 0.20, 0.07, 6, 0);
-  const cTiers = 7;
+  cylinderGeo(g, 0, 0.8, 0.34, 0.21, 7, 0);
+  cylinderGeo(g, 0.8, 3.4, 0.21, 0.06, 7, 0);
+  const cTiers = 9;
   for (let t = 0; t < cTiers; t++) {
     const frac = t / (cTiers - 1);
-    const cy = 1.5 + frac * 6.7;
-    const halfW = (2.55 - frac * 1.75) * (1.0 + 0.08 * Math.sin(t * 2.1));
-    const halfH = 1.35 - frac * 0.55;
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * Math.PI + t * 0.38;
+    const cy = 1.35 + frac * 7.15;
+    const halfW = (2.65 - frac * 1.95) * (1.0 + 0.09 * Math.sin(t * 2.1));
+    const halfH = 1.28 - frac * 0.50;
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI + t * 0.32;
       const tx = Math.cos(a), tz = Math.sin(a);
       pushQuad(g, [-tx * halfW, cy - halfH, -tz * halfW], [tx * halfW, cy - halfH, tz * halfW],
         [tx * halfW, cy + halfH, tz * halfW], [-tx * halfW, cy + halfH, -tz * halfW], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
@@ -1897,8 +2178,12 @@ function buildPropGeos() {
   geos[0] = makeGeo(g);
   // --- Broadleaf (near): trunk + 7 crossed leaf clusters ---
   g = [];
-  cylinderGeo(g, 0, 2.4, 0.19, 0.095, 6, 0);
-  const bClusters = [[0, 4.6, 0, 1.9], [1.45, 3.9, 0.4, 1.6], [-1.35, 4.0, -0.45, 1.55], [0.2, 5.5, -0.3, 1.5], [-0.3, 3.3, 1.3, 1.35], [1.0, 4.8, -1.0, 1.35], [-1.2, 4.9, 0.9, 1.3]];
+  cylinderGeo(g, 0, 0.7, 0.30, 0.19, 7, 0);
+  cylinderGeo(g, 0.7, 2.6, 0.19, 0.085, 7, 0);
+  branchGeo(g, [0, 1.7, 0], [1.35, 3.6, 0.35], 0.11, 0.045, 5, 0);
+  branchGeo(g, [0, 1.9, 0], [-1.25, 3.7, -0.4], 0.11, 0.045, 5, 0);
+  branchGeo(g, [0, 2.3, 0], [0.25, 5.0, -0.3], 0.10, 0.04, 5, 0);
+  const bClusters = [[0, 4.7, 0, 1.9], [1.45, 3.9, 0.4, 1.6], [-1.35, 4.0, -0.45, 1.55], [0.2, 5.6, -0.3, 1.5], [-0.3, 3.3, 1.3, 1.35], [1.0, 4.8, -1.0, 1.35], [-1.2, 4.9, 0.9, 1.3], [0.9, 5.5, 0.7, 1.25]];
   for (let c = 0; c < bClusters.length; c++) {
     const [cx, cy, cz, rr] = bClusters[c];
     for (let k = 0; k < 2; k++) {
@@ -1909,8 +2194,8 @@ function buildPropGeos() {
   }
   geos[1] = makeGeo(g);
   // Rocks.
-  g = []; icosphereGeo(g, 1.0, 3, 1, 0.28); geos[2] = makeGeo(g);
-  g = []; icosphereGeo(g, 1.0, 3, 2, 0.34); geos[3] = makeGeo(g);
+  g = []; icosphereSmoothGeo(g, 1.02, 3, 1, 0.26, 1.3); geos[2] = makeGeo(g);
+  g = []; icosphereSmoothGeo(g, 1.0, 3, 2, 0.33, 4.7); geos[3] = makeGeo(g);
   // Hillside grass clump: two crossed alpha cards.
   g = [];
   for (let k = 0; k < 2; k++) {
@@ -2088,23 +2373,23 @@ function buildGrassBlade() {
 
 // Scattered hillside grass clumps (kind 4): crossed alpha cards break up distant slopes.
 function makeGrassClumpTexture() {
-  const W = 128, H = 128;
+  const W = 256, H = 256;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, W, H);
   let seed = 24681357;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
-  for (let i = 0; i < 34; i++) {
-    const x0 = W * (0.25 + rnd() * 0.5), y0 = H;
-    const lean = (rnd() - 0.5) * 1.4;
-    const hgt = H * (0.45 + rnd() * 0.52);
-    const g = 150 + Math.floor(rnd() * 100);
-    ctx.strokeStyle = `rgba(${g},${g},${g},${0.85 + rnd() * 0.15})`;
-    ctx.lineWidth = 2.0 + rnd() * 3.2;
+  for (let i = 0; i < 46; i++) {
+    const x0 = W * (0.22 + rnd() * 0.56), y0 = H;
+    const lean = (rnd() - 0.5) * 1.5;
+    const hgt = H * (0.42 + rnd() * 0.56);
+    const g = Math.floor(120 + rnd() * 130);
+    ctx.strokeStyle = `rgba(${g},${g + 10},${Math.floor(g * 0.85)},${0.86 + rnd() * 0.14})`;
+    ctx.lineWidth = 3.0 + rnd() * 5.0;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(x0, y0);
-    ctx.quadraticCurveTo(x0 + lean * hgt * 0.35, y0 - hgt * 0.55, x0 + lean * hgt * 0.8, y0 - hgt);
+    ctx.quadraticCurveTo(x0 + lean * hgt * 0.35, y0 - hgt * 0.55, x0 + lean * hgt * 0.85, y0 - hgt);
     ctx.stroke();
   }
   const tex = gl.createTexture();
@@ -2117,6 +2402,58 @@ function makeGrassClumpTexture() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return tex;
 }
+// Soft smoke puff (RGB = density, A = alpha) and radial additive glow sprite.
+function makePuffTexture(size = 128) {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (x, y) => { let h = (Math.imul(x, 1597334677) + Math.imul(y, 3812015801)) >>> 0; h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0; return ((h ^ (h >>> 13)) >>> 0) / 4294967295; };
+  const vn = (x, y) => {
+    const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const a = hash(x0, y0), b = hash(x0 + 1, y0), c = hash(x0, y0 + 1), d = hash(x0 + 1, y0 + 1);
+    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+  };
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = (x + 0.5) / size * 2 - 1, v = (y + 0.5) / size * 2 - 1;
+    const r = Math.hypot(u, v);
+    let n = vn(x * 0.040, y * 0.040) * 0.72 + vn(x * 0.085 + 4, y * 0.085) * 0.28;
+    n = Math.max(0, Math.min(1, (n - 0.22) * 2.0));
+    const fall = Math.max(0, 1 - r);
+    const a = Math.pow(fall, 1.7) * (0.55 + 0.45 * n);
+    const i = (y * size + x) * 4;
+    data[i] = 235; data[i + 1] = 235; data[i + 2] = 235;
+    data[i + 3] = Math.round(Math.min(1, a) * 255);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+function makeGlowTexture(size = 96) {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = (x + 0.5) / size * 2 - 1, v = (y + 0.5) / size * 2 - 1;
+    const r = Math.min(1, Math.hypot(u, v));
+    const g = Math.pow(1 - r, 2.6);
+    const i = (y * size + x) * 4;
+    data[i] = 255; data[i + 1] = 255; data[i + 2] = 255;
+    data[i + 3] = Math.round(g * 255);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+let puffTex = null, glowTex = null;
 let grassClumpTex = null;
 
 function makeInstVAO(geo, instBuf) {
@@ -2193,6 +2530,52 @@ function buildInstanceVAOs(instances, count) {
   }
   return out;
 }
+
+function buildFxVAOs(instances, count) {
+  const smoke = [], glow = [];
+  const rotY = (lx, lz, c, sn) => [lx * c - lz * sn, lx * sn + lz * c];
+  for (let i = 0; i < count; i++) {
+    const o = i * 8;
+    const kind = Math.round(instances[o + 5]);
+    if (kind !== 7 && kind !== 8 && kind !== 12 && kind !== 14) continue;
+    const x = instances[o], y = instances[o + 1], z = instances[o + 2], sc = instances[o + 3], rot = instances[o + 4], varJ = instances[o + 6];
+    const c = Math.cos(rot), sn = Math.sin(rot);
+    const phase = Math.abs(Math.sin(i * 12.9898 + kind * 3.1)) % 1;
+    const place = (lx, ly, lz) => {
+      const r = rotY(lx, lz, c, sn);
+      return [x + r[0] * sc, y + ly * sc, z + r[1] * sc];
+    };
+    if (kind === 7) {
+      const w = place(4.6 * 0.28, 2.72 + 2.5975 + 0.30, -4.0 * 0.2);
+      smoke.push(w[0], w[1], w[2], 1.15 * sc, 0.0, phase, varJ, 1.0);
+    } else if (kind === 8) {
+      const w = place(7.2 * 0.28, 3.22 + 3.2275 + 0.30, -5.0 * 0.2);
+      smoke.push(w[0], w[1], w[2], 1.35 * sc, 0.0, phase, varJ, 1.0);
+    } else if (kind === 12) {
+      const w = place(0.0, 2.50, 0.48);
+      glow.push(w[0], w[1], w[2], 3.6 * sc, 1.0, 0.0, varJ, 1.15);
+    } else if (kind === 14) {
+      const w = place(0.0, 9.55, 0.0);
+      glow.push(w[0], w[1], w[2], 6.2 * sc, 1.0, 0.0, varJ, 1.5);
+    }
+  }
+  const make = (arr) => {
+    const n = arr.length / 8;
+    if (n === 0) return { vao: null, count: 0 };
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const quad = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+    buffer(quad);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    buffer(new Float32Array(arr));
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(2, 1);
+    gl.bindVertexArray(null);
+    return { vao, count: n };
+  };
+  return { smoke: make(smoke), glow: make(glow) };
+}
+
 
 // ---------------------------------------------------------------------------------------------
 // Render targets
@@ -2915,6 +3298,52 @@ function render(time) {
     gl.drawElementsInstanced(gl.TRIANGLES, grassFarCount, gl.UNSIGNED_SHORT, 0, 88 * 88);
   }
 
+  // Atmosphere FX: chimney smoke (soft alpha) and lantern/lighthouse halos (additive at dusk).
+  if (scene.fx && (scene.fx.smoke.count > 0 || scene.fx.glow.count > 0)) {
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.DEPTH_TEST);
+    const fxGlow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
+    if (scene.fx.smoke.count > 0) {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.useProgram(progSmoke.p);
+      gl.uniformMatrix4fv(progSmoke.u.uViewProj, false, viewProj);
+      gl.uniform3fv(progSmoke.u.uCamRight, right);
+      gl.uniform3fv(progSmoke.u.uCamUp, up);
+      gl.uniform1f(progSmoke.u.uTime, shaderTime);
+      gl.uniform3fv(progSmoke.u.uCamPos, cam.pos);
+      gl.uniform3fv(progSmoke.u.uSkyAmb, skyAmb);
+      gl.uniform3fv(progSmoke.u.uSunColor, sunColor);
+      gl.uniform1f(progSmoke.u.uFogDensity, info[10]);
+      gl.uniform1f(progSmoke.u.uFogHeight, info[11]);
+      gl.uniform1f(progSmoke.u.uWaterLevel, info[1]);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, puffTex);
+      gl.uniform1i(progSmoke.u.uPuff, 0);
+      gl.bindVertexArray(scene.fx.smoke.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.fx.smoke.count);
+      statDraws++;
+    }
+    if (scene.fx.glow.count > 0 && fxGlow > 0.02) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.depthMask(false);
+      gl.useProgram(progGlow.p);
+      gl.uniformMatrix4fv(progGlow.u.uViewProj, false, viewProj);
+      gl.uniform3fv(progGlow.u.uCamRight, right);
+      gl.uniform3fv(progGlow.u.uCamUp, up);
+      gl.uniform1f(progGlow.u.uTime, shaderTime);
+      gl.uniform1f(progGlow.u.uGlow, fxGlow);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, glowTex);
+      gl.uniform1i(progGlow.u.uGlowTex, 0);
+      gl.bindVertexArray(scene.fx.glow.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, scene.fx.glow.count);
+      statDraws++;
+    }
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
   // Water (transparent pass last)
   if (showWater) {
     gl.enable(gl.BLEND);
@@ -3084,6 +3513,7 @@ function rebuildScene(preset, seed) {
     terrain: buildTerrain(world.heights),
     water: buildWater(world.info[0]),
     props: buildInstanceVAOs(world.instances, world.count),
+    fx: buildFxVAOs(world.instances, world.count),
     colliders,
   };
   shadowCached = false;
@@ -3296,6 +3726,8 @@ async function start() {
   treeTex[0] = makeTreeImpostorTexture(0);
   treeTex[1] = makeTreeImpostorTexture(1);
   grassClumpTex = makeGrassClumpTexture();
+  puffTex = makePuffTexture();
+  glowTex = makeGlowTexture();
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex]) setAniso(t);
   buildGrassBlade();
   buildBirdMesh();
