@@ -77,12 +77,18 @@ Why two cores:
   with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom chain, radial sun-shaft
   march toward the sun's screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade with contrast
   S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans adaptive-resolution edges.
-- **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; each chunk has three index buffers (vertex stride
-  1/2/4) sharing one vertex buffer, selected by camera distance, with per-frame frustum-plane culling for the main,
-  shadow and reflection passes.
+- **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; three index slices per chunk (vertex stride 1/2/4)
+  live in one element buffer bound to one VAO, selected by camera distance, with frustum-plane culling and downward
+  skirts on every chunk LOD to seal seams. Visible slices are submitted with `WEBGL_multi_draw` (≤3 draws per pass).
+- **Prop batching**: props are grouped per kind; each pass compacts frustum-visible instances (with far LOD cards past
+  150 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
-- **Performance**: ~100k triangles drawn per frame at 60+ fps @ 100% resolution; adaptive resolution keeps a 60 fps floor.
+- **Stability & frame pacing**: world-cell-anchored grass randomness (no shimmer when walking), static volumetric
+  dither (no fog flicker), 1.8 s cooldown + hysteresis on adaptive resolution (no resolution pumping), anisotropic
+  filtering on ground textures, opt-in GPU timer (`?gpu=1`).
+- **Performance**: ~100k triangles, ~20 draw calls and 60–74 fps at 100% resolution; fixed 60 Hz Blood runtime with
+  render interpolation keeps movement identical on 60 and 120 Hz displays.
 
 ## Extending
 
