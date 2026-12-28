@@ -37,7 +37,7 @@ test "scatter is deterministic, bounded and uses known kinds" {
         assert a[base] >= -half && a[base] <= half
         assert a[base + 2u64] >= -half && a[base + 2u64] <= half
         let kind: f32 = a[base + 5u64]
-        assert kind >= 0.0 && kind <= 4.0
+        assert kind >= 0.0 && kind <= 15.0
         assert a[base + 3u64] > 0.0
     }
 }

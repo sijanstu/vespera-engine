@@ -78,3 +78,20 @@ pub fn world_generate(seed: u64, preset_id: i64, mut heights: [f32], mut inst: [
     }
     world.scatter_into(p, mut inst, max_inst)
 }
+
+/// Writes the 3 settlement sites as (x, z, pad_height, pad_radius) words; returns the site count.
+@export("vespera_sites")
+pub fn sites(preset_id: i64, seed: u64, mut out: [f32]) -> u64 {
+    let p = world.preset(preset_id, seed)
+    let n: u64 = world.SITE_COUNT
+    if out.len() < n * 4u64 { return 0u64 }
+    for i in 0..n {
+        let st: world.Site = world.site_at(p, i)
+        let base: u64 = i * 4u64
+        out[base] = st.x
+        out[base + 1u64] = st.z
+        out[base + 2u64] = world.height_at(p, st.x, st.z)
+        out[base + 3u64] = world.PAD_RADIUS
+    }
+    n
+}

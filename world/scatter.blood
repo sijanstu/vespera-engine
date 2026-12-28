@@ -3,10 +3,95 @@ namespace world
 /// Instance kinds shared with the GPU backend.
 /// 0 conifer, 1 broadleaf, 2 rock small, 3 rock large, 4 grass tuft, 5 dead snag.
 pub const KIND_TREE: f32 = 0.0
-pub const KIND_BUSH: f32 = 1.0
+pub const KIND_BROADLEAF: f32 = 1.0
 pub const KIND_ROCK: f32 = 2.0
 pub const KIND_BOULDER: f32 = 3.0
 pub const KIND_GRASS: f32 = 4.0
+pub const KIND_HOUSE: f32 = 7.0
+pub const KIND_HALL: f32 = 8.0
+pub const KIND_TOWER: f32 = 9.0
+pub const KIND_WELL: f32 = 10.0
+pub const KIND_FENCE: f32 = 11.0
+pub const KIND_LAMP: f32 = 12.0
+pub const KIND_CRATES: f32 = 13.0
+pub const KIND_LIGHTHOUSE: f32 = 14.0
+pub const KIND_BUSH: f32 = 15.0
+
+fn in_site(p: Preset, x: f32, z: f32, r: f32) -> bool {
+    let hit: bool = false
+    for i in 0..SITE_COUNT {
+        let st: Site = site_at(p, i)
+        if std.f32.hypot(x - st.x, z - st.z) < r { hit = true }
+    }
+    hit
+}
+
+@overflow(wrap)
+priv fn emit_site(p: Preset, mut out: [f32], max_inst: u64, count_in: u64, idx: u64, houses: u64, lighthouse: bool, tower: bool) -> u64 {
+    let count: u64 = count_in
+    let st: Site = site_at(p, idx)
+    let ph: f32 = height_at(p, st.x, st.z)
+    let rng = math.Rng.new(p.seed ^ (0xbe11d000u64 + idx * 0x2545f4914f6cdd1du64))
+    // Plaza well.
+    if count < max_inst {
+        put(mut out, count, st.x, ph, st.z, 1.0, 0.0, KIND_WELL, 0.2 + 0.6 * rand01(mut rng))
+        count = count + 1u64
+    }
+    // Lantern posts around the plaza.
+    let lamp_n: u64 = if houses > 3u64 { 4u64 } else { 2u64 }
+    for l in 0..lamp_n {
+        if count < max_inst {
+            let a: f32 = l.to_f32() * 1.5707963 + 0.55 + (rand01(mut rng) - 0.5) * 0.4
+            let r: f32 = 4.4 + rand01(mut rng) * 0.8
+            put(mut out, count, st.x + std.f32.cos(a) * r, ph, st.z + std.f32.sin(a) * r, 1.0, a, KIND_LAMP, rand01(mut rng))
+            count = count + 1u64
+        }
+    }
+    // Houses / hall ring facing the plaza.
+    for i in 0..houses {
+        let ang: f32 = i.to_f32() * 6.2831853 / houses.to_f32() + 0.5 + (rand01(mut rng) - 0.5) * 0.3
+        let is_hall: bool = i == 0u64 && houses >= 4u64
+        let rad: f32 = if is_hall { 6.6 } else { 7.2 + rand01(mut rng) * 2.0 }
+        let bx: f32 = st.x + std.f32.cos(ang) * rad
+        let bz: f32 = st.z + std.f32.sin(ang) * rad
+        let sc: f32 = if is_hall { 1.0 + rand01(mut rng) * 0.12 } else { 0.88 + rand01(mut rng) * 0.24 }
+        let rot: f32 = ang + 1.5707963
+        let kind: f32 = if is_hall { KIND_HALL } else { KIND_HOUSE }
+        if count < max_inst {
+            put(mut out, count, bx, ph, bz, sc, rot, kind, rand01(mut rng))
+            count = count + 1u64
+        }
+        // Garden fence run beside some houses.
+        if (i % 2u64) == 1u64 && count + 2u64 <= max_inst {
+            for f in 0..2u64 {
+                let fa: f32 = ang + (f.to_f32() - 0.5) * 0.20
+                let fr: f32 = rad + 3.6
+                put(mut out, count, st.x + std.f32.cos(fa) * fr, ph, st.z + std.f32.sin(fa) * fr, 1.0, fa + 1.5707963, KIND_FENCE, 0.3 + f.to_f32() * 0.2)
+                count = count + 1u64
+            }
+        }
+    }
+    // Supply crates by the plaza.
+    if !lighthouse && count < max_inst {
+        let a: f32 = rand01(mut rng) * 6.2831853
+        put(mut out, count, st.x + std.f32.cos(a) * 5.4, ph, st.z + std.f32.sin(a) * 5.4, 0.9 + rand01(mut rng) * 0.2, rand01(mut rng) * 6.28, KIND_CRATES, rand01(mut rng))
+        count = count + 1u64
+    }
+    // Outpost landmark: coastal lighthouse or a watchtower elsewhere.
+    if lighthouse {
+        if count < max_inst {
+            let a: f32 = 0.8 + rand01(mut rng) * 0.8
+            put(mut out, count, st.x + std.f32.cos(a) * 5.4, ph, st.z + std.f32.sin(a) * 5.4, 1.0, 0.6, KIND_LIGHTHOUSE, 0.5)
+            count = count + 1u64
+        }
+    } else if tower {
+        if count < max_inst {
+            put(mut out, count, st.x + 3.4, ph, st.z + 2.2, 1.0, 0.5, KIND_TOWER, 0.6)
+            count = count + 1u64
+        }
+    }
+    count
+}
 
 fn rand01(mut r: math.Rng) -> f32 {
     (math.Rng.next(mut r) >> 40u64).to_f32() / 16777216.0
@@ -31,8 +116,14 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
     let area: f32 = p.size * p.size
     let count: u64 = 0u64
 
-    // Conifers and bushes.
-    let tree_tries: u64 = (area * 0.0046 * p.tree_density).to_u64()
+    // Settlements: main village, hamlet and an outpost with a landmark.
+    let lighthouse: bool = p.island > 0.7
+    count = emit_site(p, mut out, max_inst, count, 0u64, 6u64, false, false)
+    count = emit_site(p, mut out, max_inst, count, 1u64, 3u64, false, false)
+    count = emit_site(p, mut out, max_inst, count, 2u64, 1u64, lighthouse, !lighthouse)
+
+    // Conifers and broadleaf trees / bushes.
+    let tree_tries: u64 = (area * 0.0078 * p.tree_density).to_u64()
     let trng = math.Rng.new(p.seed ^ 0x7ee5u64)
     for _ in 0..tree_tries {
         let x: f32 = (rand01(mut trng) * 2.0 - 1.0) * half
@@ -43,8 +134,11 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         if count < max_inst {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
-            if h > p.water_level + 0.5 && h < p.snow_line - 4.0 && slope < 0.72 {
-                let kind: f32 = if variation < 0.22 { KIND_BUSH } else { KIND_TREE }
+            if h > p.water_level + 0.5 && h < p.snow_line - 2.5 && slope < 0.82 && !in_site(p, x, z, 17.0) {
+                // Desert worlds favour broadleaf/olive trees; temperate and alpine worlds favour conifers.
+                let kind: f32 = if variation < 0.16 { KIND_BUSH }
+                    else if p.clouds < 0.2 { if variation < 0.80 { KIND_BROADLEAF } else { KIND_TREE } }
+                    else if variation < 0.30 { KIND_BROADLEAF } else { KIND_TREE }
                 put(mut out, count, x, h, z, scale, rot, kind, variation)
                 count = count + 1u64
             }
@@ -62,7 +156,7 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         let scale: f32 = 0.45 + rand01(mut rrng) * 1.9
         if count < max_inst {
             let h: f32 = height_at(p, x, z)
-            if h > p.water_level + 0.1 {
+            if h > p.water_level + 0.1 && !in_site(p, x, z, 16.0) {
                 let kind: f32 = if variation > 0.78 { KIND_BOULDER } else { KIND_ROCK }
                 put(mut out, count, x, h, z, scale, rot, kind, variation)
                 count = count + 1u64
@@ -82,7 +176,7 @@ pub fn scatter_into(p: Preset, mut out: [f32], max_inst: u64) -> u64 {
         if count < max_inst {
             let h: f32 = height_at(p, x, z)
             let slope: f32 = slope_at(p, x, z)
-            if h > p.water_level + 0.3 && h < p.snow_line - 1.0 && slope < 0.9 {
+            if h > p.water_level + 0.3 && h < p.snow_line - 1.0 && slope < 0.9 && !in_site(p, x, z, 16.0) {
                 put(mut out, count, x, h, z, scale, rot, KIND_GRASS, variation)
                 count = count + 1u64
             }
