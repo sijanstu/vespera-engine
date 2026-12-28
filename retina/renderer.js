@@ -257,11 +257,13 @@ void main(){
 const VS_TERRAIN = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
+layout(location=2) in float aHeight;
 uniform mat4 uViewProj, uLightVP;
 out vec3 vPos, vNormal;
+out float vSurfaceH;
 out vec4 vShadow;
 void main(){
-  vPos = aPos; vNormal = aNormal;
+  vPos = aPos; vNormal = aNormal; vSurfaceH = aHeight;
   vShadow = uLightVP * vec4(aPos + aNormal * 0.35, 1.0);
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
@@ -269,6 +271,7 @@ void main(){
 const FS_TERRAIN = `#version 300 es
 precision highp float;
 in vec3 vPos, vNormal;
+in float vSurfaceH;
 in vec4 vShadow;
 out vec4 o;
 uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex;
@@ -284,7 +287,7 @@ ${GLSL_PBR}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
-  float h = vPos.y;
+  float h = vSurfaceH;
   // Fine procedural detail normals: strata on rock, ripples on sand.
   float n1 = fbm(vPos.xz * 0.045);
   float n2 = fbm(vPos.xz * 0.22 + 3.7);
@@ -809,10 +812,10 @@ void main(){
     vec2 radUV = radiusPx / uViewport;
     vec3 acc = col;
     float wsum = 1.0;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 6; i++) {
       float fi = float(i);
       float a = fi * 2.39996323;
-      float r = sqrt((fi + 0.5) / 8.0);
+      float r = sqrt((fi + 0.5) / 6.0);
       vec2 uv = vUv + vec2(cos(a), sin(a)) * r * radUV;
       // Keep sharp foreground from bleeding into the blur.
       float sampleDepth = texture(uDepth, clamp(uv, 0.001, 0.999)).r;
@@ -828,7 +831,7 @@ void main(){
   // --- Ray-marched volumetric height fog with sun scattering ---
   {
     float maxDist = min(dist, 160.0);
-    float stepLen = maxDist / 8.0;
+    float stepLen = maxDist / 6.0;
     float startT = fract(hash12(vUv * vec2(1024.0, 768.0))) * stepLen;
     float optical = 0.0;
     float cosSun = dot(rayDir, uSunDir);
@@ -836,7 +839,7 @@ void main(){
     float hg = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosSun, 1.5));
     vec3 scatterColor = uSunColor * (0.22 + hg * 1.5) + uHorizon * 0.25;
     float dens = uFogDensity * 3.2;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 6; i++) {
       float t = startT + float(i) * stepLen;
       if (t > maxDist) break;
       vec3 p = uCamPos + rayDir * t;
@@ -1166,7 +1169,8 @@ function generateWorld(preset, seed) {
 // Mesh builders
 // ---------------------------------------------------------------------------------------------
 function buildTerrain(heights) {
-  const mainVerts = new Float32Array(GRID * GRID * 6);
+  const VSTRIDE = 7; // pos(3), normal(3), surface height(1)
+  const mainVerts = new Float32Array(GRID * GRID * VSTRIDE);
   const size = world.info[0];
   const cell = size / (GRID - 1);
   for (let gx = 0; gx < GRID; gx++) {
@@ -1181,7 +1185,7 @@ function buildTerrain(heights) {
       const hU = heights[gx * GRID + Math.min(GRID - 1, gz + 1)];
       let nx = hL - hR, ny = 2 * cell, nz = hD - hU;
       const nl = Math.hypot(nx, ny, nz) || 1;
-      mainVerts.set([x, h, z, nx / nl, ny / nl, nz / nl], i * 6);
+      mainVerts.set([x, h, z, nx / nl, ny / nl, nz / nl, h], i * VSTRIDE);
     }
   }
   // Chunked LOD (16x16 chunks, stride 1/2/4) in ONE element buffer + ONE VAO.
@@ -1189,7 +1193,7 @@ function buildTerrain(heights) {
   const NV = GRID * GRID;
   const CH = 32;
   const chunksN = (GRID - 1) / CH;
-  const skirtDepth = 14.0;
+  const skirtDepth = 40.0;
   const extra = [];
   const ebo = [];
   const chunks = [];
@@ -1215,8 +1219,10 @@ function buildTerrain(heights) {
         for (const gi of pts) {
           const gx = Math.floor(gi / GRID), gz = gi % GRID;
           const x = (gx / (GRID - 1) - 0.5) * size, z = (gz / (GRID - 1) - 0.5) * size;
-          extra.push(x, heights[gi] - skirtDepth, z, 0, 1, 0);
-          low.push(NV + extra.length / 6 - 1);
+          const nx = mainVerts[gi * VSTRIDE + 3], ny = mainVerts[gi * VSTRIDE + 4], nz = mainVerts[gi * VSTRIDE + 5];
+          // Skirt keeps the top vertex normal and surface height so the cliff face has no shading/splat seam.
+          extra.push(x, heights[gi] - skirtDepth, z, nx, ny, nz, heights[gi]);
+          low.push(NV + extra.length / VSTRIDE - 1);
         }
         for (let i = 0; i + 1 < pts.length; i++) ebo.push(pts[i], low[i], pts[i + 1], pts[i + 1], low[i], low[i + 1]);
       };
@@ -1233,15 +1239,15 @@ function buildTerrain(heights) {
     }
     chunks.push({ center, radius, idxOffsets, idxCounts });
   }
-  const extraCount = extra.length / 6;
-  const vdata = new Float32Array(NV * 6 + extra.length);
+  const vdata = new Float32Array(NV * VSTRIDE + extra.length);
   vdata.set(mainVerts, 0);
-  vdata.set(extra, NV * 6);
+  vdata.set(extra, NV * VSTRIDE);
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
   buffer(vdata);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VSTRIDE * 4, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, VSTRIDE * 4, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, VSTRIDE * 4, 24);
   buffer(new Uint32Array(ebo), gl.ELEMENT_ARRAY_BUFFER);
   gl.bindVertexArray(null);
   return { chunks, size, vao };
@@ -1688,8 +1694,11 @@ const lightRight = [1, 0, 0], lightUp = [0, 1, 0];
 
 function computeShadow(camPos) {
   // Focus the shadow frustum ahead of the camera, snapped to texels to stop shimmer.
-  const fx = cam.mode === 'cine' ? cam.pos[0] * 0.55 : camPos[0] - Math.sin(cam.yaw) * 28;
-  const fz = cam.mode === 'cine' ? cam.pos[2] * 0.55 : camPos[2] - Math.cos(cam.yaw) * 28;
+  const look = cam.mode === 'cine' ? scene.peak : null;
+  let fx = cam.mode === 'cine' ? (cam.pos[0] * 0.3 + look.x * 0.7) : camPos[0] - Math.sin(cam.yaw) * 70;
+  let fz = cam.mode === 'cine' ? (cam.pos[2] * 0.3 + look.z * 0.7) : camPos[2] - Math.cos(cam.yaw) * 70;
+  fx = Math.max(-230, Math.min(230, fx));
+  fz = Math.max(-230, Math.min(230, fz));
   const fy = terrainAt(fx, fz);
   const R = 115;
   const eye = [fx + sunDir[0] * 220, fy + sunDir[1] * 220 + 30, fz + sunDir[2] * 220];
@@ -1796,8 +1805,8 @@ function render(time) {
     for (const ch of scene.terrain.chunks) {
       if (!location.search.includes('nocull') && !sphereVisible(planes, ch.center, ch.radius)) continue;
       const d = Math.hypot(ch.center[0] - eye[0], ch.center[2] - eye[2]);
-      let lod = d < 110 ? 0 : d < 320 ? 1 : 2;
-      if (shadowPass) lod = d < 70 ? 0 : d < 200 ? 1 : 2;
+      let lod = d < 110 ? 0 : d < 390 ? 1 : 2;
+      if (shadowPass) lod = d < 75 ? 0 : d < 230 ? 1 : 2;
       if (reflPass) lod = Math.min(2, lod + 1);
       gCounts[lod].push(ch.idxCounts[lod]);
       gOffsets[lod].push(ch.idxOffsets[lod]);
@@ -1868,7 +1877,7 @@ function render(time) {
         if (!vis) continue;
         const d = Math.hypot(x - eye[0], z - eye[2]);
         if (maxDist > 0 && d > maxDist) continue;
-        if (lo && d > 150) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
+        if (lo && d > 240) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
         else { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
       }
       if (hc > 0) {
@@ -1953,8 +1962,8 @@ function render(time) {
     statDraws++; statTris += (birdCount / 3) * BOIDS_N;
   }
 
-  // Near-field grass field: wind-blown blades wrapped around the camera.
-  if (!location.search.includes('nograss')) {
+  // Near-field grass field: wind-blown blades wrapped around the camera (skipped when far above ground).
+  if (!location.search.includes('nograss') && (cam.pos[1] - terrainAt(cam.pos[0], cam.pos[2])) < 14) {
     gl.useProgram(progGrass.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
     gl.uniform1i(progGrass.u.uHeightTex, 0);
@@ -2210,7 +2219,7 @@ function wireHud() {
 }
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2) * resScale;
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.75) * resScale;
   const w = Math.max(320, Math.floor(window.innerWidth * dpr));
   const h = Math.max(200, Math.floor(window.innerHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -2266,8 +2275,8 @@ function frame(now) {
     // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
     const prev = resScale;
     const nowMs = performance.now();
-    if (nowMs - lastResChange > 1800) {
-      if (fps < 52 && resScale > 0.42) resScale = Math.max(0.42, Math.round((resScale - 0.07) * 20) / 20);
+    if (nowMs - lastResChange > 1200) {
+      if (fps < 54 && resScale > 0.40) resScale = Math.max(0.40, Math.round((resScale - 0.08) * 20) / 20);
       else if (fps > 68 && resScale < 1) resScale = Math.min(1, Math.round((resScale + 0.05) * 20) / 20);
       if (Math.abs(resScale - prev) > 0.005) { lastResChange = nowMs; resize(); }
     }
