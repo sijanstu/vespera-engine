@@ -12,11 +12,11 @@
   canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
   .hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
   .top { display: flex; align-items: flex-start; gap: 16px; padding: 16px 20px; background: linear-gradient(180deg, rgba(4,6,10,.55), transparent); }
-  .brand { font-family: Georgia, "Iowan Old Style", serif; font-size: 17px; letter-spacing: -.01em; text-shadow: 0 2px 14px rgba(0,0,0,.8); }
+  .brand { white-space: nowrap; font-family: Georgia, "Iowan Old Style", serif; font-size: 17px; letter-spacing: -.01em; text-shadow: 0 2px 14px rgba(0,0,0,.8); }
   .brand small { display: block; font: 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .16em; color: #b9c9e8; margin-top: 4px; }
-  .stats { margin-left: auto; text-align: right; font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c6d4f0; text-shadow: 0 1px 8px rgba(0,0,0,.9); pointer-events: none; }
+  .stats { margin-left: auto; text-align: right; white-space: pre-line; font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c6d4f0; text-shadow: 0 1px 8px rgba(0,0,0,.9); pointer-events: none; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 20px; background: linear-gradient(0deg, rgba(4,6,10,.62), transparent); pointer-events: auto; align-items: center; }
-  .group { display: flex; gap: 6px; align-items: center; padding: 5px; border-radius: 12px; background: rgba(10,14,22,.62); border: 1px solid var(--line); backdrop-filter: blur(10px); }
+  .group { display: flex; gap: 6px; align-items: center; padding: 5px; border-radius: 12px; background: rgba(10,14,22,.80); border: 1px solid var(--line); }
   button { border: 0; border-radius: 8px; padding: 7px 11px; background: transparent; color: var(--muted); font: 500 12px/1 inherit; cursor: pointer; }
   button:hover { color: var(--text); background: rgba(121,184,255,.10); }
   button.on { background: rgba(121,184,255,.2); color: #fff; }
