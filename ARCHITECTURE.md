@@ -55,12 +55,15 @@ Why two cores:
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
   mapping (stronger near the camera), wet shoreline darkening, slope cavity AO, PBR sun + hemisphere ambient.
-- **Vegetation**: conifer and broadleaf trees are alpha-tested foliage cards using canvas-generated needle/leaf
-  textures with backlit translucency, wind sway and leafy shadows; near-field grass is a 19,600-instance shader
+- **Vegetation**: conifer and broadleaf trees are alpha-tested foliage cards using canvas-generated drooping-bough
+  needle textures and clumped leaf textures with backlit translucency, wind sway and leafy shadows; near-field grass is a 19,600-instance shader
   field of bent blades wrapped around the camera, sampling the heightmap, shadow map and cloud shadows.
 - **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
   rotation/scale/variation, snow settling on upward faces above the snow line.
-- **Shadows**: 4096² directional depth map snapped to texels, 3×3 PCF with slope-scaled bias.
+- **Shadows**: 4096² directional depth map snapped to texels with **PCSS** — blocker search plus
+  contact-hardening variable-penumbra PCF, so shadows are crisp up close and soften with distance.
+- **Ambient occlusion**: half-res depth-reconstructed **SSAO** (12-sample hemisphere, world-space radius,
+  spiral-rotated noise) blurred and multiplied into the composite for grounded contact shading.
 - **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
   shoreline foam, fog blend to horizon, spans the horizon.
 - **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a half-res

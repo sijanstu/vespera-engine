@@ -4,11 +4,15 @@ A dual-core game engine: **Blood is the brain, the GPU is the retina**.
 
 - **Blood organs** (`math`, `ecs`, `sim`, `physics`, `particles`, `render`) are a deterministic fixed-point simulation core.
 - **`world` + `bridge`** (Blood) grow complete environments — terrain, biomes, scatter, sun/fog/climate params — and export them as typed buffers through WASM.
-- **`retina`** (WebGL2) is the GPU backend: PBR direct lighting, 4096² PCF shadows, atmospheric sky with clouds, **planar-reflected water** with Fresnel/depth shore, **procedural detail normal mapping**, **moving cloud shadows**, **cinematic depth of field**, **ray-marched volumetric height fog**, **screen-space sun shafts**, **procedural alpha-tested foliage trees** (needle/leaf cards with translucency), a **shader-driven near-field grass field** (~20k wind-blown blades wrapped around the camera), GPU-instanced rocks, reflection-mapped water, HDR scene pass, bloom, ACES tonemapping, film grade and FXAA. Zero external assets: every texture, normal and colour is procedural.
+- **`retina`** (WebGL2) is the GPU backend: PBR direct lighting, 4096² PCF shadows, atmospheric sky with clouds, **planar-reflected water** with Fresnel/depth shore, **procedural detail normal mapping**, **SSAO**, **PCSS contact-hardening soft shadows**, **analytic specular IBL**, **moving cloud shadows**, **cinematic depth of field**, **ray-marched volumetric height fog**, **screen-space sun shafts**, **procedural alpha-tested foliage trees** (needle/leaf cards with translucency), a **shader-driven near-field grass field** (~20k wind-blown blades wrapped around the camera), GPU-instanced rocks, reflection-mapped water, HDR scene pass, bloom, ACES tonemapping, film grade and FXAA. Zero external assets: every texture, normal and colour is procedural.
 - **Adaptive resolution** holds a 60 fps floor and scales up toward 120 fps on fast displays (shown live in the HUD as `NN% res`).
 - **`studio`** is a native Blood `pkg/ui` host (fixed-step loop, 3D frame painter, built-in 5×7 vector font, showcase scene).
 
 ## Run the realistic worlds (retina)
+
+```sh
+make desktop      # full-performance Chrome/Brave app window (uncapped frame rate)
+```
 
 ```sh
 export PATH="/opt/homebrew/opt/lld/bin:/Users/bhand/.blood/bin:$PATH"
