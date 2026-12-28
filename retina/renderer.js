@@ -39,6 +39,27 @@ const M4 = {
     }
     return o;
   },
+  invert(m) {
+    const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3], a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+    const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11], a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+    const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10;
+    const b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
+    const b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;
+    const b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!det) return new Float32Array(16);
+    det = 1.0 / det;
+    return new Float32Array([
+      (a11 * b11 - a12 * b10 + a13 * b09) * det, (a02 * b10 - a01 * b11 - a03 * b09) * det,
+      (a31 * b05 - a32 * b04 + a33 * b03) * det, (a22 * b04 - a21 * b05 - a23 * b03) * det,
+      (a12 * b08 - a10 * b11 - a13 * b07) * det, (a00 * b11 - a02 * b08 + a03 * b07) * det,
+      (a32 * b02 - a30 * b05 - a33 * b01) * det, (a20 * b05 - a22 * b02 + a23 * b01) * det,
+      (a10 * b10 - a11 * b08 + a13 * b06) * det, (a01 * b08 - a00 * b10 - a03 * b06) * det,
+      (a30 * b04 - a31 * b02 + a33 * b00) * det, (a21 * b02 - a20 * b04 - a23 * b00) * det,
+      (a11 * b07 - a10 * b09 - a12 * b06) * det, (a00 * b09 - a01 * b07 + a02 * b06) * det,
+      (a31 * b01 - a30 * b03 - a32 * b00) * det, (a20 * b03 - a21 * b01 + a22 * b00) * det,
+    ]);
+  },
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -243,8 +264,9 @@ void main(){
   float n1 = fbm(vPos.xz * 0.045);
   float n2 = fbm(vPos.xz * 0.22 + 3.7);
   float slope = 1.0 - N.y;
-  vec3 bx = dFdx(vPos), by = dFdy(vPos);
   float grain = (vnoise(vPos.xz * 1.7) - 0.5) * 2.0;
+  float nearDist = length(vPos - uCamPos);
+  float nearK = 1.0 - smoothstep(8.0, 60.0, nearDist);
 
   float wSand = 1.0 - smoothstep(uWaterLevel + 0.15, uWaterLevel + 1.05, h + (n2 - 0.5) * 0.5);
   float wRock = smoothstep(uRockSlope - 0.10, uRockSlope + 0.10, slope + (n1 - 0.5) * 0.12);
@@ -275,11 +297,17 @@ void main(){
   albedo *= (1.0 - wet * 0.35);
   rough = mix(rough, 0.35, wet * 0.6);
 
-  // Tiled procedural detail: two scales of height/normal grain break up flat faces.
+  // Soil / dry-grass breaks and mottling.
+  float soil = smoothstep(0.58, 0.82, vnoise(vPos.xz * 0.55 + 3.1));
+  albedo = mix(albedo, albedo * vec3(1.22, 1.12, 0.82), soil * 0.5 * wGrass);
+
+  // Tiled procedural detail: three scales of height/normal grain break up flat faces.
   vec4 dA = texture(uDetail, vPos.xz * 0.085);
   vec4 dB = texture(uDetail, vPos.xz * 0.37 + 0.37);
-  vec2 dn = (dA.xy * 2.0 - 1.0) * 0.9 + (dB.xy * 2.0 - 1.0) * 0.55;
+  vec4 dC = texture(uDetail, vPos.xz * 1.35 + 0.71);
+  vec2 dn = (dA.xy * 2.0 - 1.0) * 0.9 + (dB.xy * 2.0 - 1.0) * 0.55 + (dC.xy * 2.0 - 1.0) * (0.9 * nearK);
   float detA = mix(1.0, 0.70 + 0.60 * dA.a, 0.55) * mix(1.0, 0.76 + 0.48 * dB.a, 0.45);
+  detA *= mix(1.0, 0.62 + 0.76 * dC.a, 0.75 * nearK);
   albedo *= detA;
 
   // Micro normal perturbation from detail map and grain.
@@ -310,49 +338,67 @@ const VS_PROPS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in float aMat;
-layout(location=3) in vec3 iPos;
-layout(location=4) in vec4 iParams; // scale, rotY, kind, variation
+layout(location=5) in vec2 aUv;
+layout(location=6) in vec3 iPos;
+layout(location=7) in vec4 iParams; // scale, rotY, kind, variation
 uniform mat4 uViewProj, uLightVP;
 uniform float uTime;
 out vec3 vPos, vNormal;
 out vec4 vShadow;
 out float vMat, vVar, vLocalY;
+out vec2 vUv;
 void main(){
   float scale = iParams.x, rot = iParams.y, kind = iParams.z, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
   vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
   vec3 ln = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
   // Wind sway on foliage and grass: taller parts move more.
-  float foliage = (kind < 1.5 || kind > 3.5) ? 1.0 : 0.0;
+  float foliage = (aMat < 0.5 || (aMat > 2.5 && aMat < 3.5)) ? 0.0 : 1.0;
   float hLocal = max(aPos.y, 0.0);
-  float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.06 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.02;
-  lp.x += wave * foliage * hLocal * hLocal;
-  lp.z += wave * 0.6 * foliage * hLocal * hLocal;
+  float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.045 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.015;
+  lp.x += wave * foliage * hLocal * 0.5;
+  lp.z += wave * 0.6 * foliage * hLocal * 0.5;
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
+  vUv = aUv;
   vShadow = uLightVP * vec4(world + normalize(ln) * 0.12, 1.0);
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
 
 const VS_PROPS_DEPTH = `#version 300 es
 layout(location=0) in vec3 aPos;
-layout(location=3) in vec3 iPos;
-layout(location=4) in vec4 iParams;
+layout(location=2) in float aMat;
+layout(location=5) in vec2 aUv;
+layout(location=6) in vec3 iPos;
+layout(location=7) in vec4 iParams;
 uniform mat4 uLightVP;
+out vec2 vUv;
+out float vMat;
 void main(){
   float c = cos(iParams.y), s = sin(iParams.y);
   vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
+  vUv = aUv; vMat = aMat;
   gl_Position = uLightVP * vec4(iPos + lp * iParams.x, 1.0);
+}`;
+
+const FS_DEPTH_ALPHA = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in float vMat;
+uniform sampler2D uFoliage0, uFoliage1;
+void main(){
+  if (vMat > 0.5 && vMat < 1.5) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
+  else if (vMat > 1.5 && vMat < 2.5) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
 }`;
 
 const FS_PROPS = `#version 300 es
 precision highp float;
-vec3 growGrass(vec3 c, float v, float h) { vec3 tip = mix(c, c * vec3(1.6, 1.45, 0.85), 0.55); return mix(c * 0.55, tip, clamp(h, 0.0, 1.0)) * (0.75 + 0.5 * v); }
 in vec3 vPos, vNormal;
 in vec4 vShadow;
 in float vMat, vVar, vLocalY;
+in vec2 vUv;
 out vec4 o;
-uniform sampler2D uShadow, uDetail;
+uniform sampler2D uShadow, uDetail, uFoliage0, uFoliage1;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
@@ -375,43 +421,135 @@ void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   if (!gl_FrontFacing) N = -N;
-  vec3 albedo; float rough;
+  vec3 albedo; float rough; float alpha = 1.0;
   if (vMat < 0.5) { // bark
-    albedo = vec3(0.15, 0.10, 0.065) * (0.75 + 0.5 * vVar); rough = 0.95;
-  } else if (vMat < 1.5) { // foliage
-    vec3 c = uTreeCol * (0.72 + 0.55 * vVar);
-    float needle = vnoise(vPos.xz * 2.4 + vPos.y * 1.7);
-    albedo = c * (0.75 + 0.5 * needle); rough = 0.86;
+    albedo = vec3(0.13, 0.09, 0.06) * (0.7 + 0.6 * vVar); rough = 0.95;
+  } else if (vMat < 1.5) { // conifer needle card
+    vec4 tx = texture(uFoliage0, vUv);
+    if (tx.a < 0.45) discard;
+    albedo = uTreeCol * (0.55 + 0.85 * tx.r) * (0.72 + 0.5 * vVar);
+    rough = 0.88;
+  } else if (vMat < 2.5) { // broadleaf cluster card
+    vec4 tx = texture(uFoliage1, vUv);
+    if (tx.a < 0.45) discard;
+    albedo = uTreeCol * vec3(1.22, 1.18, 0.85) * (0.55 + 0.9 * tx.r) * (0.72 + 0.5 * vVar);
+    rough = 0.86;
   } else if (vMat < 3.5) { // rock
-    float strata = 0.72 + 0.5 * vnoise(vPos.xz * 0.9 + vPos.y * 0.4) + 0.15 * sin(vPos.y * 1.6 + vVar * 9.0);
-    albedo = mix(uRockCol, uRockCol * vec3(1.15, 1.08, 0.98), vVar) * strata; rough = 0.82;
-  } else { // grass tuft
-    albedo = growGrass(uGrassCol, vVar, vLocalY);
-    rough = 0.95;
+    float strata = 0.55 + 0.55 * vnoise(vPos.xz * 0.9 + vPos.y * 0.4) + 0.18 * sin(vPos.y * 1.6 + vVar * 9.0);
+    albedo = mix(uRockCol * 0.78, uRockCol * vec3(0.95, 0.9, 0.82), vVar) * strata; rough = 0.82;
+  } else {
+    albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
   // Procedural detail texture adds surface grain to rocks and foliage.
   vec3 dTex = texture(uDetail, vPos.xz * 0.30 + vPos.y * 0.17).xyz * 2.0 - 1.0;
   float dGrain = texture(uDetail, vPos.xz * 0.9 + vPos.y * 0.4).a;
-  if (vMat > 1.5 && vMat < 3.5) {
-    albedo *= 0.76 + 0.48 * dGrain;
+  if (vMat > 2.5 && vMat < 3.5) {
+    albedo *= 0.72 + 0.56 * dGrain;
     N = normalize(N + dTex * 0.55);
-  } else if (vMat > 0.5 && vMat < 1.5) {
-    albedo *= 0.80 + 0.40 * dGrain;
   }
   // Snow settles on upward faces above the snow line.
   float snowW = smoothstep(uSnowLine - 6.0, uSnowLine + 2.0, vPos.y) * smoothstep(0.15, 0.55, N.y);
-  if (vMat < 0.5) snowW = 0.0;
+  if (vMat < 0.5 || (vMat > 0.5 && vMat < 2.5)) snowW = 0.0;
   albedo = mix(albedo, uSnowCol * 0.95, snowW * 0.85);
   rough = mix(rough, 0.5, snowW * 0.8);
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+  if (vMat > 0.5 && vMat < 2.5) {
+    // Leaves transmit light: add a backlit glow and extra sky ambient.
+    col += albedo * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.45 * sh;
+    col += albedo * uSkyAmb * 0.30;
+  }
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
   vec3 fogCol = skyColor(vdir);
   col = mix(col, fogCol, clamp(fog, 0.0, 0.92));
+  o = vec4(col, 1.0);
+}`;
+
+const VS_GRASS = `#version 300 es
+layout(location=0) in vec3 aBlade;
+uniform mat4 uViewProj, uLightVP;
+uniform sampler2D uHeightTex;
+uniform vec3 uCamPos;
+uniform float uSize, uWaterLevel, uSnowLine, uTime;
+out vec3 vWorld, vNormal;
+out float vH, vVar;
+out vec4 vShadow;
+float h11(float n){ return fract(sin(n) * 43758.5453); }
+void main(){
+  float id = float(gl_InstanceID);
+  float cell = 0.19;
+  float gx = mod(id, 140.0);
+  float gz = floor(id / 140.0);
+  vec2 camCell = floor(uCamPos.xz / cell);
+  vec2 wpos2 = (camCell + vec2(gx - 70.5, gz - 70.5)) * cell;
+  float r1 = h11(id * 1.13 + 0.7), r2 = h11(id * 2.71 + 3.1), r3 = h11(id * 3.37 + 5.3), r4 = h11(id * 4.19 + 9.7);
+  wpos2 += (vec2(r1, r2) - 0.5) * cell * 0.9;
+  vec2 d = wpos2 - uCamPos.xz;
+  float dist = length(d);
+  float inside = step(dist, 13.1);
+  vec2 huv = wpos2 / uSize + 0.5;
+  float ground = textureLod(uHeightTex, clamp(huv, 0.001, 0.999), 0.0).r;
+  float inWorld = step(0.002, huv.x) * step(huv.x, 0.998) * step(0.002, huv.y) * step(huv.y, 0.998);
+  float ok = inside * inWorld
+    * smoothstep(uWaterLevel + 0.05, uWaterLevel + 0.5, ground)
+    * (1.0 - smoothstep(uSnowLine - 2.0, uSnowLine + 1.0, ground));
+  float fade = 1.0 - smoothstep(10.0, 13.1, dist);
+  float clump = h11(floor(wpos2.x * 0.35) * 7.1 + floor(wpos2.y * 0.35) * 13.7);
+  float height = (0.11 + 0.24 * r3 + 0.09 * clump) * ok * fade;
+  float width = (0.011 + 0.011 * r4) * ok;
+  float ang = r1 * 6.2831;
+  float lean = 0.25 + 0.55 * r2;
+  float wind = sin(uTime * 1.9 + wpos2.x * 0.35 + wpos2.y * 0.28) * 0.5 + sin(uTime * 3.3 + wpos2.x * 0.9 + wpos2.y * 0.5) * 0.25;
+  float h = aBlade.y;
+  vec3 up = vec3(sin(ang) * lean * 0.45 + wind * 0.28, 1.0, cos(ang) * lean * 0.45 + wind * 0.16);
+  vec3 side = vec3(cos(ang), 0.0, -sin(ang)) * width * (1.0 - h * 0.85);
+  vec3 world = vec3(wpos2.x, ground - 0.02, wpos2.y) + side * aBlade.x + up * h * height;
+  vWorld = world; vH = h; vVar = r4;
+  vNormal = normalize(vec3(cos(ang) * 0.35, 1.0, -sin(ang) * 0.35));
+  vShadow = uLightVP * vec4(world + vec3(0.0, 0.06, 0.0), 1.0);
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FS_GRASS = `#version 300 es
+precision highp float;
+in vec3 vWorld, vNormal;
+in float vH, vVar;
+in vec4 vShadow;
+out vec4 o;
+uniform sampler2D uShadow;
+uniform vec3 uSkyAmb, uGroundAmb, uGrassCol, uCamPos;
+uniform float uFogDensity, uFogHeight, uWaterLevel;
+${GLSL_NOISE}
+${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
+void main(){
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(uCamPos - vWorld);
+  vec3 proj = vShadow.xyz / vShadow.w * 0.5 + 0.5;
+  float sh = 1.0;
+  if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z < 1.0) {
+    vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
+    float s = 0.0;
+    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+      s += proj.z - 0.0012 <= texture(uShadow, proj.xy + vec2(x, y) * texel * 1.8).r ? 1.0 : 0.0;
+    }
+    sh = s / 9.0;
+  }
+  sh *= cloudShadow(vWorld);
+  vec3 base = uGrassCol * (0.55 + 0.40 * vVar);
+  base = mix(base, base * vec3(1.22, 1.14, 0.78), vH * 0.65);
+  base *= 0.72 + 0.5 * vnoise(vWorld.xz * 2.3 + vVar * 9.0);
+  float ndl = max(dot(N, uSunDir), 0.0) * 0.6 + 0.4;
+  vec3 col = base * (uSunColor * ndl * sh * 0.85 + uSkyAmb * 0.45 + uGroundAmb * 0.35);
+  col += base * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.25 * sh;
+  float dist = length(vWorld - uCamPos);
+  float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
+  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
+  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.9));
   o = vec4(col, 1.0);
 }`;
 
@@ -522,41 +660,102 @@ void main(){
 const FS_COMPOSITE = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 o;
-uniform sampler2D uScene, uBloomA, uBloomB;
-uniform float uExposure, uTime, uSunVis;
-uniform vec2 uSunPos;
+uniform sampler2D uScene, uBloomA, uBloomB, uDepth;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos, uSunDir, uSunColor, uZenith, uHorizon;
+uniform float uExposure, uTime, uSunVis, uFocus, uAperture, uMaxBlur, uFogDensity, uFogHeight, uWaterLevel, uClouds;
+uniform vec2 uSunPos, uViewport;
+
 vec3 aces(vec3 x){
   const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+
 void main(){
+  // Reconstruct world position and view distance from the depth buffer.
+  float depth = texture(uDepth, vUv).r;
+  vec4 wp4 = uInvViewProj * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec3 world = wp4.xyz / wp4.w;
+  vec3 ray = world - uCamPos;
+  float dist = length(ray);
+  vec3 rayDir = ray / max(dist, 0.001);
+
+  // --- Depth of field: thin-lens circle of confusion ---
+  float coc = clamp(abs(dist - uFocus) * uAperture / max(dist, 0.5), 0.0, 1.0);
   vec3 col = texture(uScene, vUv).rgb;
+  if (coc > 0.02) {
+    float radiusPx = coc * uMaxBlur;
+    vec2 radUV = radiusPx / uViewport;
+    vec3 acc = col;
+    float wsum = 1.0;
+    for (int i = 0; i < 8; i++) {
+      float fi = float(i);
+      float a = fi * 2.39996323;
+      float r = sqrt((fi + 0.5) / 8.0);
+      vec2 uv = vUv + vec2(cos(a), sin(a)) * r * radUV;
+      // Keep sharp foreground from bleeding into the blur.
+      float sampleDepth = texture(uDepth, clamp(uv, 0.001, 0.999)).r;
+      vec4 swp = uInvViewProj * vec4(clamp(uv, 0.001, 0.999) * 2.0 - 1.0, sampleDepth * 2.0 - 1.0, 1.0);
+      float sdist = length(swp.xyz / swp.w - uCamPos);
+      float wgt = 1.0 - clamp((sdist - uFocus) * uAperture / max(sdist, 0.5) * 0.9, 0.0, 0.85);
+      acc += texture(uScene, clamp(uv, 0.001, 0.999)).rgb * wgt;
+      wsum += wgt;
+    }
+    col = acc / wsum;
+  }
+
+  // --- Ray-marched volumetric height fog with sun scattering ---
+  {
+    float maxDist = min(dist, 160.0);
+    float stepLen = maxDist / 8.0;
+    float startT = fract(hash12(vUv * 512.0 + uTime)) * stepLen;
+    float optical = 0.0;
+    float cosSun = dot(rayDir, uSunDir);
+    float g = 0.62;
+    float hg = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosSun, 1.5));
+    vec3 scatterColor = uSunColor * (0.22 + hg * 1.5) + uHorizon * 0.25;
+    float dens = uFogDensity * 3.2;
+    for (int i = 0; i < 8; i++) {
+      float t = startT + float(i) * stepLen;
+      if (t > maxDist) break;
+      vec3 p = uCamPos + rayDir * t;
+      float d = dens * exp(-max(p.y - uWaterLevel, 0.0) / uFogHeight);
+      optical += d * stepLen;
+    }
+    float T = exp(-optical);
+    col = col * mix(1.0, T, 0.55) + scatterColor * (1.0 - T) * 0.22;
+  }
+
   col += texture(uBloomA, vUv).rgb * 0.28 + texture(uBloomB, vUv).rgb * 0.22;
-  // Screen-space sun shafts: radial march of the bright pass toward the sun.
+
+  // --- Screen-space sun shafts ---
   if (uSunVis > 0.001) {
-    vec2 stepDir = (uSunPos - vUv) / 10.0;
+    vec2 stepDir = (uSunPos - vUv) / 7.0;
     vec2 uv = vUv;
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 7; i++) {
       uv += stepDir;
-      float wgt = 1.0 - float(i) / 10.0;
+      float wgt = 1.0 - float(i) / 7.0;
       acc += texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb * wgt;
       wsum += wgt;
     }
-    col += (acc / wsum) * uSunVis * 0.32;
+    col += (acc / wsum) * uSunVis * 0.30;
   }
+
   col = aces(col * uExposure);
-  // Gentle filmic grade: cool shadows, warm highlights.
+  // Filmic grade: cool shadows, warm highlights, gentle contrast S-curve.
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(col, col * vec3(0.94, 0.98, 1.06), (1.0 - l) * 0.20);
-  col = mix(col, col * vec3(1.04, 1.00, 0.95), l * 0.16);
-  col = pow(col, vec3(1.0 / 2.2));
-  // Vignette + subtle grain.
+  col = mix(col, col * vec3(0.92, 0.97, 1.08), (1.0 - l) * 0.24);
+  col = mix(col, col * vec3(1.05, 1.00, 0.93), l * 0.18);
+  col = col * col * (3.0 - 2.0 * col) * 0.35 + col * 0.65;
+  float sat = 1.08;
+  col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, sat);
+  col = pow(max(col, 0.0), vec3(1.0 / 2.2));
   vec2 q = vUv - 0.5;
-  col *= 1.0 - dot(q, q) * 0.55;
-  col += (hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime)) - 0.5) * 0.018;
+  col *= 1.0 - dot(q, q) * 0.6;
+  col += (hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime)) - 0.5) * 0.016;
   o = vec4(col, 1.0);
 }`;
 
@@ -597,7 +796,8 @@ const progSky = program(VS_FULL, FS_SKY);
 const progTerrain = program(VS_TERRAIN, FS_TERRAIN);
 const progDepthTerrain = program(VS_DEPTH_TERRAIN, FS_DEPTH);
 const progProps = program(VS_PROPS, FS_PROPS);
-const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH);
+const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
+const progGrass = program(VS_GRASS, FS_GRASS);
 const progWater = program(VS_WATER, FS_WATER);
 const progBright = program(VS_FULL, FS_BRIGHT);
 const progBlur = program(VS_FULL, FS_BLUR);
@@ -610,6 +810,57 @@ const emptyVAO = gl.createVertexArray();
 // World loading (Blood WASM brain)
 // ---------------------------------------------------------------------------------------------
 const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN'];
+
+// Procedural foliage cards (conifer needles, broadleaf cluster) drawn once on a canvas.
+let foliageTex = [null, null];
+function makeFoliageTexture(kind) {
+  const size = 256;
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+  let seed = kind === 0 ? 987654321 : 123456789;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  if (kind === 0) {
+    // Conifer bough: downward-widening triangle of needle sprays.
+    for (let i = 0; i < 5200; i++) {
+      const v = Math.pow(rnd(), 0.75);            // 0 at top .. 1 at bottom
+      const maxW = 0.06 + v * 0.42;
+      const u = (rnd() * 2 - 1) * maxW;
+      const x = 0.5 + u, y = 0.06 + v * 0.88;
+      const ang = Math.PI * 0.5 + Math.sign(u) * (0.5 + rnd() * 0.7);
+      const len = 6 + rnd() * 10;
+      const g = 140 + Math.floor(rnd() * 115);
+      ctx.strokeStyle = `rgba(${g},${g},${g},${0.55 + rnd() * 0.45})`;
+      ctx.lineWidth = 1.2 + rnd() * 1.8;
+      ctx.beginPath(); ctx.moveTo(x * size, y * size);
+      ctx.lineTo((x + Math.cos(ang) * len / size) * size, (y + Math.sin(ang) * len / size) * size);
+      ctx.stroke();
+    }
+  } else {
+    // Broadleaf cluster: overlapping leaf ellipses inside a soft blob.
+    for (let i = 0; i < 1100; i++) {
+      const r = Math.pow(rnd(), 0.62) * 0.43;
+      const a = rnd() * Math.PI * 2;
+      const x = 0.5 + Math.cos(a) * r, y = 0.5 + Math.sin(a) * r * 0.92;
+      const ang = rnd() * Math.PI;
+      const g = 120 + Math.floor(rnd() * 135);
+      ctx.fillStyle = `rgba(${g},${g},${g},${0.6 + rnd() * 0.4})`;
+      ctx.beginPath();
+      ctx.ellipse(x * size, y * size, 5 + rnd() * 6, 2.2 + rnd() * 2.4, ang, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
 
 // Tileable procedural detail map (normal in RGB, height in A) generated once on the CPU.
 let detailTex = null;
@@ -661,7 +912,7 @@ function cloudShadowAt(p) {
   }
   return n;
 }
-const GRID = 257;
+let GRID = 513;
 let wasm = null;
 let world = null; // { heights, store, info, instances }
 
@@ -670,6 +921,7 @@ async function initWasm() {
   const { instance } = await WebAssembly.instantiate(bytes);
   wasm = instance.exports;
   wasm.__wasm_call_ctors();
+  GRID = Number(wasm.vespera_grid_size());
 }
 
 function sampleHeight(heights, x, z, size) {
@@ -755,15 +1007,20 @@ function buildWater(size) {
   return { vao, count: idx.length };
 }
 
-// Geometry format: interleaved pos(3), normal(3), mat(1) -> 7 floats per vertex.
+// Geometry format: interleaved pos(3), normal(3), mat(1), uv(2) -> 9 floats per vertex.
 function makeGeo(tris) {
   return new Float32Array(tris.flat());
 }
-function pushTri(out, a, b, c, mat) {
+function pushTri(out, a, b, c, mat, ua = [0, 0], ub = [1, 0], uc = [0, 1]) {
   const n = V3.norm(V3.cross(V3.sub(b, a), V3.sub(c, a)));
-  for (const p of [a, b, c]) out.push(p[0], p[1], p[2], n[0], n[1], n[2], mat);
+  out.push(a[0], a[1], a[2], n[0], n[1], n[2], mat, ua[0], ua[1]);
+  out.push(b[0], b[1], b[2], n[0], n[1], n[2], mat, ub[0], ub[1]);
+  out.push(c[0], c[1], c[2], n[0], n[1], n[2], mat, uc[0], uc[1]);
 }
-function pushQuad(out, a, b, c, d, mat) { pushTri(out, a, b, c, mat); pushTri(out, a, c, d, mat); }
+function pushQuad(out, a, b, c, d, mat, ua, ub, uc, ud) {
+  pushTri(out, a, b, c, mat, ua, ub, uc);
+  pushTri(out, a, c, d, mat, ua, uc, ud);
+}
 
 function coneGeo(out, yBase, radius, height, segs, mat) {
   const apex = [0, yBase + height, 0];
@@ -810,46 +1067,66 @@ function icosphereGeo(out, radius, mat, detail = 1, jitter = 0.0) {
 
 function buildPropGeos() {
   const geos = {};
-  // Conifer: trunk + three stacked cones (mat 0 bark, 1 foliage)
+  // Conifer: trunk + five tiers of crossed needle cards (mat 1).
   let g = [];
-  cylinderGeo(g, 0, 2.4, 0.24, 0.14, 7, 0);
-  coneGeo(g, 1.6, 2.15, 3.4, 9, 1);
-  coneGeo(g, 3.7, 1.7, 3.2, 9, 1);
-  coneGeo(g, 5.5, 1.15, 3.0, 9, 1);
+  cylinderGeo(g, 0, 2.8, 0.24, 0.11, 7, 0);
+  const tiers = 5;
+  for (let t = 0; t < tiers; t++) {
+    const frac = t / (tiers - 1);
+    const cy = 1.5 + frac * 6.3;
+    const halfW = 2.7 * (1 - frac * 0.70);
+    const halfH = 1.45 - frac * 0.22;
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI + t * 0.35;
+      const px = -Math.sin(a) * halfW, pz = Math.cos(a) * halfW;
+      pushQuad(g, [-px, cy - halfH, -pz], [px, cy - halfH, pz], [px, cy + halfH, pz], [-px, cy + halfH, -pz], 1,
+        [0, 1], [1, 1], [1, 0], [0, 0]);
+    }
+  }
   geos[0] = makeGeo(g);
 
-  // Broadleaf bush: short trunk + clustered blobs
+  // Broadleaf: short trunk + clustered leaf cards (mat 2).
   g = [];
-  cylinderGeo(g, 0, 1.3, 0.2, 0.14, 7, 0);
-  const blob = (cx, cy, cz, r) => {
-    const tmp = []; icosphereGeo(tmp, r, 1, 1);
-    for (let i = 0; i < tmp.length; i += 7) { tmp[i] += cx; tmp[i + 1] += cy; tmp[i + 2] += cz; }
-    g.push(...tmp);
-  };
-  blob(0, 2.4, 0, 1.5); blob(1.1, 2.1, 0.4, 1.1); blob(-0.9, 2.2, -0.5, 1.15); blob(0.1, 3.3, -0.2, 1.05);
+  cylinderGeo(g, 0, 1.8, 0.22, 0.13, 7, 0);
+  const clusters = [[0, 3.0, 0, 2.0], [1.25, 2.5, 0.45, 1.55], [-1.15, 2.6, -0.4, 1.5], [0.15, 3.85, -0.35, 1.45], [-0.2, 2.2, 1.2, 1.3]];
+  for (let c = 0; c < clusters.length; c++) {
+    const [cx, cy, cz, rr] = clusters[c];
+    for (let k = 0; k < 2; k++) {
+      const a = k * Math.PI * 0.5 + c * 0.7;
+      const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
+      pushQuad(g, [cx - dx, cy - rr, cz - dz], [cx + dx, cy - rr, cz + dz], [cx + dx, cy + rr, cz + dz], [cx - dx, cy + rr, cz - dz], 2,
+        [0, 1], [1, 1], [1, 0], [0, 0]);
+    }
+  }
   geos[1] = makeGeo(g);
 
-  // Rocks: faceted icosahedra (flat face normals give crisp mineral planes)
-  g = []; icosphereGeo(g, 1.0, 2, 1, 0.28);
+  // Rocks: faceted icosahedra (mat 3)
+  g = []; icosphereGeo(g, 1.0, 3, 1, 0.28);
   geos[2] = makeGeo(g);
-  g = []; icosphereGeo(g, 1.0, 2, 2, 0.34);
+  g = []; icosphereGeo(g, 1.0, 3, 2, 0.34);
   geos[3] = makeGeo(g);
 
-  // Grass tuft: three crossed tapered blades, local y in 0..1
-  g = [];
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI;
-    const dx = Math.cos(a), dz = Math.sin(a);
-    const w = 0.26;
-    const p0 = [-dx * w, 0, -dz * w], p1 = [dx * w, 0, dz * w], p2 = [dx * w * 0.25, 1, dz * w * 0.25], p3 = [-dx * w * 0.25, 1, -dz * w * 0.25];
-    pushQuad(g, p0, p1, p2, p3, 4);
-  }
-  for (let i = 0; i < g.length; i += 7) { g[i + 3] = 0; g[i + 4] = 1; g[i + 5] = 0; }
-  geos[4] = makeGeo(g);
+  // Kind 4 kept as an empty placeholder (near grass is the shader field).
+  geos[4] = new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 0]);
   return geos;
 }
 
 let propGeos = null;
+let grassVAO = null;
+let grassCount = 0;
+function buildGrassBlade() {
+  // local blade: x across [-1,1], y 0..1 along the blade
+  const verts = new Float32Array([
+    -1, 0, 0,   1, 0, 0,   0.85, 0.55, 0,   -0.85, 0.55, 0,   0, 1, 0,
+  ]);
+  const idx = new Uint16Array([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+  grassVAO = gl.createVertexArray();
+  gl.bindVertexArray(grassVAO);
+  buffer(verts); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  buffer(idx, gl.ELEMENT_ARRAY_BUFFER);
+  gl.bindVertexArray(null);
+  grassCount = idx.length;
+}
 
 function buildInstanceVAOs(instances, count) {
   // Bucket instances by kind, each with its own VAO + instance buffer.
@@ -857,6 +1134,7 @@ function buildInstanceVAOs(instances, count) {
   for (let i = 0; i < count; i++) {
     const o = i * 8;
     const kind = Math.round(instances[o + 5]);
+    if (kind === 4) continue; // replaced by the shader grass field
     if (!buckets.has(kind)) buckets.set(kind, []);
     buckets.get(kind).push([instances[o], instances[o + 1], instances[o + 2], instances[o + 3], instances[o + 4], kind, instances[o + 6]]);
   }
@@ -866,16 +1144,17 @@ function buildInstanceVAOs(instances, count) {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     const vbo = buffer(geo);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 36, 24);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 36, 28);
     const instData = new Float32Array(list.length * 7);
     list.forEach((it, i) => instData.set([it[0], it[1], it[2], it[3], it[4], it[5], it[6]], i * 7));
     const ibo = buffer(instData);
-    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 28, 12); gl.vertexAttribDivisor(4, 1);
+    gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribDivisor(6, 1);
+    gl.enableVertexAttribArray(7); gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 28, 12); gl.vertexAttribDivisor(7, 1);
     gl.bindVertexArray(null);
-    out.push({ kind, vao, verts: geo.length / 7, instances: list.length });
+    out.push({ kind, vao, verts: geo.length / 9, instances: list.length });
   }
   return out;
 }
@@ -909,12 +1188,12 @@ function ensureTargets(w, h) {
   const sceneDepth = texture2D(w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const sceneFBO = framebuffer(sceneColor, sceneDepth);
   const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
-  const reflTex = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-  const reflDepth = texture2D(hw, hh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+  const qw = Math.max(1, w >> 2), qh = Math.max(1, h >> 2);
+  const reflTex = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+  const reflDepth = texture2D(qw, qh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const reflFBO = framebuffer(reflTex, reflDepth);
   const ldrTex = texture2D(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const ldrFBO = framebuffer(ldrTex, null);
-  const qw = Math.max(1, w >> 2), qh = Math.max(1, h >> 2);
   const bloomA = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloomB = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloom2A = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
@@ -1007,11 +1286,12 @@ function updateCamera(dt) {
     cineT += dt;
     const t = cineT * 0.022;
     const pk = scene.peak;
-    const radius = 430 + Math.sin(t * 0.5) * 55;
-    const cx = pk.x + Math.cos(t) * radius, cz = pk.z + Math.sin(t) * radius;
-    const y = Math.max(terrainAt(cx, cz) + 34, world.info[1] + 26, pk.h * 0.30) + Math.sin(t * 1.1) * 5;
+    const radius = 400 + Math.sin(t * 0.5) * 55;
+    const sway = Math.sin(t * 2.3) * 0.5, drift = Math.cos(t * 1.1) * 0.35;
+    const cx = pk.x + Math.cos(t) * radius + sway, cz = pk.z + Math.sin(t) * radius + drift;
+    const y = Math.max(terrainAt(cx, cz) + 32, world.info[1] + 24, pk.h * 0.31) + Math.sin(t * 1.1) * 5 + Math.sin(t * 2.7) * 0.4;
     cam.pos = [cx, y, cz];
-    const target = [pk.x, Math.max(pk.h * 0.44, world.info[1] + 10), pk.z];
+    const target = [pk.x + Math.sin(t * 1.7) * 1.5, Math.max(pk.h * 0.45, world.info[1] + 10), pk.z + Math.cos(t * 1.3) * 1.5];
     const dir = V3.norm(V3.sub(target, cam.pos));
     cam.yaw = Math.atan2(-dir[0], -dir[2]);
     cam.pitch = Math.asin(Math.max(-1, Math.min(1, dir[1])));
@@ -1181,6 +1461,10 @@ function render(time) {
     gl.uniform1i(progProps.u.uShadow, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, detailTex);
     gl.uniform1i(progProps.u.uDetail, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, foliageTex[0]);
+    gl.uniform1i(progProps.u.uFoliage0, 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, foliageTex[1]);
+    gl.uniform1i(progProps.u.uFoliage1, 3);
     for (const b of scene.props) {
       if (skipGrass && b.kind === 4) continue;
       gl.bindVertexArray(b.vao);
@@ -1201,7 +1485,12 @@ function render(time) {
   gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
   gl.useProgram(progDepthProps.p);
   gl.uniformMatrix4fv(progDepthProps.u.uLightVP, false, shadowVP);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, foliageTex[0]);
+  gl.uniform1i(progDepthProps.u.uFoliage0, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, foliageTex[1]);
+  gl.uniform1i(progDepthProps.u.uFoliage1, 1);
   for (const b of scene.props) {
+    if (b.kind === 4) continue;
     gl.bindVertexArray(b.vao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, b.verts, b.instances);
   }
@@ -1216,13 +1505,13 @@ function render(time) {
   const reflVP = M4.mul(proj, reflView);
   const drawReflection = () => {
     gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.reflFBO);
-    gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+    gl.viewport(0, 0, renderTargets.qw, renderTargets.qh);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const rf = V3.norm(V3.sub(reflTarget, reflEye));
     const rr = V3.norm(V3.cross(rf, [0, 1, 0]));
     const ru = V3.cross(rr, rf);
-    drawSky(rf, rr, ru, renderTargets.hw / renderTargets.hh, reflEye);
+    drawSky(rf, rr, ru, renderTargets.qw / renderTargets.qh, reflEye);
     drawTerrain(reflVP);
     drawProps(reflVP, true);
   };
@@ -1238,6 +1527,34 @@ function render(time) {
   drawSky(fwd, right, up, aspect, cam.pos);
   drawTerrain(viewProj);
   drawProps(viewProj, false);
+
+  // Near-field grass field: 32,400 wind-blown blades wrapped around the camera.
+  if (!location.search.includes('nograss')) {
+    gl.useProgram(progGrass.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
+    gl.uniform1i(progGrass.u.uHeightTex, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(progGrass.u.uShadow, 1);
+    gl.uniformMatrix4fv(progGrass.u.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(progGrass.u.uLightVP, false, shadowVP);
+    gl.uniform3fv(progGrass.u.uCamPos, cam.pos);
+    gl.uniform1f(progGrass.u.uSize, size);
+    gl.uniform1f(progGrass.u.uWaterLevel, info[1]);
+    gl.uniform1f(progGrass.u.uSnowLine, info[2]);
+    gl.uniform3fv(progGrass.u.uGrassCol, info.slice(13, 16));
+    gl.uniform3fv(progGrass.u.uSunDir, sunDir);
+    gl.uniform3fv(progGrass.u.uSunColor, sunColor);
+    gl.uniform3fv(progGrass.u.uSkyAmb, skyAmb);
+    gl.uniform3fv(progGrass.u.uGroundAmb, groundAmb);
+    gl.uniform3fv(progGrass.u.uHorizon, horizon);
+    gl.uniform3fv(progGrass.u.uZenith, zenith);
+    gl.uniform1f(progGrass.u.uClouds, info[12]);
+    gl.uniform1f(progGrass.u.uFogDensity, info[10]);
+    gl.uniform1f(progGrass.u.uFogHeight, info[11]);
+    gl.uniform1f(progGrass.u.uTime, time / 1000);
+    gl.bindVertexArray(grassVAO);
+    gl.drawElementsInstanced(gl.TRIANGLES, grassCount, gl.UNSIGNED_SHORT, 0, 140 * 140);
+  }
 
   // Water (transparent pass last)
   if (!location.search.includes('nowater')) {
@@ -1302,12 +1619,38 @@ function render(time) {
   gl.viewport(0, 0, w, h);
   gl.useProgram(progComposite.p);
   gl.uniform2f(progComposite.u.uSunPos, sunSx, sunSy);
+  gl.uniform2f(progComposite.u.uViewport, w, h);
+  gl.uniformMatrix4fv(progComposite.u.uInvViewProj, false, M4.invert(viewProj));
+  gl.uniform3fv(progComposite.u.uCamPos, cam.pos);
+  gl.uniform3fv(progComposite.u.uSunDir, sunDir);
+  gl.uniform3fv(progComposite.u.uSunColor, sunColor);
+  gl.uniform3fv(progComposite.u.uZenith, zenith);
+  gl.uniform3fv(progComposite.u.uHorizon, horizon);
+  gl.uniform1f(progComposite.u.uFogDensity, info[10]);
+  gl.uniform1f(progComposite.u.uFogHeight, info[11]);
+  gl.uniform1f(progComposite.u.uWaterLevel, info[1]);
+  gl.uniform1f(progComposite.u.uClouds, info[12]);
+  // Depth of field: cinema mode keeps the subject sharp and melts the distance.
+  let dofFocus, dofAperture, dofMaxBlur;
+  if (cam.mode === 'cine') {
+    dofFocus = Math.hypot(target[0] - cam.pos[0], target[1] - cam.pos[1], target[2] - cam.pos[2]);
+    dofAperture = 0.22; dofMaxBlur = 5.0;
+  } else if (cam.mode === 'walk') {
+    dofFocus = 7.0; dofAperture = 0.26; dofMaxBlur = 3.5;
+  } else {
+    dofFocus = 22.0; dofAperture = 0.30; dofMaxBlur = 4.0;
+  }
+  gl.uniform1f(progComposite.u.uFocus, dofFocus);
+  gl.uniform1f(progComposite.u.uAperture, dofAperture);
+  gl.uniform1f(progComposite.u.uMaxBlur, dofMaxBlur);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneColor);
   gl.uniform1i(progComposite.u.uScene, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.bloomA);
   gl.uniform1i(progComposite.u.uBloomA, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, renderTargets.bloom2B);
   gl.uniform1i(progComposite.u.uBloomB, 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneDepth);
+  gl.uniform1i(progComposite.u.uDepth, 3);
   gl.uniform1f(progComposite.u.uExposure, exposure * 0.9);
   gl.uniform1f(progComposite.u.uTime, time / 1000);
   gl.uniform1f(progComposite.u.uSunVis, sunVis);
@@ -1419,8 +1762,8 @@ function frame(now) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
     // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
     const prev = resScale;
-    if (fps < 54) resScale = Math.max(0.5, resScale * 0.90);
-    else if (fps > 75 && resScale < 1) resScale = Math.min(1, resScale * 1.06);
+    if (fps < 54) resScale = Math.max(0.42, resScale * 0.88);
+    else if (fps > 72 && resScale < 1) resScale = Math.min(1, resScale * 1.07);
     else if (fps > 105 && resScale < 1) resScale = Math.min(1, resScale * 1.10);
     if (Math.abs(resScale - prev) > 0.005) resize();
     let tris = Math.round(scene.terrain.count / 3);
@@ -1438,6 +1781,9 @@ async function start() {
   await initWasm();
   propGeos = buildPropGeos();
   detailTex = makeDetailTexture();
+  foliageTex[0] = makeFoliageTexture(0);
+  foliageTex[1] = makeFoliageTexture(1);
+  buildGrassBlade();
   resize();
   rebuildScene(0, seed);
   wireHud();
