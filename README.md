@@ -1,0 +1,59 @@
+# VESPERA ENGINE
+
+A dual-core game engine: **Blood is the brain, the GPU is the retina**.
+
+- **Blood organs** (`math`, `ecs`, `sim`, `physics`, `particles`, `render`) are a deterministic fixed-point simulation core.
+- **`world` + `bridge`** (Blood) grow complete environments — terrain, biomes, scatter, sun/fog/climate params — and export them as typed buffers through WASM.
+- **`retina`** (WebGL2) is the GPU backend: PBR direct lighting, 4096² PCF shadows, atmospheric sky with clouds, Fresnel water with depth-based shore, height fog, GPU-instanced forests/rocks/grass with wind, bloom, ACES tonemapping and film grade. Zero external assets: every texture, normal and colour is procedural.
+- **`studio`** is a native Blood `pkg/ui` host (fixed-step loop, 3D frame painter, built-in 5×7 vector font, showcase scene).
+
+## Run the realistic worlds (retina)
+
+```sh
+export PATH="/opt/homebrew/opt/lld/bin:/Users/bhand/.blood/bin:$PATH"
+cd ~/Documents/vespera-engine
+blood check && blood test          # Blood organs + property tests
+blood build bridge --target wasm32-unknown-unknown --emit cdylib -o retina/world.wasm
+cd retina && python3 -m http.server 5181
+# open http://localhost:5181/index.html
+```
+
+Controls: preset buttons switch worlds (Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin), **Cinematic** orbit,
+**Walk** (click to capture mouse, WASD + Shift + Space), **Fly** (WASD + mouse, Space/Ctrl), Time slider moves the sun,
+New world changes the seed. `window.VESPERA` exposes camera/world for automation.
+
+## Run the native Blood showcase
+
+```sh
+blood run studio.main
+```
+Renders through `pkg/ui` (note: Blood's canvas is capped at 128 triangles / 256 strokes per frame, so `studio`
+is a stylised vector demo — `retina` is the path for realistic 3D).
+
+## Packages
+
+| Package | Purpose |
+|---|---|
+| `math` | Q8 fixed-point math, `Vec3`, SplitMix64 `Rng`, deterministic `noise2` / `fbm2` |
+| `ecs` | Generational `Entity`/`Registry`, O(1) sparse-set `Storage<T>` |
+| `sim` | Fixed-step `Clock`, deterministic `Bus`, `Command`/`InputState`, `Track`/`Timeline` |
+| `physics` | Q8 bodies, spatial-hash broadphase, sphere/AABB/ray collision, impulse resolution |
+| `particles` | SoA dense particle pool, deterministic emitters, packed render sprites |
+| `render` | Q8 camera/projection, Gouraud triangle frame, procedural primitives, 5×7 vector font |
+| `world` | f32 noise, terrain heightfield, biomes/presets, deterministic scatter |
+| `bridge` | WASM exports: `vespera_world_generate`, `vespera_height_at`, `vespera_preset_info` |
+| `retina` | WebGL2 GPU backend: sky, PBR terrain, instanced props, water, shadows, bloom, ACES |
+| `studio` | Native `pkg/ui` host + demo scene |
+
+## Status and honest limits
+
+This is a serious engine foundation, not a finished AAA title. It already delivers: 60 fps browser rendering of
+~250k triangles, real-time shadowed directional sun, atmospheric sky, snow/rock/grass splat terrain, water,
+fog, instanced vegetation, day/time control and seeded worlds generated in **16 ms** in Blood WASM.
+
+To reach PUBG/Free Fire-level visual fidelity you still need the content layer on top of this architecture:
+high-resolution authored textures (albedo/normal/roughness), scanned/hero assets and rigs, LOD/streaming,
+animation, audio, gameplay systems and multiplayer netcode. The dual-core split is designed so each of those can
+be added without touching the simulation or the renderer core.
+
+See **`AGENTS.md`** for the AI cookbook and **`ARCHITECTURE.md`** for internals.

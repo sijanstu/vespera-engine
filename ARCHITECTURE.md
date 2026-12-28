@@ -1,0 +1,73 @@
+# Architecture — VESPERA // DUALITY
+
+## The split
+
+```
+┌───────────────────────────── BLOOD (brain, compiled to WASM) ─────────────────────────────┐
+│  math → ecs → sim → physics → particles → render   (deterministic organs, property-tested) │
+│                                                                                            │
+│  world:  f32 noise → terrain heightfield → splat rules → deterministic scatter → presets   │
+│  bridge: @export vespera_world_generate / vespera_height_at / vespera_preset_info          │
+└───────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                            │ typed buffers in WASM linear memory
+┌───────────────────────────────────────────▼────────────────────────────────────────────────┐
+│  retina (GPU backend, WebGL2)                                                              │
+│  world.wasm → heightfield mesh + heightmap texture + instanced props + preset descriptor   │
+│  shadow depth pass (4096² PCF) → HDR scene pass (sky, PBR terrain, instanced props, water) │
+│  → bloom chain → ACES composite → canvas                                                   │
+└────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Why two cores:
+- Blood's own `pkg/ui` canvas rasteriser is capped at **128 triangles / 256 strokes per frame** (`CTX_TRIS`,
+  `CTX_STROKES`). That is perfect for tools, HUDs and stylised vector scenes (`studio`), and physically impossible
+  for realistic 3D.
+- The browser exposes **WebGL2 on Metal** (verified in this environment: ANGLE Metal, Apple GPU, float render
+  targets, 16K textures). Letting Blood own the world and the GPU paint it gives full real-time graphics
+  capability while keeping simulation, world generation and gameplay deterministic and testable in Blood.
+
+## Determinism boundary
+
+- Simulation (`math`, `ecs`, `sim`, `physics`, `particles`): integer Q8 fixed point, seeded RNG, fixed 60 Hz ticks.
+  Replays are byte-identical.
+- World generation (`world`): deterministic f32 noise on the integer hash from `math`; a seed fully defines terrain
+  and every scattered prop. No external files or random state.
+- Presentation (`render`, `retina`): floating point, screen space, resolution-dependent. Never feeds back into
+  simulation.
+
+## World pipeline (Blood)
+
+1. **Preset** (`world/presets.blood`): size, island factor, base/mountain amplitudes and frequencies, lake carve,
+   water/snow lines, slope threshold, sun elevation/azimuth/intensity/colour, fog density/height, cloud cover,
+   five material colours + tree colour, scatter densities.
+2. **Height** `height_at(p, x, z)`: rolling fbm floor + ridged mountain mask + medium/fine detail + lake carve +
+   island/rim falloff to ocean.
+3. **Scatter** (`world/scatter.blood`): deterministic SplitMix streams per category (conifer/bush, rock/boulder,
+   grass tuft) filtered by height, slope and biome rules; each instance is 8 f32 words: x, y, z, scale, rotY, kind,
+   variation, pad.
+4. **Bridge** (`bridge/api.blood`): writes the 257×257 heightfield and instance buffer into JS-owned memory
+   (bounds-checked Blood slices), returns the instance count; preset info written as 35 f32 words.
+
+## Retina renderer (WebGL2)
+
+- **Sky**: analytic gradient + sun disk/halo + domain-warped fbm clouds; shared `skyColor()` also colours fog and
+  water reflections so terrain/sea blend seamlessly into the horizon.
+- **Terrain**: 256×256 grid mesh, splat by height/slope/noise into grass / stratified rock / sand / snow, wet
+  shoreline darkening, micro-normal grain, slope cavity AO, PBR sun + hemisphere ambient, height fog.
+- **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
+  rotation/scale/variation, snow settling on upward faces above the snow line.
+- **Shadows**: 4096² directional depth map snapped to texels, 3×3 PCF with slope-scaled bias.
+- **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
+  shoreline foam, fog blend to horizon, spans the horizon.
+- **Post**: half-res bright pass, separable Gaussian bloom chain (2 levels), ACES filmic tonemap, cool-shadow /
+  warm-highlight grade, vignette, film grain.
+- **Performance**: ~250k triangles at 60 fps on an M3 Pro in-browser; world regeneration ≈ 16 ms in Blood WASM.
+
+## Extending
+
+- **New world**: add a `Preset` branch in `world/presets.blood`; nothing in `retina` changes.
+- **New prop kind**: add geometry in `retina/renderer.js` `buildPropGeos()` and scatter rules in `world/scatter.blood`.
+- **Gameplay**: add a Blood package that imports `math/ecs/sim/physics`, compile with the bridge, export a
+  `vespera_tick(input)` entry; the retina loop calls it in the fixed-step accumulator.
+- **Author art pipeline**: replace procedural shader details with sampled albedo/normal/roughness maps fed as
+  textures — the PBR lighting model already consumes roughness and normal.

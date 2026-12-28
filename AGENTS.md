@@ -1,0 +1,133 @@
+# AI Agent Guide — VESPERA ENGINE (Duality)
+
+Two cores:
+1. **Blood organs + `world` + `bridge`** — deterministic brain: fixed-point sim, ECS, physics, particles, procedural
+   terrain/biome/scatter generation, compiled to `retina/world.wasm`.
+2. **`retina`** — WebGL2 GPU backend: turns the Blood world buffers into realistic PBR scenes (sky, shadows, water,
+   fog, instancing, bloom, ACES). No third-party 3D libraries; official maps/worlds are generated in Blood.
+
+To build a realistic world: add a preset in `world/presets.blood`, rebuild the WASM:
+```sh
+blood build bridge --target wasm32-unknown-unknown --emit cdylib -o retina/world.wasm
+cd retina && python3 -m http.server 5181   # open index.html
+```
+The older pure-Blood native `studio` (macOS `pkg/ui` window, Gouraud canvas) remains for tools/HUDs; remember its
+canvas budget is 128 triangles / 256 strokes per frame, so it is for stylised/vector scenes, not realistic 3D.
+
+Key ABI (`bridge/api.blood`):
+- `vespera_grid_size() -> u64` (257)
+- `vespera_preset_count() -> u64` (4: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin)
+- `vespera_world_generate(seed: u64, preset: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64`
+  — writes 257² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
+  (`kind`: 0 conifer, 1 bush, 2 rock, 3 boulder, 4 grass). JS passes u64/i64 as BigInt, slice as `(ptr, len)`.
+- `vespera_height_at(x: f32, z: f32, seed: u64, preset: i64) -> f32`
+- `vespera_preset_info(preset: i64, mut out: [f32]) -> u64` — 35 floats: size, water, snowLine, rockSlope,
+  sunElev, sunAzim, sunIntensity, sunRGB, fogDensity, fogHeight, clouds, grassRGB, rockRGB, sandRGB, snowRGB,
+  waterRGB, treeRGB, treeDensity, rockDensity, grassDensity, island.
+Debug hook: `window.VESPERA = { cam, world, heightAt, setTime }`.
+
+
+## Blood rules (learn these first)
+
+- No `let mut`: `let` is mutable. Shadow with `let s = s` to make an owned parameter locally mutable.
+- No `String`, no format strings: use `str` and `"${x}"`; integer math only in simulation.
+- Passing `mut x` at a call site means the callee writes to `x`; `move x` transfers ownership.
+- A function returning a `mut` parameter must take it as `move` instead (e.g. `fn f(move p: Pool) -> Pool`).
+- `std.Vec.replace`, `remove`, `pop`, `take` fail `{ std.NotFound }` — handle with `?? fallback` or `try/catch`.
+- Hashes and SplitMix64 need `@overflow(wrap)` on the `fn`; checked arithmetic traps by default.
+- Doc comments `///` must sit directly on the item (no blank line between).
+- Arrays/Vecs: `for x in vec` borrows, `for x in mut vec` edits in place, `let owned = std.mem.take(mut v)` then `for x in move owned` drains.
+- `blood check`, `blood test`, `blood lint` after every change; `blood map --sig 'pkg.*'` lists exact signatures.
+
+## API cookbook
+
+### 1. Deterministic fixed-step loop
+```blood
+pub struct State { pub clock: sim.Clock, pub bus: sim.Bus, ... }
+let steps = sim.Clock.advance(mut s.clock, dt_ms)
+for _ in 0..steps {
+    sim.Bus.tick(mut s.bus, s.clock.tick)
+    // update physics, particles, game rules; emit sim.Event { kind, a, b, c, entity }
+}
+ui.Cmds.after(mut cmds, std.time.millis(16i64), Msg.Tick { dt_ms: 16u64 })
+```
+
+### 2. Entities and components
+```blood
+let r = ecs.Registry.new()
+let e = ecs.Registry.create(mut r)                 // generational handle
+let mut pos = ecs.Storage.new<Pos>()               // Pos is a plain struct
+ecs.Storage.attach(mut pos, e, Pos { x: 0i64, y: 0i64 })
+ecs.Storage.with(mut pos, e, { mut p => p.x = p.x + 256i64 })
+ecs.Storage.detach(mut pos, e)                     // Option<Pos>, O(1) swap-remove
+ecs.Registry.destroy(mut r, e)                     // stale `e` never matches a recycled slot
+```
+
+### 3. 2D or 3D physics
+```blood
+let mut g = physics.Grid.new(20_000i64)            // Q8 cell size (~78 units)
+let b = physics.Body { id: 1u64, pos: math.Vec3.from_int(0,0,0),
+                       vel: math.Vec3.zero(), radius: 256i64, inv_mass: math.ONE, flags: 0u32 }
+let moved = physics.integrate(b, math.Vec3.of(0i64, 0i64, -math.ONE), 254i64)  // gravity, drag
+let hits = physics.broadphase(20_000i64, bodies)  // Vec<Contact>
+let (a2, b2) = physics.resolve(a, b, contact, math.ONE, math.ONE)  // restitution, mass_scale
+let hit = physics.ray_sphere(origin, unit_dir, center, radius, max_dist)  // Option<i64> Q8 distance
+```
+
+### 4. Particles (thousands, one dense SoA pool)
+```blood
+let mut p = particles.Pool.new(4096u64, seed)
+let e = particles.Emitter.new(51_200i64, 640i64, 130i64, 2200u64, 1024i64, 0x7ce0e0u32)
+// rate & speed in Q8: 256 = 1 particle/sec, 1 Q8 unit/tick
+let (e2, p2) = particles.Emitter.emit(e, move p, origin, math.Vec3.of(0i64, 0i64, math.ONE), 16u64)
+particles.Pool.step(mut p2, 16u64, gravity, 252i64)
+let sprites = particles.Pool.pack(p2)             // Vec<Sprite> { pos, size_fp, alpha_fp, color }
+```
+
+### 5. 3D scene + cinematic camera
+```blood
+let cam = render.Camera.look_at(pos, target, 55i64)   // fov degrees, near 32, far 1_000_000 Q8
+let f = render.Frame.new(1280.0, 720.0, 0x05070eu32)
+let light = math.Vec3.of(100i64, -140i64, 220i64)
+render.Frame.grid3(mut f, cam, z, extent, step, 0x344b80u32, 0.35)
+render.Frame.box3(mut f, cam, center, half, 0x4f64a6u32, light, 1.0)   // backface-culled
+render.Frame.crystal(mut f, cam, center, radius, height, 6u64, phase, 0x9db4ffu32, light, 1.0)
+render.Frame.ring3(mut f, cam, center, radius, 32u64, phase, 0x7ce0e0u32, 2.0, 0.8)
+render.Frame.sort(mut f)                          // painter's order, farthest first
+studio.paint_frame(mut ctx, f)                    // or consume f.tris / f.lines in your own painter
+```
+Animate any integer channel with `sim.Track`: `add(mut t, at_ms, value, smooth)` + `sample(t, ms)`.
+Trigger story beats with `sim.Timeline.fire(mut tl, from_ms, to_ms, mut bus)`.
+
+## Host / input pattern (`ui.app.run`)
+
+```blood
+@derive(Copy, Eq) pub enum Msg { Tick { dt_ms: u64 } Toggle Quit }
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Toggle)
+    v.canvas("scene", ui.Size { w: 1280.0, h: 720.0 }, { mut c, t => /* paint_background + paint_frame */ })
+    let st = v.style(ui.Style.plain().with_font(ui.Font.sized(12.0, ui.FACE_MEDIUM)).with_color(studio.rgb(0xc8d4f4u32, 1.0)))
+    v.text("hud", "score ${s.score}", st)
+}
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) { /* step + Cmds.after */ }
+pub fn main() -> u8 { provide { ui.WindowHost } { ui.app.run("My Game", 1280.0, 760.0, initial(), draw, on) } }
+```
+
+## Recipes for new games
+
+- **2D arcade**: use `math.from_int` for screen-like Q8 units, `physics.Body` with z = 0, `physics.Grid`,
+  `sim.Clock(60)` and `sim.InputState`; draw with `render.Frame.tri3` (z = 0) or `ui.canvas` lines/rings directly.
+- **3D action / shooter**: `render.Camera` + `Frame.{box3,crystal,ring3}` for world; `physics.ray_sphere` for hitscan;
+  `particles.Pool` for muzzle flash, sparks and smoke; `sim.Bus` for damage events; `sim.Track` for kill-cam.
+- **Cinematic / movie**: script `sim.Timeline` cues + `sim.Track` camera keyframes; interpolate camera position
+  and `target` per frame in `camera()`; fire events on cue ticks.
+- **Procedural world**: `math.Rng.new(seed)` + `math.noise2` / `math.fbm2` for terrain, spawn tables and palettes.
+
+## Verification checklist
+
+```sh
+blood check && blood test && blood lint
+blood run studio.main   # visually verify the scene
+```
+Add `*_tests.blood` beside any new module using `verify.property(seed:, trials:) { mut t => ... }` to prove
+invariants (bounds, conservation, determinism), and keep simulation math integer-only.
