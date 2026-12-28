@@ -137,6 +137,7 @@ float fbm(vec2 p){ float s = 0., a = .5; for (int i = 0; i < 5; i++) { s += a * 
 const GLSL_SKY = `
 uniform vec3 uSunDir, uSunColor, uZenith, uHorizon;
 uniform float uClouds, uTime;
+uniform sampler2D uCloudTex;
 vec3 skyColor(vec3 d) {
   float y = max(d.y, 0.0);
   vec3 col = mix(uHorizon, uZenith, pow(1.0 - y, 2.2));
@@ -148,9 +149,10 @@ vec3 skyColor(vec3 d) {
     if (cover > 0.01) {
       vec2 base = d.xz / (d.y + 0.16);
       vec2 uv = base * 0.34 + vec2(uTime * 0.004, uTime * 0.0015);
-      vec2 warp = vec2(fbm(uv * 0.6 + 1.7), fbm(uv * 0.6 + 9.2)) - 0.5;
-      float n = fbm(uv + warp * 0.9);
-      float m = fbm(uv * 3.1 + warp * 0.5 + 7.3);
+      vec4 c1 = texture(uCloudTex, uv * 0.11);
+      vec4 c2 = texture(uCloudTex, uv * 0.23 + 0.31);
+      float n = c1.r * 0.6 + c1.g * 0.4;
+      float m = c2.r;
       float cov = smoothstep(0.90 - cover, 1.10 - cover + 0.10, n + m * 0.16) * smoothstep(0.02, 0.16, d.y);
       float lit = smoothstep(0.25, 0.85, m + 0.25 * n);
       vec3 ccol = mix(uHorizon * 0.46, uSunColor * 0.82 + 0.22, 0.32 + 0.68 * lit);
@@ -170,7 +172,7 @@ float cloudShadow(vec3 p) {
   float t = (420.0 - p.y) / max(uSunDir.y, 0.18);
   vec2 cp = p.xz + uSunDir.xz * t;
   vec2 uv = cp * 0.0016 + vec2(uTime * 0.004, uTime * 0.0015);
-  float n = fbm(uv + 3.7);
+  float n = texture(uCloudTex, uv * 0.55).r * 0.7 + texture(uCloudTex, uv * 1.3 + 0.3).g * 0.3;
   return 1.0 - smoothstep(0.42, 0.66, n) * 0.55 * smoothstep(0.05, 0.3, uClouds);
 }
 `;
@@ -180,25 +182,22 @@ uniform sampler2D uShadow;
 float shadowFactor(vec4 sp, vec3 N, vec3 L) {
   vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
-  float bias = max(0.0011 * (1.0 - dot(N, L)), 0.0004);
+  float bias = max(0.0012 * (1.0 - dot(N, L)), 0.0005);
   vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
-  // Blocker search: average depth of occluders around this texel.
-  float blockers = 0.0, avg = 0.0;
-  for (int i = 0; i < 8; i++) {
-    float a = float(i) * 0.785398 + 0.3;
-    vec2 off = vec2(cos(a), sin(a)) * texel * 3.2;
-    float d = texture(uShadow, proj.xy + off).r;
-    if (d < proj.z - bias) { avg += d; blockers += 1.0; }
-  }
-  if (blockers < 0.5) return 1.0;
-  // Variable penumbra from blocker distance: contact-hardening soft shadows.
-  float pen = clamp((proj.z - avg / blockers) * 70.0, 0.8, 5.5);
+  // Rotated 10-tap Vogel disk: smooth penumbra without per-fragment blocker-search shimmer.
+  float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831;
+  float ca = cos(ang), sa = sin(ang);
   float s = 0.0;
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
-    float d = texture(uShadow, proj.xy + vec2(x, y) * texel * pen).r;
+  for (int i = 0; i < 10; i++) {
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / 10.0) * 2.4;
+    float a = fi * 2.39996323;
+    vec2 o = vec2(cos(a), sin(a)) * r;
+    o = vec2(o.x * ca - o.y * sa, o.x * sa + o.y * ca);
+    float d = texture(uShadow, proj.xy + o * texel).r;
     s += proj.z - bias <= d ? 1.0 : 0.0;
   }
-  return s / 9.0;
+  return s / 10.0;
 }
 `;
 
@@ -289,8 +288,8 @@ void main(){
   vec3 V = normalize(uCamPos - vPos);
   float h = vSurfaceH;
   // Fine procedural detail normals: strata on rock, ripples on sand.
-  float n1 = fbm(vPos.xz * 0.045);
-  float n2 = fbm(vPos.xz * 0.22 + 3.7);
+  float n1 = vnoise(vPos.xz * 0.045) * 0.6 + vnoise(vPos.xz * 0.09 + 3.1) * 0.4;
+  float n2 = vnoise(vPos.xz * 0.22 + 3.7);
   float slope = 1.0 - N.y;
   float grain = (vnoise(vPos.xz * 1.7) - 0.5) * 2.0;
   float nearDist = length(vPos - uCamPos);
@@ -313,7 +312,7 @@ void main(){
   float patchN = vnoise(vPos.xz * 0.045 + 11.0);
   vec3 grass = uGrass * (0.42 + 1.15 * m1.r) * (0.72 + 0.56 * m2.r);
   grass = mix(grass, grass * vec3(1.30, 1.14, 0.64), smoothstep(0.45, 0.8, patchN));
-  float rn = fbm(vPos.xz * 0.22 + vPos.y * 0.13);
+  float rn = vnoise(vPos.xz * 0.22 + vPos.y * 0.13);
   float strata = 0.5 + 0.5 * sin(vPos.y * 0.42 + rn * 5.0 + n1 * 4.0);
   vec3 rock = uRock * (0.55 + 0.85 * r1.r) * (0.72 + 0.56 * r2.r) * (0.80 + 0.36 * strata);
   vec3 sand = uSand * (0.82 + 0.25 * n2);
@@ -612,12 +611,7 @@ void main(){
   vec3 proj = vShadow.xyz / vShadow.w * 0.5 + 0.5;
   float sh = 1.0;
   if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z < 1.0) {
-    vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
-    float s = 0.0;
-    for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
-      s += proj.z - 0.0012 <= texture(uShadow, proj.xy + vec2(x, y) * texel * 1.8).r ? 1.0 : 0.0;
-    }
-    sh = s / 9.0;
+    sh = proj.z - 0.0014 <= texture(uShadow, proj.xy).r ? 1.0 : 0.0;
   }
   sh *= cloudShadow(vWorld);
   vec3 base = uGrassCol * (0.55 + 0.40 * vVar);
@@ -737,10 +731,10 @@ void main(){
   vec3 up = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up, N));
   vec3 B = cross(N, T);
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 8; i++) {
     float fi = float(i);
     float a = ang + fi * 2.399963;
-    float r = sqrt((fi + 0.5) / 12.0);
+    float r = sqrt((fi + 0.5) / 8.0);
     float z = sqrt(max(0.0, 1.0 - r * r));
     vec3 dir = T * cos(a) * r + B * sin(a) * r + N * z;
     vec3 S = P + dir * radius * (0.35 + 0.65 * r);
@@ -753,7 +747,7 @@ void main(){
     float range = smoothstep(0.0, 1.0, radius / max(abs(sampleDist - pointDist), 0.001));
     occ += sampleDist < pointDist - 0.12 ? range : 0.0;
   }
-  float ao = 1.0 - clamp(occ / 12.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground);
+  float ao = 1.0 - clamp(occ / 8.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground);
   o = vec4(ao, ao, ao, 1.0);
 }`;
 
@@ -812,10 +806,10 @@ void main(){
     vec2 radUV = radiusPx / uViewport;
     vec3 acc = col;
     float wsum = 1.0;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 5; i++) {
       float fi = float(i);
       float a = fi * 2.39996323;
-      float r = sqrt((fi + 0.5) / 6.0);
+      float r = sqrt((fi + 0.5) / 5.0);
       vec2 uv = vUv + vec2(cos(a), sin(a)) * r * radUV;
       // Keep sharp foreground from bleeding into the blur.
       float sampleDepth = texture(uDepth, clamp(uv, 0.001, 0.999)).r;
@@ -831,7 +825,7 @@ void main(){
   // --- Ray-marched volumetric height fog with sun scattering ---
   {
     float maxDist = min(dist, 160.0);
-    float stepLen = maxDist / 6.0;
+    float stepLen = maxDist / 5.0;
     float startT = fract(hash12(vUv * vec2(1024.0, 768.0))) * stepLen;
     float optical = 0.0;
     float cosSun = dot(rayDir, uSunDir);
@@ -839,7 +833,7 @@ void main(){
     float hg = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosSun, 1.5));
     vec3 scatterColor = uSunColor * (0.22 + hg * 1.5) + uHorizon * 0.25;
     float dens = uFogDensity * 3.2;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 5; i++) {
       float t = startT + float(i) * stepLen;
       if (t > maxDist) break;
       vec3 p = uCamPos + rayDir * t;
@@ -855,13 +849,13 @@ void main(){
 
   // --- Screen-space sun shafts ---
   if (uSunVis > 0.001) {
-    vec2 stepDir = (uSunPos - vUv) / 7.0;
+    vec2 stepDir = (uSunPos - vUv) / 5.0;
     vec2 uv = vUv;
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 5; i++) {
       uv += stepDir;
-      float wgt = 1.0 - float(i) / 7.0;
+      float wgt = 1.0 - float(i) / 5.0;
       acc += texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb * wgt;
       wsum += wgt;
     }
@@ -1004,6 +998,44 @@ function makeFoliageTexture(kind) {
   return tex;
 }
 
+// Tileable cloud density texture (256²): R = low, G = mid detail, B = high detail.
+let cloudTex = null;
+function makeCloudTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (x, y, sd) => {
+    x = ((x % 256) + 256) % 256; y = ((y % 256) + 256) % 256;
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(sd, 1442695041)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+  const pn = (u, v, period, sd) => {
+    const fx = u * period, fy = v * period;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const wrap = (n) => ((n % period) + period) % period;
+    const h = (ix, iy) => hash(wrap(ix), wrap(iy), sd);
+    const a = h(x0, y0), b = h(x0 + 1, y0), c = h(x0, y0 + 1), d = h(x0 + 1, y0 + 1);
+    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+  };
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size, v = y / size;
+    const low = pn(u, v, 4, 51) * 0.55 + pn(u, v, 8, 52) * 0.3 + pn(u, v, 16, 53) * 0.15;
+    const mid = pn(u, v, 12, 61) * 0.6 + pn(u, v, 24, 62) * 0.4;
+    const hi = pn(u, v, 32, 71) * 0.55 + pn(u, v, 64, 72) * 0.45;
+    const i = (y * size + x) * 4;
+    data[i] = Math.round(low * 255); data[i + 1] = Math.round(mid * 255); data[i + 2] = Math.round(hi * 255); data[i + 3] = 255;
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  return tex;
+}
+
 // Tileable terrain pattern maps (512²): R = albedo pattern, G/B = normal xy, A = height/occlusion.
 let patternTex = [null, null]; // 0 meadow, 1 rock
 function makePatternTexture(kind, size = 512) {
@@ -1018,7 +1050,8 @@ function makePatternTexture(kind, size = 512) {
     const fx = u * period, fy = v * period;
     const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
     const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
-    const h = (ix, iy) => hash(ix, iy, sd);
+    const wrap = (n) => ((n % period) + period) % period;
+    const h = (ix, iy) => hash(wrap(ix), wrap(iy), sd);
     const a = h(x0, y0), b = h(x0 + 1, y0), c = h(x0, y0 + 1), d = h(x0 + 1, y0 + 1);
     return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
   };
@@ -1030,7 +1063,7 @@ function makePatternTexture(kind, size = 512) {
     if (kind === 0) {
       const clump = pn(u, v, 14, 1) * 0.45 + pn(u, v, 42, 2) * 0.35 + pn(u, v, 120, 3) * 0.2;
       const fine = hash(x, y, 99) * 0.5 + hash(x >> 1, y, 17) * 0.5;
-      const strand = pn(u, v * 3.7, 256, 5) * 0.5 + fine * 0.5;
+      const strand = pn(u, v * 4.0, 256, 5) * 0.5 + fine * 0.5;
       const soil = pn(u, v, 7, 23);
       hgt = clump * 0.72 + strand * 0.28;
       a = 0.52 + (strand - 0.5) * 0.9 + (clump - 0.5) * 0.7;
@@ -1508,7 +1541,7 @@ function buildInstanceVAOs(instances, count) {
 // ---------------------------------------------------------------------------------------------
 // Render targets
 // ---------------------------------------------------------------------------------------------
-const SHADOW_SIZE = 4096;
+const SHADOW_SIZE = 2048;
 const shadowTex = texture2D(SHADOW_SIZE, SHADOW_SIZE, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
 const shadowFBO = framebuffer(null, shadowTex);
 gl.bindTexture(gl.TEXTURE_2D, shadowTex);
@@ -1765,6 +1798,8 @@ function render(time) {
     gl.uniform1f(progSky.u.uTanHalf, tanHalf);
     gl.uniform1f(progSky.u.uAspect, asp);
     gl.uniform1f(progSky.u.uExposure, 1.0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+    gl.uniform1i(progSky.u.uCloudTex, 0);
     gl.bindVertexArray(emptyVAO);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
@@ -1799,6 +1834,8 @@ function render(time) {
       gl.uniform1i(progTerrain.u.uMeadowTex, 3);
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
       gl.uniform1i(progTerrain.u.uRockTex, 4);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+      gl.uniform1i(progTerrain.u.uCloudTex, 5);
     }
     const planes = frustumPlanes(vp);
     const gCounts = [[], [], []], gOffsets = [[], [], []];
@@ -1860,6 +1897,8 @@ function render(time) {
       gl.uniform1i(progProps.u.uFoliage1, 3);
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
       gl.uniform1i(progProps.u.uRockPattern, 4);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+      gl.uniform1i(progProps.u.uCloudTex, 5);
     }
     for (const k of scene.props) {
       let hc = 0, lc = 0;
@@ -1948,6 +1987,8 @@ function render(time) {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32view(boidsPtr, BOIDS_N * 8));
     gl.useProgram(progBirds.p);
     setAtmosphereUniforms(progBirds.u);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+    gl.uniform1i(progBirds.u.uCloudTex, 0);
     gl.uniformMatrix4fv(progBirds.u.uViewProj, false, viewProj);
     gl.uniform3fv(progBirds.u.uSkyAmb, skyAmb);
     gl.uniform3fv(progBirds.u.uSunDir, sunDir);
@@ -1969,6 +2010,8 @@ function render(time) {
     gl.uniform1i(progGrass.u.uHeightTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.uniform1i(progGrass.u.uShadow, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+    gl.uniform1i(progGrass.u.uCloudTex, 2);
     gl.uniformMatrix4fv(progGrass.u.uViewProj, false, viewProj);
     gl.uniformMatrix4fv(progGrass.u.uLightVP, false, shadowVP);
     gl.uniform3fv(progGrass.u.uCamPos, cam.pos);
@@ -2008,6 +2051,8 @@ function render(time) {
     gl.uniform1i(progWater.u.uHeightTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.reflTex);
     gl.uniform1i(progWater.u.uReflTex, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+    gl.uniform1i(progWater.u.uCloudTex, 2);
     gl.bindVertexArray(scene.water.vao);
     gl.drawElements(gl.TRIANGLES, scene.water.count, gl.UNSIGNED_INT, 0);
     gl.depthMask(true);
@@ -2180,6 +2225,7 @@ let seed = DEFAULT_SEEDS[0];
 let preset = 0;
 let resScale = 1.0;
 let lastResChange = 0;
+const forceFullRes = location.search.includes('res=1');
 
 function wireHud() {
   const presetsEl = document.getElementById('presets');
@@ -2279,8 +2325,8 @@ function frame(now) {
     // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
     const prev = resScale;
     const nowMs = performance.now();
-    if (nowMs - lastResChange > 1200) {
-      if (fps < 54 && resScale > 0.40) resScale = Math.max(0.40, Math.round((resScale - 0.08) * 20) / 20);
+    if (!forceFullRes && nowMs - lastResChange > 1500) {
+      if (fps < 50 && resScale > 0.75) resScale = Math.max(0.75, Math.round((resScale - 0.08) * 20) / 20);
       else if (fps > 68 && resScale < 1) resScale = Math.min(1, Math.round((resScale + 0.05) * 20) / 20);
       if (Math.abs(resScale - prev) > 0.005) { lastResChange = nowMs; resize(); }
     }
@@ -2300,6 +2346,7 @@ async function start() {
   detailTex = makeDetailTexture();
   patternTex[0] = makePatternTexture(0);
   patternTex[1] = makePatternTexture(1);
+  cloudTex = makeCloudTexture();
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1]]) setAniso(t);
