@@ -1,0 +1,35 @@
+namespace particles
+
+/// Deterministic continuous emitter. `rate_fp` is particles per second in Q8 (256 = 1/s).
+/// Fractional accumulation means low rates still emit evenly across ticks.
+pub struct Emitter {
+    pub rate_fp: i64,
+    pub speed_fp: i64,
+    pub spread: i64,
+    pub life_ms: u64,
+    pub size_fp: i64,
+    pub color: u32,
+    pub acc_fp: i64,
+}
+
+pub fn Emitter.new(rate_fp: i64, speed_fp: i64, spread: i64, life_ms: u64, size_fp: i64, color: u32) -> Emitter {
+    Emitter { rate_fp, speed_fp, spread, life_ms, size_fp, color, acc_fp: 0i64 }
+}
+
+/// Emits from `origin` along `dir` with deterministic jitter; returns updated emitter and pool.
+pub fn Emitter.emit(e: Emitter, move p: Pool, origin: math.Vec3, dir: math.Vec3, dt_ms: u64) -> (Emitter, Pool) {
+    let unit: math.Vec3 = math.Vec3.norm(dir)
+    let acc: i64 = e.acc_fp + (e.rate_fp * dt_ms.to_i64()) / 1000i64
+    let n: u64 = (acc / math.ONE).to_u64()
+    let e = Emitter { acc_fp: acc % math.ONE, ..e }
+    for _ in 0..n {
+        let jx: i64 = math.Rng.signed(mut p.rng)
+        let jy: i64 = math.Rng.signed(mut p.rng)
+        let jz: i64 = math.Rng.signed(mut p.rng)
+        let jitter: math.Vec3 = math.Vec3.of(math.mul(jx, e.spread), math.mul(jy, e.spread), math.mul(jz, e.spread))
+        let vel: math.Vec3 = math.Vec3.scale(math.Vec3.add(unit, jitter), e.speed_fp)
+        let life: u64 = e.life_ms + (math.Rng.unit(mut p.rng).to_u64() * e.life_ms) / math.ONE.to_u64()
+        Pool.spawn(mut p, origin, vel, e.color, e.size_fp, life)
+    }
+    (e, p)
+}

@@ -1,0 +1,116 @@
+namespace particles
+
+/// Structure-of-Arrays dense particle pool. Zero per-frame heap allocation in steady state:
+/// spawn and despawn are O(1) swap-remove; iteration walks contiguous columns.
+pub struct Pool {
+    pub cap: u64,
+    pub count: u64,
+    pub pos: Vec<math.Vec3>,
+    pub vel: Vec<math.Vec3>,
+    pub color: Vec<u32>,
+    pub size_fp: Vec<i64>,
+    pub age_ms: Vec<u64>,
+    pub life_ms: Vec<u64>,
+    pub free: Vec<u64>,
+    pub rng: math.Rng,
+}
+
+@derive(Copy)
+pub struct Sprite {
+    pub pos: math.Vec3,
+    pub size_fp: i64,
+    pub alpha_fp: i64,
+    pub color: u32,
+}
+
+pub fn Pool.new(cap: u64, seed: u64) -> Pool {
+    Pool {
+        cap,
+        count: 0u64,
+        pos: Vec.with_capacity<math.Vec3>(cap),
+        vel: Vec.with_capacity<math.Vec3>(cap),
+        color: Vec.with_capacity<u32>(cap),
+        size_fp: Vec.with_capacity<i64>(cap),
+        age_ms: Vec.with_capacity<u64>(cap),
+        life_ms: Vec.with_capacity<u64>(cap),
+        free: Vec.with_capacity<u64>(cap),
+        rng: math.Rng.new(seed),
+    }
+}
+
+/// Returns the dense slot, or `cap` when the pool is full.
+pub fn Pool.spawn(mut p: Pool, pos: math.Vec3, vel: math.Vec3, color: u32, size_fp: i64, life_ms: u64) -> u64 {
+    if p.count >= p.cap { return p.cap }
+    let slot: u64 = if p.free.len() > 0u64 { std.Vec.pop(mut p.free) ?? p.count } else { p.count }
+    if slot == p.count {
+        p.pos.push(pos)
+        p.vel.push(vel)
+        p.color.push(color)
+        p.size_fp.push(size_fp)
+        p.age_ms.push(0u64)
+        p.life_ms.push(life_ms)
+    } else {
+        p.pos[slot] = pos
+        p.vel[slot] = vel
+        p.color[slot] = color
+        p.size_fp[slot] = size_fp
+        p.age_ms[slot] = 0u64
+        p.life_ms[slot] = life_ms
+    }
+    p.count = p.count + 1u64
+    slot
+}
+
+/// O(1) swap-remove on every column; returns false for an out-of-range slot.
+pub fn Pool.despawn(mut p: Pool, slot: u64) -> bool {
+    if slot >= p.count { return false }
+    let last: u64 = p.count - 1u64
+    p.pos[slot] = p.pos[last]
+    p.vel[slot] = p.vel[last]
+    p.color[slot] = p.color[last]
+    p.size_fp[slot] = p.size_fp[last]
+    p.age_ms[slot] = p.age_ms[last]
+    p.life_ms[slot] = p.life_ms[last]
+    std.Vec.truncate(mut p.pos, last)
+    std.Vec.truncate(mut p.vel, last)
+    std.Vec.truncate(mut p.color, last)
+    std.Vec.truncate(mut p.size_fp, last)
+    std.Vec.truncate(mut p.age_ms, last)
+    std.Vec.truncate(mut p.life_ms, last)
+    p.free.push(slot)
+    p.count = last
+    true
+}
+
+/// Integrates gravity and drag (per fixed tick), ages particles by `dt_ms`, and removes expired ones.
+/// Returns the number of particles that died this step.
+pub fn Pool.step(mut p: Pool, dt_ms: u64, gravity: math.Vec3, drag_fp: i64) -> u64 {
+    let dead: u64 = 0u64
+    let i: u64 = p.count
+    while i > 0u64 {
+        i = i - 1u64
+        let age: u64 = p.age_ms[i] + dt_ms
+        if age >= p.life_ms[i] {
+            Pool.despawn(mut p, i)
+            dead = dead + 1u64
+        } else {
+            p.age_ms[i] = age
+            let v: math.Vec3 = math.Vec3.scale(math.Vec3.add(p.vel[i], gravity), drag_fp)
+            p.vel[i] = v
+            p.pos[i] = math.Vec3.add(p.pos[i], v)
+        }
+    }
+    dead
+}
+
+/// Packs live particles into sprites for any renderer (2D, 3D or GPU instancing).
+/// Alpha fades linearly with remaining life in Q8.
+pub fn Pool.pack(p: Pool) -> Vec<Sprite> {
+    let out: Vec<Sprite> = Vec.with_capacity<Sprite>(p.count)
+    for i in 0..p.count {
+        let rem: i64 = (p.life_ms[i] - p.age_ms[i]).to_i64()
+        let alpha: i64 = std.num.clamp(math.div(rem, p.life_ms[i].to_i64()), 0i64, math.ONE)
+        out.push(Sprite { pos: p.pos[i], size_fp: p.size_fp[i], alpha_fp: alpha, color: p.color[i] })
+    }
+    out
+}

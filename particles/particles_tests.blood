@@ -1,0 +1,62 @@
+namespace particles.tests
+
+test "pool respects capacity and keeps all columns aligned" {
+    let p = particles.Pool.new(8u64, 7u64)
+    let p = p
+    let expected: u64 = 0u64
+    for i in 0..20u64 {
+        let slot = particles.Pool.spawn(mut p, math.Vec3.zero(), math.Vec3.of(256i64, 0i64, 0i64), i.to_u32(), 128i64, 1000u64)
+        if slot < p.cap { expected = expected + 1u64 }
+    }
+    assert p.count == 8u64
+    assert expected == 8u64
+    assert p.pos.len() == 8u64 && p.vel.len() == 8u64 && p.age_ms.len() == 8u64
+}
+
+test "despawn swap-removes and recycles slots" {
+    let p = particles.Pool.new(4u64, 1u64)
+    let p = p
+    particles.Pool.spawn(mut p, math.Vec3.of(10i64, 0i64, 0i64), math.Vec3.zero(), 1u32, 64i64, 1000u64)
+    particles.Pool.spawn(mut p, math.Vec3.of(20i64, 0i64, 0i64), math.Vec3.zero(), 2u32, 64i64, 1000u64)
+    particles.Pool.spawn(mut p, math.Vec3.of(30i64, 0i64, 0i64), math.Vec3.zero(), 3u32, 64i64, 1000u64)
+    assert particles.Pool.despawn(mut p, 0u64)
+    assert p.count == 2u64
+    assert p.color[0u64] == 3u32
+    assert !particles.Pool.despawn(mut p, 9u64)
+    let slot = particles.Pool.spawn(mut p, math.Vec3.zero(), math.Vec3.zero(), 9u32, 64i64, 1000u64)
+    assert slot == 0u64
+    assert p.count == 3u64
+}
+
+test "step expires old particles and advances survivors" {
+    let p = particles.Pool.new(8u64, 1u64)
+    let p = p
+    particles.Pool.spawn(mut p, math.Vec3.zero(), math.Vec3.of(256i64, 0i64, 0i64), 1u32, 64i64, 100u64)
+    particles.Pool.spawn(mut p, math.Vec3.zero(), math.Vec3.of(256i64, 0i64, 0i64), 2u32, 64i64, 1000u64)
+    let dead = particles.Pool.step(mut p, 150u64, math.Vec3.zero(), math.ONE)
+    assert dead == 1u64
+    assert p.count == 1u64
+    assert p.pos[0u64].x == 256i64
+}
+
+test "pack returns live sprites with fading alpha" {
+    let p = particles.Pool.new(4u64, 1u64)
+    let p = p
+    particles.Pool.spawn(mut p, math.Vec3.zero(), math.Vec3.zero(), 7u32, 128i64, 1000u64)
+    particles.Pool.step(mut p, 250u64, math.Vec3.zero(), math.ONE)
+    let sprites = particles.Pool.pack(p)
+    assert sprites.len() == 1u64
+    assert sprites[0u64].alpha_fp >= 180i64 && sprites[0u64].alpha_fp <= 196i64
+    assert sprites[0u64].color == 7u32
+}
+
+test "emitter is deterministic and rate is stable" {
+    let a = particles.Pool.new(64u64, 99u64)
+    let b = particles.Pool.new(64u64, 99u64)
+    let e = particles.Emitter.new(128_000i64, 256i64, 64i64, 800u64, 64i64, 0xaabbccddu32)
+    let (ea, pa) = particles.Emitter.emit(e, a, math.Vec3.zero(), math.Vec3.of(math.ONE, 0i64, 0i64), 16u64)
+    let (eb, pb) = particles.Emitter.emit(e, b, math.Vec3.zero(), math.Vec3.of(math.ONE, 0i64, 0i64), 16u64)
+    assert pa.count == 8u64 && pb.count == pa.count
+    assert pa.pos == pb.pos && pa.vel == pb.vel
+    assert ea.acc_fp == eb.acc_fp
+}
