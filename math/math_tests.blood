@@ -1,0 +1,53 @@
+namespace math.tests
+
+test "isqrt is exact floor(sqrt)" {
+    assert math.isqrt(0i64) == 0i64
+    assert math.isqrt(1i64) == 1i64
+    assert math.isqrt(3i64) == 1i64
+    assert math.isqrt(4i64) == 2i64
+    assert math.isqrt(15i64) == 3i64
+    assert math.isqrt(1_000_000i64) == 1000i64
+}
+
+test "isqrt stays below the root and its next square passes the input" {
+    verify.property(seed: 3u64, trials: 400u64) { mut t =>
+        let v: i64 = (t.draw<u64>() % 1_000_000_000u64).to_i64()
+        let r: i64 = math.isqrt(v)
+        r * r <= v && (r + 1i64) * (r + 1i64) > v
+    }
+}
+
+test "Vec3 norm is unit length in Q8" {
+    verify.property(seed: 9u64, trials: 300u64) { mut t =>
+        let v = math.Vec3.of(
+            (t.draw<u64>() % 100_000u64).to_i64() - 50_000i64,
+            (t.draw<u64>() % 100_000u64).to_i64() - 50_000i64,
+            (t.draw<u64>() % 100_000u64).to_i64() - 50_000i64,
+        )
+        let n = math.Vec3.norm(v)
+        let l: i64 = math.Vec3.len(n)
+        l == 0i64 || (l >= 240i64 && l <= 272i64)
+    }
+}
+
+test "Rng is deterministic and range stays inclusive" {
+    let a = math.Rng.new(42u64)
+    let b = math.Rng.new(42u64)
+    verify.property(seed: 5u64, trials: 200u64) { mut t =>
+        let lo: i64 = (t.draw<u64>() % 100u64).to_i64()
+        let hi: i64 = lo + (t.draw<u64>() % 100u64).to_i64()
+        let ra = math.Rng.range(mut a, lo, hi)
+        let rb = math.Rng.range(mut b, lo, hi)
+        ra == rb && ra >= lo && ra <= hi
+    }
+}
+
+test "noise and fbm stay within Q8 range" {
+    verify.property(seed: 12u64, trials: 400u64) { mut t =>
+        let x: i64 = (t.draw<u64>() % 20_000u64).to_i64() - 10_000i64
+        let y: i64 = (t.draw<u64>() % 20_000u64).to_i64() - 10_000i64
+        let n: i64 = math.noise2(x, y, 7u64)
+        let f: i64 = math.fbm2(x, y, 7u64, 3i64)
+        n >= 0i64 && n < math.ONE && f >= 0i64 && f < math.ONE
+    }
+}

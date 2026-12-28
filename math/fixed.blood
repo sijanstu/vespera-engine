@@ -1,0 +1,57 @@
+namespace math
+
+/// Q8 fixed point: 256 units = 1.0. Every engine calculation is integer-exact,
+/// so a replay with the same seed and inputs produces identical frames on every machine.
+pub const ONE: i64 = 256i64
+pub const HALF: i64 = 128i64
+
+pub fn from_int(v: i64) -> i64 { v * ONE }
+pub fn to_int(v: i64) -> i64 { v / ONE }
+pub fn mul(a: i64, b: i64) -> i64 { (a * b) / ONE }
+pub fn div(a: i64, b: i64) -> i64 { (a * ONE) / b }
+pub fn lerp(a: i64, b: i64, t: i64) -> i64 { a + (b - a) * t / ONE }
+pub fn clamp(v: i64, lo: i64, hi: i64) -> i64 { std.num.clamp(v, lo, hi) }
+
+/// Integer square root by Newton iteration; exact floor(sqrt(v)).
+pub fn isqrt(v: i64) -> i64 {
+    if v <= 0i64 { return 0i64 }
+    let start: i64 = v
+    loop (cur: i64 = start) {
+        let next: i64 = (cur + v / cur) / 2i64
+        if next >= cur { break cur }
+        continue(next)
+    }
+}
+
+/// Smoothstep over [0, 1] in Q8.
+pub fn smooth(t: i64) -> i64 {
+    let x: i64 = clamp(t, 0i64, ONE)
+    let a: i64 = x * x / ONE
+    (a * (3i64 * ONE - 2i64 * x)) / ONE
+}
+
+@derive(Copy, Eq, Show)
+pub struct Vec3 { pub x: i64, pub y: i64, pub z: i64 }
+
+pub fn Vec3.zero() -> Vec3 { Vec3 { x: 0i64, y: 0i64, z: 0i64 } }
+pub fn Vec3.of(x: i64, y: i64, z: i64) -> Vec3 { Vec3 { x, y, z } }
+pub fn Vec3.from_int(x: i64, y: i64, z: i64) -> Vec3 { Vec3 { x: x * ONE, y: y * ONE, z: z * ONE } }
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.scale(v: Vec3, s: i64) -> Vec3 { Vec3 { x: mul(v.x, s), y: mul(v.y, s), z: mul(v.z, s) } }
+pub fn Vec3.mul_int(v: Vec3, s: i64) -> Vec3 { Vec3 { x: v.x * s, y: v.y * s, z: v.z * s } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> i64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: mul(a.y, b.z) - mul(a.z, b.y), y: mul(a.z, b.x) - mul(a.x, b.z), z: mul(a.x, b.y) - mul(a.y, b.x) }
+}
+pub fn Vec3.len2(v: Vec3) -> i64 { v.x * v.x + v.y * v.y + v.z * v.z }
+pub fn Vec3.len(v: Vec3) -> i64 { isqrt(Vec3.len2(v)) }
+/// Returns a unit vector in Q8 (length 256), or zero for a zero vector.
+pub fn Vec3.norm(v: Vec3) -> Vec3 {
+    let l: i64 = Vec3.len(v)
+    if l == 0i64 { return Vec3.zero() }
+    Vec3 { x: v.x * ONE / l, y: v.y * ONE / l, z: v.z * ONE / l }
+}
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: i64) -> Vec3 {
+    Vec3 { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t) }
+}

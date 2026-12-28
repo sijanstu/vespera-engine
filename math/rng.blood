@@ -1,0 +1,69 @@
+namespace math
+
+/// SplitMix64: deterministic, fast, seedable, zero hidden state.
+pub struct Rng { pub state: u64 }
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { state: seed } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9e3779b97f4a7c15u64
+    let z: u64 = r.state
+    let z1: u64 = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z2: u64 = (z1 ^ (z1 >> 27u64)) * 0x94d049bb133111ebu64
+    z2 ^ (z2 >> 31u64)
+}
+
+/// Inclusive integer range.
+pub fn Rng.range(mut r: Rng, lo: i64, hi: i64) -> i64 {
+    lo + (Rng.next(mut r) % (hi - lo + 1i64).to_u64()).to_i64()
+}
+
+/// Q8 fraction in [0, 1).
+pub fn Rng.unit(mut r: Rng) -> i64 { (Rng.next(mut r) >> 56u64).to_i64() }
+
+/// Q8 signed fraction in [-1, 1).
+pub fn Rng.signed(mut r: Rng) -> i64 { Rng.unit(mut r) - ONE }
+
+@overflow(wrap)
+pub fn hash_u64(x: u64) -> u64 {
+    let z1: u64 = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z2: u64 = (z1 ^ (z1 >> 27u64)) * 0x94d049bb133111ebu64
+    z2 ^ (z2 >> 31u64)
+}
+
+@overflow(wrap)
+pub fn hash2(x: i64, y: i64, seed: u64) -> u64 {
+    hash_u64(seed ^ (x.to_u64() * 0x9e3779b97f4a7c15u64) ^ (y.to_u64() * 0xbf58476d1ce4e5b9u64))
+}
+
+/// Deterministic 2D value noise in Q8 [0, 256). Smoothstep-interpolated.
+pub fn noise2(x: i64, y: i64, seed: u64) -> i64 {
+    let ix: i64 = x / ONE
+    let iy: i64 = y / ONE
+    let fx: i64 = smooth(x - ix * ONE)
+    let fy: i64 = smooth(y - iy * ONE)
+    let a: i64 = (hash2(ix, iy, seed) >> 56u64).to_i64()
+    let b: i64 = (hash2(ix + 1i64, iy, seed) >> 56u64).to_i64()
+    let c: i64 = (hash2(ix, iy + 1i64, seed) >> 56u64).to_i64()
+    let d: i64 = (hash2(ix + 1i64, iy + 1i64, seed) >> 56u64).to_i64()
+    lerp(lerp(a, b, fx), lerp(c, d, fx), fy)
+}
+
+/// Fractal Brownian motion in Q8 [0, 256).
+pub fn fbm2(x: i64, y: i64, seed: u64, octaves: i64) -> i64 {
+    let sum: i64 = 0i64
+    let amp: i64 = ONE
+    let norm: i64 = 0i64
+    let fx: i64 = x
+    let fy: i64 = y
+    for _ in 0..octaves.to_u64() {
+        sum = sum + mul(noise2(fx, fy, seed), amp)
+        norm = norm + amp
+        amp = amp / 2i64
+        fx = fx * 2i64
+        fy = fy * 2i64
+    }
+    if norm == 0i64 { return 0i64 }
+    div(sum, norm)
+}
