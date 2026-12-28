@@ -220,7 +220,7 @@ vec3 pbrLight(vec3 albedo, float rough, vec3 N, vec3 V, vec3 L, vec3 lightCol, f
   float glv = 1.0 / (max(dot(N, L), 0.0) * (1.0 - k) + k + 1e-5);
   vec3 spec = vec3(0.04) * d * gv * glv / (4.0 * max(ndl, 0.001) + 1e-4) * ndl;
   vec3 direct = (albedo / 3.14159 + spec) * lightCol * ndl * shadow;
-  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.26;
+  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.36;
   // Analytic environment specular: glossy surfaces mirror sky/sun ambient.
   vec3 R = reflect(-V, N);
   vec3 env = mix(groundAmb, skyAmb * 2.1, clamp(R.y * 0.55 + 0.45, 0.0, 1.0));
@@ -278,7 +278,7 @@ in vec3 vPos, vNormal;
 in float vSurfaceH;
 in vec4 vShadow;
 out vec4 o;
-uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex;
+uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex, uRoadTex;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
@@ -324,6 +324,30 @@ void main(){
   vec3 snow = uSnow * (0.93 + 0.07 * grain);
   vec3 albedo = grass * wGrass + rock * wRock + sand * wSand + snow * wSnow;
   float rough = 0.92 * wGrass + 0.80 * wRock + 0.86 * wSand + 0.50 * wSnow;
+  // Roads: packed dirt lanes with pebbles, cobbled village plazas.
+  vec2 ruv = vPos.xz / uSize + 0.5;
+  vec3 road = texture(uRoadTex, ruv).rgb;
+  float pathW = smoothstep(0.06, 0.68, road.r);
+  float cobbleW = smoothstep(0.10, 0.62, road.g);
+  float roadW = clamp(max(pathW, cobbleW), 0.0, 1.0);
+  if (roadW > 0.001) {
+    vec3 dirt = mix(vec3(0.29, 0.24, 0.17), vec3(0.41, 0.34, 0.25), vnoise(vPos.xz * 2.4)) * (0.82 + 0.28 * vnoise(vPos.xz * 9.5));
+    float peb = smoothstep(0.58, 0.82, vnoise(vPos.xz * 15.0));
+    dirt = mix(dirt, vec3(0.52, 0.49, 0.45), peb * 0.35);
+    vec2 cq = vPos.xz * 2.6;
+    vec2 ci = floor(cq), cf = fract(cq);
+    float ch = hash12(ci);
+    float cm = smoothstep(0.0, 0.11, cf.x) * smoothstep(1.0, 0.89, cf.x) * smoothstep(0.0, 0.11, cf.y) * smoothstep(1.0, 0.89, cf.y);
+    vec3 cob = mix(vec3(0.26, 0.255, 0.245), vec3(0.49, 0.47, 0.43), ch) * (0.52 + 0.48 * cm);
+    vec3 roadCol = mix(dirt, cob, cobbleW);
+    // In snow country lanes keep their ruts but pick up packed snow.
+    float winter = step(uSnowLine, 80.0);
+    float snowRoad = clamp(max(winter * 0.72, smoothstep(uSnowLine - 8.0, uSnowLine + 4.0, h)), 0.0, 1.0);
+    roadCol = mix(roadCol, uSnow * 0.94, snowRoad * (0.62 - 0.25 * pathW));
+    albedo = mix(albedo, roadCol, roadW * 0.93);
+    rough = mix(rough, mix(0.95, 0.80, cobbleW), roadW);
+    wSnow *= (1.0 - roadW * 0.55);
+  }
   // Slope cavity darkening grounds crevices.
   float cavity = mix(1.0, 0.72, smoothstep(0.15, 0.7, slope));
   albedo *= cavity;
@@ -355,6 +379,12 @@ void main(){
   // Micro normal perturbation from pattern maps, detail map and grain.
   N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.42 + 0.22 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.20 + 0.12 * wRock) + vec3(grain, 0.0, -grain) * 0.05);
 
+  // Wet riverbank pebbles and cold snow glints.
+  float wetBank = 1.0 - smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.5, h);
+  albedo = mix(albedo, albedo * vec3(0.70, 0.73, 0.72), wetBank * 0.38);
+  float glint = pow(max(0.0, vnoise(vPos.xz * 7.5) - 0.62) * 2.6, 3.0);
+  albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.22;
+
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
 
@@ -376,6 +406,19 @@ const FS_DEPTH = `#version 300 es
 precision highp float;
 void main(){}`;
 
+const FS_DEPTH_ALPHA = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in float vMat;
+uniform sampler2D uFoliage0, uFoliage1, uTreeTex0, uTreeTex1;
+void main(){
+  int m = int(vMat + 0.5);
+  if (m == 1) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
+  else if (m == 2) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
+  else if (m == 15) { if (texture(uTreeTex0, vUv).a < 0.45) discard; }
+  else if (m == 16) { if (texture(uTreeTex1, vUv).a < 0.45) discard; }
+}`;
+
 const VS_PROPS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
@@ -390,16 +433,17 @@ out vec4 vShadow;
 out float vMat, vVar, vLocalY;
 out vec2 vUv;
 void main(){
-  float scale = iParams.x, rot = iParams.y, kind = iParams.z, variation = iParams.w;
+  float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
   vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
   vec3 ln = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
-  // Wind sway on foliage and grass: taller parts move more.
-  float foliage = (aMat < 0.5 || (aMat > 2.5 && aMat < 3.5)) ? 0.0 : 1.0;
+  // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
+  float m = aMat;
+  float sway = ((m > 0.5 && m < 2.5) || m > 14.5) ? 1.0 : (m < 0.5 ? 0.22 : 0.0);
   float hLocal = max(aPos.y, 0.0);
   float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.045 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.015;
-  lp.x += wave * foliage * hLocal * 0.5;
-  lp.z += wave * 0.6 * foliage * hLocal * 0.5;
+  lp.x += wave * sway * hLocal * 0.5;
+  lp.z += wave * 0.6 * sway * hLocal * 0.5;
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
   vUv = aUv;
@@ -414,23 +458,19 @@ layout(location=5) in vec2 aUv;
 layout(location=6) in vec3 iPos;
 layout(location=7) in vec4 iParams;
 uniform mat4 uLightVP;
+uniform float uTime;
 out vec2 vUv;
 out float vMat;
 void main(){
   float c = cos(iParams.y), s = sin(iParams.y);
   vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
+  float sway = ((aMat > 0.5 && aMat < 2.5) || aMat > 14.5) ? 1.0 : (aMat < 0.5 ? 0.22 : 0.0);
+  float hLocal = max(aPos.y, 0.0);
+  float wave = sin(uTime * 1.7 + iPos.x * 0.35 + iPos.z * 0.27) * 0.045 + sin(uTime * 3.1 + iPos.z * 0.7) * 0.015;
+  lp.x += wave * sway * hLocal * 0.5;
+  lp.z += wave * 0.6 * sway * hLocal * 0.5;
   vUv = aUv; vMat = aMat;
   gl_Position = uLightVP * vec4(iPos + lp * iParams.x, 1.0);
-}`;
-
-const FS_DEPTH_ALPHA = `#version 300 es
-precision highp float;
-in vec2 vUv;
-in float vMat;
-uniform sampler2D uFoliage0, uFoliage1;
-void main(){
-  if (vMat > 0.5 && vMat < 1.5) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
-  else if (vMat > 1.5 && vMat < 2.5) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
 }`;
 
 const FS_PROPS = `#version 300 es
@@ -440,9 +480,9 @@ in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern;
+uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
-uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel;
+uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel, uGlow, uSnowCover, uStyle;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
@@ -452,48 +492,146 @@ void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   if (!gl_FrontFacing) N = -N;
-  vec3 albedo; float rough; float alpha = 1.0;
-  if (vMat < 0.5) { // bark
-    albedo = vec3(0.13, 0.09, 0.06) * (0.7 + 0.6 * vVar); rough = 0.95;
-  } else if (vMat < 1.5) { // conifer needle card
+  int m = int(vMat + 0.5);
+  vec3 albedo = vec3(0.5);
+  float rough = 0.85;
+  vec3 emit = vec3(0.0);
+  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17);
+  vec3 bp = vPos;
+  if (m == 0) { // bark
+    float grain = vnoise(vec2(vUv.x * 7.0 + bp.x * 0.3, bp.y * 1.9 + bp.z * 0.4) + vVar * 4.0);
+    float furrow = 0.75 + 0.25 * sin(vUv.x * 42.0 + grain * 5.0);
+    albedo = mix(vec3(0.075, 0.058, 0.042), vec3(0.155, 0.115, 0.078), grain) * furrow * (0.75 + 0.5 * vVar);
+    rough = 0.95;
+  } else if (m == 1) { // conifer bough card
     vec4 tx = texture(uFoliage0, vUv);
-    if (tx.a < 0.45) discard;
-    albedo = uTreeCol * (0.55 + 0.85 * tx.r) * (0.72 + 0.5 * vVar);
-    rough = 0.88;
-  } else if (vMat < 2.5) { // broadleaf cluster card
+    if (tx.a < 0.42) discard;
+    albedo = uTreeCol * vec3(1.10, 1.18, 0.96) * (0.55 + 0.92 * tx.r) * (0.72 + 0.55 * vVar);
+    rough = 0.90;
+  } else if (m == 2) { // broadleaf cluster card
     vec4 tx = texture(uFoliage1, vUv);
+    if (tx.a < 0.42) discard;
+    vec3 tint = mix(vec3(1.22, 1.18, 0.80), vec3(1.52, 1.12, 0.46), smoothstep(0.66, 0.94, vVar));
+    albedo = uTreeCol * tint * (0.52 + 0.98 * tx.r) * (0.72 + 0.55 * vVar);
+    rough = 0.88;
+  } else if (m == 15) { // conifer far silhouette
+    vec4 tx = texture(uTreeTex0, vUv);
     if (tx.a < 0.45) discard;
-    albedo = uTreeCol * vec3(1.22, 1.18, 0.85) * (0.55 + 0.9 * tx.r) * (0.72 + 0.5 * vVar);
-    rough = 0.86;
-  } else if (vMat < 3.5) { // rock
-    vec4 rp = texture(uRockPattern, vPos.xz * 0.28 + vPos.y * 0.17);
-    float strata = 0.55 + 0.55 * vnoise(vPos.xz * 0.9 + vPos.y * 0.4) + 0.18 * sin(vPos.y * 1.6 + vVar * 9.0);
-    albedo = mix(uRockCol * 0.72, uRockCol * vec3(0.95, 0.9, 0.82), vVar) * (0.5 + 0.95 * rp.r) * strata;
+    albedo = uTreeCol * vec3(1.08, 1.15, 0.95) * (0.55 + 0.92 * tx.r) * (0.74 + 0.45 * vVar);
+    rough = 0.90;
+  } else if (m == 16) { // broadleaf far silhouette
+    vec4 tx = texture(uTreeTex1, vUv);
+    if (tx.a < 0.45) discard;
+    vec3 tintF = mix(vec3(1.18, 1.14, 0.82), vec3(1.46, 1.08, 0.46), smoothstep(0.66, 0.94, vVar));
+    albedo = uTreeCol * tintF * (0.54 + 0.92 * tx.r) * (0.74 + 0.45 * vVar);
+    rough = 0.88;
+  } else if (m == 17) { // hillside grass clump card
+    vec4 tx = texture(uGrassClumpTex, vUv);
+    if (tx.a < 0.40) discard;
+    float patchN0 = vnoise(bp.xz * 0.11 + 4.0);
+    albedo = mix(uGrassCol, uGrassCol * vec3(1.25, 1.15, 0.75), 0.35) * (0.80 + 0.45 * vVar) * (0.72 + 0.38 * tx.r);
+    albedo = mix(albedo, albedo * vec3(1.30, 1.16, 0.72), smoothstep(0.42, 0.85, patchN0) * 0.5);
+    albedo *= mix(0.6, 1.12, 1.0 - vUv.y);
+    rough = 0.92;
+  } else if (m == 3) { // rock
+    vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
+    float strata = 0.55 + 0.55 * vnoise(bp.xz * 0.9 + bp.y * 0.4) + 0.18 * sin(bp.y * 1.6 + vVar * 9.0);
+    albedo = mix(uRockCol * 0.72, uRockCol * vec3(0.95, 0.90, 0.82), vVar) * (0.5 + 0.95 * rp.r) * strata;
     rough = 0.80;
+  } else if (m == 4) { // plaster wall
+    float gr = vnoise(bp.xz * 1.4 + bp.y * 2.2);
+    float crack = smoothstep(0.87, 0.98, vnoise(vec2(bp.x + bp.z, bp.y) * 3.6 + 7.0));
+    albedo = mix(vec3(0.95, 0.89, 0.77), vec3(0.82, 0.79, 0.73), vVar) * (0.88 + 0.18 * gr) * (1.0 - 0.30 * crack);
+    if (uStyle > 0.5) albedo = mix(albedo, mix(vec3(0.84, 0.66, 0.43), vec3(0.72, 0.53, 0.33), vVar) * (0.88 + 0.18 * gr) * (1.0 - 0.35 * crack), 0.92);
+    albedo *= mix(0.78, 1.0, smoothstep(0.0, 1.0, vLocalY));
+    rough = 0.88;
+  } else if (m == 5) { // stone blocks
+    vec2 sq = vec2((bp.x + bp.z) * 0.85, bp.y * 1.65);
+    float row = floor(sq.y);
+    sq.x += mod(row, 2.0) * 0.5;
+    vec2 cell = floor(sq), f = fract(sq);
+    float sh = hash12(cell + row * 3.1);
+    float mort = smoothstep(0.0, 0.08, f.x) * smoothstep(1.0, 0.92, f.x) * smoothstep(0.0, 0.10, f.y) * smoothstep(1.0, 0.90, f.y);
+    albedo = mix(vec3(0.40, 0.39, 0.37), vec3(0.64, 0.62, 0.57), sh) * (0.56 + 0.44 * mort) * (0.90 + 0.22 * vnoise(bp.xz * 0.3 + bp.y * 0.5));
+    albedo *= mix(0.74, 1.0, smoothstep(0.0, 1.2, vLocalY));
+    if (uStyle > 0.5) albedo *= vec3(1.14, 1.0, 0.80);
+    rough = 0.82;
+  } else if (m == 6) { // timber beam
+    float g = vnoise(vec2((bp.x + bp.z) * 2.2, bp.y * 18.0));
+    float g2 = vnoise(vec2(bp.x * 9.0 + bp.z * 9.0, bp.y * 2.0));
+    albedo = mix(vec3(0.21, 0.13, 0.075), vec3(0.38, 0.25, 0.14), g * 0.68 + g2 * 0.32) * (0.82 + 0.42 * vVar);
+    rough = 0.84;
+  } else if (m == 7) { // roof tiles
+    vec2 q = vec2(vUv.x * 7.0, vUv.y * 4.5);
+    float row = floor(q.y);
+    q.x += mod(row, 2.0) * 0.5;
+    vec2 cell = floor(q), f = fract(q);
+    float th = hash12(cell + 5.0);
+    float edge = smoothstep(0.0, 0.09, f.y) * (0.72 + 0.28 * smoothstep(0.90, 1.0, f.y)) * smoothstep(0.0, 0.07, f.x) * smoothstep(1.0, 0.93, f.x);
+    vec3 rc = mix(vec3(0.30, 0.33, 0.38), vec3(0.48, 0.30, 0.21), smoothstep(0.70, 0.98, vVar));
+    if (uStyle > 0.5) rc = mix(vec3(0.44, 0.29, 0.19), vec3(0.58, 0.42, 0.27), vVar);
+    albedo = rc * (0.70 + 0.50 * th) * (0.58 + 0.42 * edge);
+    rough = 0.74;
+  } else if (m == 8) { // thatch
+    float st = vnoise(vec2(vUv.x * 30.0, vUv.y * 4.0 + bp.x * 0.4));
+    float st2 = vnoise(vec2(vUv.x * 12.0 + 3.0, vUv.y * 9.0));
+    albedo = mix(vec3(0.36, 0.27, 0.13), vec3(0.68, 0.55, 0.30), 0.35 + 0.5 * st2) * (0.66 + 0.56 * st);
+    rough = 0.96;
+  } else if (m == 9) { // window glass (emissive lit panes at dusk)
+    float fr = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.90, vUv.x) * smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
+    float var = hash12(vec2(floor(bp.x * 0.8 + bp.z * 0.8), floor(bp.y * 0.8)));
+    albedo = vec3(0.035, 0.052, 0.072) + uSkyAmb * 0.30 * (0.35 + 0.65 * vUv.y);
+    rough = 0.14;
+    emit = vec3(1.0, 0.60, 0.27) * uGlow * (1.35 + 0.7 * var) * fr * (0.72 + 0.28 * (1.0 - abs(vUv.x - 0.5)));
+  } else if (m == 10) { // plank door with iron bands
+    float pl = vnoise(vec2(vUv.x * 16.0, vUv.y * 2.2 + bp.x * 0.4));
+    float band = step(0.82, 1.0 - abs(fract(vUv.y * 3.0 + 0.1) - 0.5) * 2.0) * 0.0 + smoothstep(0.055, 0.0, abs(fract(vUv.y * 3.0 + 0.25) - 0.5));
+    albedo = mix(vec3(0.15, 0.095, 0.052), vec3(0.27, 0.18, 0.10), pl);
+    albedo = mix(albedo, vec3(0.07, 0.075, 0.08), band);
+    rough = 0.78;
+  } else if (m == 11) { // iron
+    albedo = vec3(0.085, 0.09, 0.10) * (0.78 + 0.44 * vnoise(bp.xz * 3.0 + bp.y * 5.0));
+    rough = 0.48;
+  } else if (m == 12) { // lantern glass
+    float core = 1.0 - abs(vUv.x - 0.5) * 1.2 - abs(vUv.y - 0.5) * 0.6;
+    albedo = vec3(0.24, 0.17, 0.08);
+    rough = 0.3;
+    emit = vec3(1.0, 0.68, 0.30) * (0.35 + 3.0 * uGlow) * (0.55 + 0.6 * max(core, 0.2));
+  } else if (m == 13) { // planks / crates
+    float g = vnoise(vec2(vUv.x * 9.0, vUv.y * 2.0) + bp.xz);
+    float slat = 0.82 + 0.18 * smoothstep(0.0, 0.08, abs(fract(vUv.y * 4.0) - 0.5));
+    albedo = mix(vec3(0.34, 0.23, 0.125), vec3(0.52, 0.38, 0.22), g) * slat;
+    rough = 0.82;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
-  // Procedural detail texture adds surface grain to rocks and foliage.
-  vec3 dTex = texture(uDetail, vPos.xz * 0.30 + vPos.y * 0.17).xyz * 2.0 - 1.0;
-  float dGrain = texture(uDetail, vPos.xz * 0.9 + vPos.y * 0.4).a;
-  if (vMat > 2.5 && vMat < 3.5) {
-    vec4 rp2 = texture(uRockPattern, vPos.xz * 0.28 + vPos.y * 0.17);
+  // Rock micro detail.
+  if (m == 3) {
+    vec4 rp2 = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
+    vec4 rp0 = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
+    vec3 dTex = texture(uDetail, bp.xz * 0.30 + bp.y * 0.17).xyz * 2.0 - 1.0;
     albedo *= 0.78 + 0.44 * rp2.a;
-    N = normalize(N + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.85 + dTex * 0.45);
+    N = normalize(N + vec3(rp0.gb * 2.0 - 1.0, 0.0).xzy * 0.85 + dTex * 0.45);
   }
-  // Snow settles on upward faces above the snow line.
-  float snowW = smoothstep(uSnowLine - 6.0, uSnowLine + 2.0, vPos.y) * smoothstep(0.15, 0.55, N.y);
-  if (vMat < 0.5 || (vMat > 0.5 && vMat < 2.5)) snowW = 0.0;
-  albedo = mix(albedo, uSnowCol * 0.95, snowW * 0.85);
-  rough = mix(rough, 0.5, snowW * 0.8);
+  // Winter: snow settles on roofs, stone caps and upward-facing surfaces; foliage gets a dusting.
+  float snowTop = smoothstep(0.22, 0.68, N.y);
+  float snowAlt = smoothstep(uSnowLine - 6.0, uSnowLine + 3.0, vPos.y);
+  float snowW = max(uSnowCover, snowAlt) * snowTop;
+  if (foliage) {
+    snowW = max(uSnowCover * 0.42 * smoothstep(1.0, 6.5, vLocalY), snowAlt * (0.25 + 0.35 * N.y));
+    if (m == 15 || m == 16) snowW = uSnowCover * 0.45 * smoothstep(0.35, 0.95, vUv.y);
+  }
+  if (m == 9 || m == 12) snowW *= 0.12;
+  albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
+  rough = mix(rough, 0.55, snowW * 0.78);
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
-  if (vMat > 0.5 && vMat < 2.5) {
-    // Leaves transmit light: add a backlit glow and extra sky ambient.
+  if (foliage) {
     col += albedo * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.45 * sh;
     col += albedo * uSkyAmb * 0.30;
   }
+  col += emit;
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -553,46 +691,52 @@ void main(){
 const VS_GRASS = `#version 300 es
 layout(location=0) in vec3 aBlade;
 uniform mat4 uViewProj, uLightVP;
-uniform sampler2D uHeightTex;
+uniform sampler2D uHeightTex, uRoadTex;
 uniform vec3 uCamPos;
-uniform float uSize, uWaterLevel, uSnowLine, uTime;
+uniform float uSize, uWaterLevel, uSnowLine, uTime, uGridN, uCell, uRadius, uFar;
 out vec3 vWorld, vNormal;
-out float vH, vVar;
+out float vH, vVar, vFlower;
 out vec4 vShadow;
 float h11(float n){ return fract(sin(n) * 43758.5453); }
 void main(){
   float id = float(gl_InstanceID);
-  float cell = 0.19;
-  float gx = mod(id, 140.0);
-  float gz = floor(id / 140.0);
-  vec2 camCell = floor(uCamPos.xz / cell);
-  vec2 ccell = camCell + vec2(gx - 70.0, gz - 70.0); // integer world cell, stable per location
-  vec2 wpos2 = (ccell + 0.5) * cell;
+  float gx = mod(id, uGridN);
+  float gz = floor(id / uGridN);
+  vec2 camCell = floor(uCamPos.xz / uCell);
+  vec2 ccell = camCell + vec2(gx - floor(uGridN * 0.5), gz - floor(uGridN * 0.5));
+  vec2 wpos2 = (ccell + 0.5) * uCell;
   float seed = ccell.x * 127.1 + ccell.y * 311.7;
   float r1 = h11(seed + 0.7), r2 = h11(seed + 3.1), r3 = h11(seed + 5.3), r4 = h11(seed + 9.7);
-  wpos2 += (vec2(r1, r2) - 0.5) * cell * 0.9;
+  wpos2 += (vec2(r1, r2) - 0.5) * uCell * 0.95;
   vec2 d = wpos2 - uCamPos.xz;
   float dist = length(d);
-  float inside = step(dist, 13.1);
+  float inside = step(dist, uRadius);
+  if (uFar > 0.5) inside *= step(6.4, dist);
   vec2 huv = wpos2 / uSize + 0.5;
   float ground = textureLod(uHeightTex, clamp(huv, 0.001, 0.999), 0.0).r;
   float inWorld = step(0.002, huv.x) * step(huv.x, 0.998) * step(0.002, huv.y) * step(huv.y, 0.998);
-  float ok = inside * inWorld
-    * smoothstep(uWaterLevel + 0.05, uWaterLevel + 0.5, ground)
+  vec3 road = textureLod(uRoadTex, clamp(huv, 0.001, 0.999), 0.0).rgb;
+  float roadCut = 1.0 - smoothstep(0.15, 0.55, road.b);
+  float ok = inside * inWorld * roadCut
+    * smoothstep(uWaterLevel + 0.22, uWaterLevel + 0.85, ground)
     * (1.0 - smoothstep(uSnowLine - 2.0, uSnowLine + 1.0, ground));
-  float fade = 1.0 - smoothstep(10.0, 13.1, dist);
-  float clump = h11(floor(wpos2.x * 0.35) * 7.1 + floor(wpos2.y * 0.35) * 13.7);
-  float height = (0.10 + 0.28 * r3 + 0.14 * clump) * ok * fade;
-  float width = (0.011 + 0.011 * r4) * ok;
+  float fade = smoothstep(0.0, 1.6, uRadius - dist);
+  // Blades right at the lens are faded out so nothing ever fills the screen.
+  float camFade = smoothstep(0.65, 2.1, dist);
+  float clump = h11(floor(wpos2.x * 0.55) * 7.1 + floor(wpos2.y * 0.55) * 13.7);
+  float height = (0.12 + 0.25 * r3 + 0.11 * clump) * ok * fade * camFade * (1.0 + uFar * 0.28);
+  float width = (0.007 + 0.006 * r4) * ok * camFade * (1.0 + uFar * 1.25);
   float ang = r1 * 6.2831;
-  float lean = 0.25 + 0.55 * r2;
+  float lean = 0.22 + 0.6 * r2;
   float wind = sin(uTime * 1.9 + wpos2.x * 0.35 + wpos2.y * 0.28) * 0.5 + sin(uTime * 3.3 + wpos2.x * 0.9 + wpos2.y * 0.5) * 0.25;
   float h = aBlade.y;
   float bend = h * h;
-  vec3 up = vec3(sin(ang) * lean * (0.25 + 0.75 * bend) + wind * (0.15 + 0.35 * bend), 1.0, cos(ang) * lean * (0.25 + 0.75 * bend) + wind * (0.08 + 0.22 * bend));
-  vec3 side = vec3(cos(ang), 0.0, -sin(ang)) * width * (1.0 - h * 0.85);
+  float flower = (uFar < 0.5 && r4 > 0.952) ? 1.0 : 0.0;
+  vec3 up = vec3(sin(ang) * lean * (0.22 + 0.78 * bend) + wind * (0.14 + 0.36 * bend), 1.0, cos(ang) * lean * (0.22 + 0.78 * bend) + wind * (0.08 + 0.22 * bend));
+  vec3 side = vec3(cos(ang), 0.0, -sin(ang)) * width * (1.0 - h * 0.88);
+  if (flower > 0.5) side *= 1.0 + smoothstep(0.72, 0.98, h) * 2.6;
   vec3 world = vec3(wpos2.x, ground - 0.02, wpos2.y) + side * aBlade.x + up * h * height;
-  vWorld = world; vH = h; vVar = r4;
+  vWorld = world; vH = h; vVar = r4; vFlower = flower;
   vNormal = normalize(vec3(cos(ang) * 0.35, 1.0, -sin(ang) * 0.35));
   vShadow = uLightVP * vec4(world + vec3(0.0, 0.06, 0.0), 1.0);
   gl_Position = uViewProj * vec4(world, 1.0);
@@ -601,7 +745,7 @@ void main(){
 const FS_GRASS = `#version 300 es
 precision highp float;
 in vec3 vWorld, vNormal;
-in float vH, vVar;
+in float vH, vVar, vFlower;
 in vec4 vShadow;
 out vec4 o;
 uniform sampler2D uShadow;
@@ -619,12 +763,20 @@ void main(){
     sh = proj.z - 0.0014 <= texture(uShadow, proj.xy).r ? 1.0 : 0.0;
   }
   sh *= cloudShadow(vWorld);
-  vec3 base = uGrassCol * (0.55 + 0.40 * vVar);
-  base = mix(base, base * vec3(1.22, 1.14, 0.78), vH * 0.65);
-  base *= 0.72 + 0.5 * vnoise(vWorld.xz * 2.3 + vVar * 9.0);
+  float patchN = vnoise(vWorld.xz * 0.11 + 4.0);
+  vec3 base = uGrassCol * (0.62 + 0.42 * vVar);
+  base = mix(base, base * vec3(1.24, 1.12, 0.74), smoothstep(0.42, 0.85, patchN) * 0.55);
+  base *= mix(0.42, 1.02, vH);
+  base *= 0.82 + 0.32 * vnoise(vWorld.xz * 24.0 + vVar * 30.0);
+  if (vFlower > 0.5 && vH > 0.72) {
+    float k = fract(vVar * 37.0);
+    vec3 petal = k < 0.4 ? vec3(0.96, 0.94, 0.84) : (k < 0.75 ? vec3(0.96, 0.78, 0.24) : vec3(0.72, 0.55, 0.92));
+    base = mix(base, petal, smoothstep(0.72, 0.86, vH));
+  }
   float ndl = max(dot(N, uSunDir), 0.0) * 0.6 + 0.4;
-  vec3 col = base * (uSunColor * ndl * sh * 0.85 + uSkyAmb * 0.45 + uGroundAmb * 0.35);
-  col += base * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.25 * sh;
+  vec3 col = base * (uSunColor * ndl * sh * 0.84 + uSkyAmb * 0.42 + uGroundAmb * 0.32);
+  col += base * uSunColor * pow(max(dot(-V, uSunDir), 0.0), 2.0) * 0.28 * sh;
+  col += base * uSunColor * 0.08 * vH * sh;
   float dist = length(vWorld - uCamPos);
   float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -949,47 +1101,45 @@ function makeFoliageTexture(kind) {
   let seed = kind === 0 ? 987654321 : 123456789;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough: drooping side branches with needle tufts, translucent gaps between layers.
-    const boughs = 7;
+    // Conifer bough: dense drooping needle sprays with layered gaps.
+    const boughs = 9;
     for (let b = 0; b < boughs; b++) {
-      const y0 = 0.08 + b * 0.125;
+      const y0 = 0.05 + b * 0.098;
       const dir = b % 2 === 0 ? 1 : -1;
-      const reach = 0.30 + b * 0.025;
-      // main branch stroke
-      ctx.strokeStyle = 'rgba(190,190,190,0.95)';
-      ctx.lineWidth = 2.4;
+      const reach = 0.30 + b * 0.022;
+      ctx.strokeStyle = 'rgba(150,150,148,0.95)';
+      ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.moveTo(128, y0 * size);
       ctx.quadraticCurveTo(128 + dir * reach * 0.55 * size, y0 * size + 4, 128 + dir * reach * size, (y0 + 0.075) * size);
       ctx.stroke();
-      // needle tufts along the bough
-      for (let i = 0; i < 240; i++) {
-        const t = Math.pow(rnd(), 0.8);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.045;
-        const py = y0 + 0.075 * t + 0.02 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.03;
-        const ang = Math.PI * 0.5 + dir * (0.35 + rnd() * 0.9);
-        const len = 0.018 + rnd() * 0.035;
-        const g = 150 + Math.floor(rnd() * 105);
-        ctx.strokeStyle = `rgba(${g},${g},${g},${0.5 + rnd() * 0.5})`;
-        ctx.lineWidth = 0.9 + rnd() * 1.3;
+      for (let i = 0; i < 300; i++) {
+        const t = Math.pow(rnd(), 0.75);
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.05;
+        const py = y0 + 0.075 * t + 0.02 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.032;
+        const ang = Math.PI * 0.5 + dir * (0.3 + rnd() * 0.95);
+        const len = 0.016 + rnd() * 0.036;
+        const g = 135 + Math.floor(rnd() * 118);
+        ctx.strokeStyle = `rgba(${g},${g},${g},${0.55 + rnd() * 0.45})`;
+        ctx.lineWidth = 0.8 + rnd() * 1.2;
         ctx.beginPath(); ctx.moveTo(px * size, py * size);
         ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
         ctx.stroke();
       }
     }
   } else {
-    // Broadleaf cluster: distinct leaf clumps around the crown.
-    for (let c = 0; c < 9; c++) {
+    // Broadleaf spray: overlapping leaf clumps with gaps showing sky.
+    for (let c = 0; c < 11; c++) {
       const ca = rnd() * Math.PI * 2, cr = Math.pow(rnd(), 0.6) * 0.30;
       const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.9;
-      for (let i = 0; i < 150; i++) {
-        const r = Math.pow(rnd(), 0.6) * 0.16;
+      for (let i = 0; i < 170; i++) {
+        const r = Math.pow(rnd(), 0.55) * 0.155;
         const a = rnd() * Math.PI * 2;
         const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.9;
         const ang = rnd() * Math.PI;
-        const g = 130 + Math.floor(rnd() * 120);
-        ctx.fillStyle = `rgba(${g},${g},${g},${0.7 + rnd() * 0.3})`;
+        const g = 125 + Math.floor(rnd() * 125);
+        ctx.fillStyle = `rgba(${g},${g + 8},${g},${0.72 + rnd() * 0.28})`;
         ctx.beginPath();
-        ctx.ellipse(x * size, y * size, 4 + rnd() * 5, 1.8 + rnd() * 2.0, ang, 0, Math.PI * 2);
+        ctx.ellipse(x * size, y * size, 4 + rnd() * 5.5, 1.8 + rnd() * 2.2, ang, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -997,6 +1147,79 @@ function makeFoliageTexture(kind) {
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+
+// Distant tree silhouettes (128×256): alpha-cut conifer / broadleaf impostors for far LOD cards.
+let treeTex = [null, null];
+function makeTreeImpostorTexture(kind) {
+  const W = 128, H = 256;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  let seed = kind === 0 ? 4242421 : 9876543;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  if (kind === 0) {
+    // Conifer: full triangular crown of drooping, overlapping boughs over a tapered trunk.
+    ctx.fillStyle = 'rgb(82,80,78)';
+    ctx.fillRect(W * 0.455, H * 0.55, W * 0.09, H * 0.45);
+    const tiers = 22;
+    for (let t = 0; t < tiers; t++) {
+      const f = t / (tiers - 1);
+      const y = H * (0.045 + f * 0.87);
+      const half = W * (0.055 + f * 0.445) * (0.9 + 0.2 * Math.sin(t * 1.7));
+      const n = 9;
+      for (let b = 0; b < n; b++) {
+        const side = b % 2 === 0 ? 1 : -1;
+        const reach = half * (0.45 + rnd() * 0.55);
+        const droop = H * (0.035 + rnd() * 0.035);
+        const x0 = W * 0.5, x1 = W * 0.5 + side * reach, y1 = y + droop;
+        const g = 128 + Math.floor(rnd() * 105);
+        ctx.strokeStyle = `rgba(${g},${g + 10},${g - 4},0.92)`;
+        ctx.lineWidth = 3.0 + rnd() * 3.0;
+        ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y1); ctx.stroke();
+        for (let k = 0; k < 34; k++) {
+          const u = 0.12 + rnd() * 0.88;
+          const nx = x0 + (x1 - x0) * u, ny = y + (y1 - y) * u + (rnd() - 0.5) * 12;
+          const gg = 120 + Math.floor(rnd() * 115);
+          ctx.fillStyle = `rgba(${gg},${gg + 12},${gg - 4},0.96)`;
+          ctx.beginPath();
+          ctx.ellipse(nx + (rnd() - 0.5) * 9, ny + (rnd() - 0.5) * 12, 2.5 + rnd() * 5, 1.6 + rnd() * 3.2, rnd() * 3.14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  } else {
+    // Broadleaf: trunk, forks and a full rounded crown of leaf clusters.
+    ctx.fillStyle = 'rgb(86,78,70)';
+    ctx.fillRect(W * 0.44, H * 0.44, W * 0.12, H * 0.56);
+    ctx.strokeStyle = 'rgb(86,78,70)';
+    for (let b = 0; b < 5; b++) {
+      ctx.lineWidth = 3.5;
+      const side = b % 2 === 0 ? 1 : -1;
+      ctx.beginPath(); ctx.moveTo(W * 0.5, H * 0.66); ctx.lineTo(W * 0.5 + side * W * (0.10 + rnd() * 0.14), H * (0.36 + rnd() * 0.12)); ctx.stroke();
+    }
+    for (let c = 0; c < 42; c++) {
+      const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.55) * 0.40;
+      const cx = W * 0.5 + Math.cos(a) * r * W, cy = H * 0.34 + Math.sin(a) * r * H * 0.80;
+      const g = 122 + Math.floor(rnd() * 120);
+      for (let i = 0; i < 30; i++) {
+        const la = rnd() * Math.PI * 2, lr = Math.sqrt(rnd()) * 23;
+        ctx.fillStyle = `rgba(${g},${g + 10},${g - 6},0.95)`;
+        ctx.beginPath();
+        ctx.ellipse(cx + Math.cos(la) * lr, cy + Math.sin(la) * lr * 0.8, 3 + rnd() * 5, 1.8 + rnd() * 2.8, rnd() * 3.14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -1190,6 +1413,89 @@ function sampleHeight(heights, x, z, size) {
   return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
 }
 
+// Tileable road mask (513² RGBA8): R = dirt road, G = village cobble, B = max(R,G) for fast culling.
+function buildRoads(sites, info) {
+  const N = GRID, size = info[0], wl = info[1];
+  const R = new Float32Array(N * N), G = new Float32Array(N * N);
+  const w2g = (x) => (x / size + 0.5) * (N - 1);
+  const stamp = (arr, x, z, rad, strength, minH) => {
+    const gx = w2g(x), gz = w2g(z);
+    const r = rad + 0.9;
+    const x0 = Math.max(0, Math.floor(gx - r)), x1 = Math.min(N - 1, Math.ceil(gx + r));
+    const z0 = Math.max(0, Math.floor(gz - r)), z1 = Math.min(N - 1, Math.ceil(gz + r));
+    for (let gi = z0; gi <= z1; gi++) for (let gj = x0; gj <= x1; gj++) {
+      const d = Math.hypot(gj - gx, gi - gz);
+      if (d > r) continue;
+      if (minH !== undefined) {
+        // Water check: grid cell height (heights layout is [x*N+z]).
+        if (world && world.heights && world.heights[gj * N + gi] < minH) continue;
+      }
+      const t = Math.max(0, 1 - Math.max(0, d - rad * 0.42) / (rad * 0.88));
+      const v = strength * t * t * (3 - 2 * t);
+      const k = gi * N + gj;
+      if (v > arr[k]) arr[k] = v;
+    }
+  };
+  const siteN = sites.length / 4;
+  // Plaza cobble rings.
+  for (let i = 0; i < siteN; i++) stamp(G, sites[i * 4], sites[i * 4 + 1], 13.2, 0.96);
+  // Curved road loop connecting every settlement.
+  const curve = (ax, az, bx, bz, bend, seed) => {
+    const len = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(8, Math.ceil(len / 0.55));
+    const nx = -(bz - az) / (len || 1), nz = (bx - ax) / (len || 1);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const e = Math.sin(t * Math.PI);
+      const wag = Math.sin(t * Math.PI * 3.0 + seed) * 2.2 * e;
+      const off = bend * e + wag;
+      stamp(R, ax + (bx - ax) * t + nx * off, az + (bz - az) * t + nz * off, 2.35, 0.95, wl + 0.15);
+    }
+  };
+  for (let i = 0; i < siteN; i++) {
+    const j = (i + 1) % siteN;
+    const ax = sites[i * 4], az = sites[i * 4 + 1], bx = sites[j * 4], bz = sites[j * 4 + 1];
+    const bend = (((i * 37 + 11) % 7) - 3) * 4.5 + 6.0;
+    curve(ax, az, bx, bz, bend, i * 1.7);
+  }
+  // Short lane from each site toward the nearest low ground / shore so villages open to the water.
+  if (world && world.heights) {
+    for (let i = 0; i < siteN; i++) {
+      const sx = sites[i * 4], sz = sites[i * 4 + 1];
+      let bestX = sx, bestZ = sz, bestD = 1e9;
+      for (let a = 0; a < 24; a++) {
+        const ang = (a / 24) * Math.PI * 2;
+        for (let d = 24; d <= 150; d += 6) {
+          const px = sx + Math.cos(ang) * d, pz = sz + Math.sin(ang) * d;
+          if (Math.abs(px) > size * 0.48 || Math.abs(pz) > size * 0.48) break;
+          const gx = Math.max(0, Math.min(N - 1, Math.round(w2g(px))));
+          const gz = Math.max(0, Math.min(N - 1, Math.round(w2g(pz))));
+          if (world.heights[gx * N + gz] < wl + 0.35) {
+            if (d < bestD) { bestD = d; bestX = px; bestZ = pz; }
+            break;
+          }
+        }
+      }
+      if (bestD < 1e8) curve(sx, sz, bestX, bestZ, ((i % 2) ? 1 : -1) * 5.5, i * 2.3 + 0.7);
+    }
+  }
+  const data = new Uint8Array(N * N * 4);
+  for (let k = 0; k < N * N; k++) {
+    const r = Math.min(1, R[k]), g = Math.min(1, G[k]);
+    data[k * 4] = Math.round(r * 255);
+    data[k * 4 + 1] = Math.round(g * 255);
+    data[k * 4 + 2] = Math.round(Math.max(r, g) * 255);
+    data[k * 4 + 3] = 255;
+  }
+  return { data };
+}
+function roadWeightAt(mask, x, z, size) {
+  const N = GRID;
+  const gx = Math.round((x / size + 0.5) * (N - 1)), gz = Math.round((z / size + 0.5) * (N - 1));
+  if (gx < 0 || gx >= N || gz < 0 || gz >= N) return 0;
+  return mask[(gz * N + gx) * 4 + 2] / 255;
+}
+
 function generateWorld(preset, seed) {
   const maxInst = 14000;
   const hPtr = wasm.blood_alloc(GRID * GRID * 4, 16);
@@ -1203,7 +1509,17 @@ function generateWorld(preset, seed) {
   wasm.blood_free(hPtr, GRID * GRID * 4);
   wasm.blood_free(iPtr, maxInst * 8 * 4);
   wasm.blood_free(infoPtr, 40 * 4);
-  return { heights, instances: inst, count, info };
+  const sitePtr = wasm.blood_alloc(64, 16);
+  const siteN = Number(wasm.vespera_sites(BigInt(preset), BigInt(seed), sitePtr, 12));
+  const sites = Float32Array.from(new Float32Array(wasm.memory.buffer, sitePtr, siteN * 4));
+  wasm.blood_free(sitePtr, 64);
+  const out = { heights, instances: inst, count, info, sites, roads: null };
+  // Roads sample terrain heights lazily via `world`; bind a temporary handle for buildRoads.
+  const prevWorld = world;
+  world = out;
+  out.roads = buildRoads(sites, info);
+  world = prevWorld;
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1413,67 +1729,269 @@ function icosphereGeo(out, radius, mat, detail = 1, jitter = 0.0) {
   for (const [a, b, c] of faces) pushTri(out, displace(verts[a], a), displace(verts[b], b), displace(verts[c], c), mat);
 }
 
+function pushBox(out, cx, cy, cz, sx, sy, sz, mat) {
+  const x0 = cx - sx * 0.5, x1 = cx + sx * 0.5, y0 = cy - sy * 0.5, y1 = cy + sy * 0.5, z0 = cz - sz * 0.5, z1 = cz + sz * 0.5;
+  const U = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  pushQuad(out, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], mat, ...U);
+  pushQuad(out, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], mat, ...U);
+  pushQuad(out, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], mat, ...U);
+  pushQuad(out, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], mat, ...U);
+  pushQuad(out, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], mat, ...U);
+}
+function pushFaceQuad(out, side, x, y, z, w, h, mat) {
+  const U = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const hw = w * 0.5, hh = h * 0.5;
+  if (side === 'z+') pushQuad(out, [x - hw, y - hh, z], [x + hw, y - hh, z], [x + hw, y + hh, z], [x - hw, y + hh, z], mat, ...U);
+  else if (side === 'z-') pushQuad(out, [x + hw, y - hh, z], [x - hw, y - hh, z], [x - hw, y + hh, z], [x + hw, y + hh, z], mat, ...U);
+  else if (side === 'x+') pushQuad(out, [x, y - hh, z + hw], [x, y - hh, z - hw], [x, y + hh, z - hw], [x, y + hh, z + hw], mat, ...U);
+  else pushQuad(out, [x, y - hh, z - hw], [x, y - hh, z + hw], [x, y + hh, z + hw], [x, y + hh, z - hw], mat, ...U);
+}
+function pushWindow(out, side, x, y, z, w, h) {
+  pushFaceQuad(out, side, x, y, z, w, h, 9);
+  const go = 0.045;
+  if (side === 'z+' || side === 'z-') {
+    const dz = side === 'z+' ? go : -go;
+    pushBox(out, x - w * 0.5 - 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
+    pushBox(out, x + w * 0.5 + 0.05, y, z + dz, 0.11, h + 0.2, 0.13, 6);
+    pushBox(out, x, y + h * 0.5 + 0.05, z + dz, w + 0.22, 0.11, 0.13, 6);
+    pushBox(out, x, y - h * 0.5 - 0.05, z + dz, w + 0.22, 0.11, 0.13, 6);
+    pushBox(out, x, y, z + dz + 0.01, 0.05, h, 0.08, 6);
+  } else {
+    const dx = side === 'x+' ? go : -go;
+    pushBox(out, x + dx, y, z - w * 0.5 - 0.05, 0.13, h + 0.2, 0.11, 6);
+    pushBox(out, x + dx, y, z + w * 0.5 + 0.05, 0.13, h + 0.2, 0.11, 6);
+    pushBox(out, x + dx, y + h * 0.5 + 0.05, z, 0.13, 0.11, w + 0.22, 6);
+    pushBox(out, x + dx, y - h * 0.5 - 0.05, z, 0.13, 0.11, w + 0.22, 6);
+    pushBox(out, x + dx + 0.01, y, z, 0.08, h, 0.05, 6);
+  }
+}
+function pushGable(out, baseY, w, d, rise, roofMat, gableMat, trimMat, overhang) {
+  const hw = w * 0.5, hd = d * 0.5;
+  const ridgeY = baseY + rise;
+  pushTri(out, [-hw, baseY, hd], [hw, baseY, hd], [0, ridgeY, hd], gableMat);
+  pushTri(out, [hw, baseY, -hd], [-hw, baseY, -hd], [0, ridgeY, -hd], gableMat);
+  const ow = hw + overhang, od = hd + overhang, eaveY = baseY - 0.14;
+  pushQuad(out, [-ow, eaveY, -od], [-ow, eaveY, od], [0, ridgeY, od], [0, ridgeY, -od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushQuad(out, [ow, eaveY, od], [ow, eaveY, -od], [0, ridgeY, -od], [0, ridgeY, od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushBox(out, 0, ridgeY + 0.03, 0, 0.16, 0.14, od * 2 + 0.08, trimMat);
+}
+function pushDwelling(out, w, d, baseH, wallH, rise, overhang, roofMat, opts = {}) {
+  const hw = w * 0.5, hd = d * 0.5;
+  pushBox(out, 0, baseH * 0.5, 0, w + 0.34, baseH, d + 0.34, 5);
+  pushBox(out, 0, baseH + wallH * 0.5, 0, w, wallH, d, opts.hall ? 6 : 4);
+  if (opts.hall) {
+    // Longhouse: plaster infill band between heavy timber plates.
+    pushBox(out, 0, baseH + wallH * 0.42, 0, w + 0.04, wallH * 0.46, d + 0.04, 4);
+  }
+  const postH = wallH + 0.12;
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) pushBox(out, sx * hw, baseH + postH * 0.5, sz * hd, 0.17, postH, 0.17, 6);
+  pushBox(out, 0, baseH + wallH + 0.04, hd, w + 0.2, 0.16, 0.16, 6);
+  pushBox(out, 0, baseH + wallH + 0.04, -hd, w + 0.2, 0.16, 0.16, 6);
+  pushBox(out, hw, baseH + wallH + 0.04, 0, 0.16, 0.16, d + 0.2, 6);
+  pushBox(out, -hw, baseH + wallH + 0.04, 0, 0.16, 0.16, d + 0.2, 6);
+  const roofBase = baseH + wallH + 0.12;
+  pushGable(out, roofBase, w, d, rise, roofMat, 4, 6, overhang);
+  const chH = rise * 1.05 + 0.55;
+  pushBox(out, w * 0.28, roofBase + chH * 0.5 + 0.1, -d * 0.2, 0.52, chH, 0.52, 5);
+  pushBox(out, w * 0.28, roofBase + chH + 0.18, -d * 0.2, 0.66, 0.14, 0.66, 5);
+  const doorW = opts.hall ? 1.35 : 1.02, doorH = opts.hall ? 2.05 : 1.9;
+  const dz = hd + 0.02;
+  pushBox(out, -0.1, baseH + doorH * 0.5, dz + 0.03, doorW, doorH, 0.09, 10);
+  pushBox(out, -0.1 - doorW * 0.5 - 0.07, baseH + doorH * 0.5, dz + 0.03, 0.13, doorH + 0.16, 0.14, 6);
+  pushBox(out, -0.1 + doorW * 0.5 + 0.07, baseH + doorH * 0.5, dz + 0.03, 0.13, doorH + 0.16, 0.14, 6);
+  pushBox(out, -0.1, baseH + doorH + 0.07, dz + 0.03, doorW + 0.36, 0.13, 0.14, 6);
+  pushBox(out, -0.1, 0.09, dz + 0.42, doorW + 0.3, 0.18, 0.7, 5);
+  const wy = baseH + wallH * 0.56, wh = 0.88, ww = 0.80;
+  if (opts.hall) {
+    pushWindow(out, 'z+', hw * 0.58, wy, dz, ww, wh);
+    pushWindow(out, 'z+', -hw * 0.58, wy, dz, ww, wh);
+    pushWindow(out, 'z-', hw * 0.5, wy, -hd - 0.02, ww, wh);
+    pushWindow(out, 'z-', -hw * 0.5, wy, -hd - 0.02, ww, wh);
+  } else {
+    pushWindow(out, 'z+', hw * 0.52, wy, dz, ww, wh);
+    pushWindow(out, 'z+', -hw * 0.52, wy, dz, ww, wh);
+    pushWindow(out, 'z-', 0.0, wy, -hd - 0.02, ww, wh);
+  }
+  pushWindow(out, 'x+', hw + 0.02, wy, 0.0, 0.9, wh);
+  pushWindow(out, 'x-', -hw - 0.02, wy, 0.0, 0.9, wh);
+  pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.02, 0.5, 0.5);
+}
+function pushDwellingFar(out, w, d, baseH, wallH, rise, roofMat, bmat) {
+  const hw = w * 0.5, hd = d * 0.5;
+  pushBox(out, 0, (baseH + wallH) * 0.5, 0, w + 0.2, baseH + wallH, d + 0.2, bmat);
+  const rb = baseH + wallH;
+  const od = hd + 0.35, ow = hw + 0.35, eave = rb - 0.12, ridge = rb + rise;
+  pushQuad(out, [-ow, eave, -od], [-ow, eave, od], [0, ridge, od], [0, ridge, -od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushQuad(out, [ow, eave, od], [ow, eave, -od], [0, ridge, -od], [0, ridge, od], roofMat, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushTri(out, [-hw, rb, hd], [hw, rb, hd], [0, ridge, hd], bmat);
+  pushTri(out, [hw, rb, -hd], [-hw, rb, -hd], [0, ridge, -hd], bmat);
+  pushBox(out, w * 0.28, rb + rise * 0.55, -d * 0.2, 0.5, rise * 0.9 + 0.4, 0.5, 5);
+}
+
+// Prop geometry library. Materials: 0 bark, 1 conifer bough, 2 leaf card, 3 rock, 4 plaster,
+// 5 stone, 6 timber, 7 roof tiles, 8 thatch, 9 lit window, 10 door, 11 iron, 12 lantern, 13 planks,
+// 15 conifer silhouette, 16 broadleaf silhouette.
 function buildPropGeos() {
   const geos = {};
-  // Conifer: trunk + five tiers of crossed needle cards (mat 1).
+  // --- Conifer (near): bark trunk + 7 tiers of crossed needle-bough cards (60 tris) ---
   let g = [];
-  cylinderGeo(g, 0, 2.8, 0.24, 0.11, 7, 0);
-  const tiers = 5;
-  for (let t = 0; t < tiers; t++) {
-    const frac = t / (tiers - 1);
-    const cy = 1.5 + frac * 6.3;
-    const halfW = 2.7 * (1 - frac * 0.70);
-    const halfH = 1.45 - frac * 0.22;
-    for (let k = 0; k < 3; k++) {
-      const a = (k / 3) * Math.PI + t * 0.35;
-      const px = -Math.sin(a) * halfW, pz = Math.cos(a) * halfW;
-      pushQuad(g, [-px, cy - halfH, -pz], [px, cy - halfH, pz], [px, cy + halfH, pz], [-px, cy + halfH, -pz], 1,
-        [0, 1], [1, 1], [1, 0], [0, 0]);
+  cylinderGeo(g, 0, 3.2, 0.20, 0.07, 6, 0);
+  const cTiers = 7;
+  for (let t = 0; t < cTiers; t++) {
+    const frac = t / (cTiers - 1);
+    const cy = 1.5 + frac * 6.7;
+    const halfW = (2.55 - frac * 1.75) * (1.0 + 0.08 * Math.sin(t * 2.1));
+    const halfH = 1.35 - frac * 0.55;
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI + t * 0.38;
+      const tx = Math.cos(a), tz = Math.sin(a);
+      pushQuad(g, [-tx * halfW, cy - halfH, -tz * halfW], [tx * halfW, cy - halfH, tz * halfW],
+        [tx * halfW, cy + halfH, tz * halfW], [-tx * halfW, cy + halfH, -tz * halfW], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
   geos[0] = makeGeo(g);
-
-  // Broadleaf: short trunk + clustered leaf cards (mat 2).
+  // --- Broadleaf (near): trunk + 7 crossed leaf clusters ---
   g = [];
-  cylinderGeo(g, 0, 1.8, 0.22, 0.13, 7, 0);
-  const clusters = [[0, 3.0, 0, 2.0], [1.25, 2.5, 0.45, 1.55], [-1.15, 2.6, -0.4, 1.5], [0.15, 3.85, -0.35, 1.45], [-0.2, 2.2, 1.2, 1.3]];
-  for (let c = 0; c < clusters.length; c++) {
-    const [cx, cy, cz, rr] = clusters[c];
+  cylinderGeo(g, 0, 2.4, 0.19, 0.095, 6, 0);
+  const bClusters = [[0, 4.6, 0, 1.9], [1.45, 3.9, 0.4, 1.6], [-1.35, 4.0, -0.45, 1.55], [0.2, 5.5, -0.3, 1.5], [-0.3, 3.3, 1.3, 1.35], [1.0, 4.8, -1.0, 1.35], [-1.2, 4.9, 0.9, 1.3]];
+  for (let c = 0; c < bClusters.length; c++) {
+    const [cx, cy, cz, rr] = bClusters[c];
     for (let k = 0; k < 2; k++) {
-      const a = k * Math.PI * 0.5 + c * 0.7;
+      const a = k * Math.PI * 0.5 + c * 0.65;
       const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
-      pushQuad(g, [cx - dx, cy - rr, cz - dz], [cx + dx, cy - rr, cz + dz], [cx + dx, cy + rr, cz + dz], [cx - dx, cy + rr, cz - dz], 2,
-        [0, 1], [1, 1], [1, 0], [0, 0]);
+      pushQuad(g, [cx - dx, cy - rr, cz - dz], [cx + dx, cy - rr, cz + dz], [cx + dx, cy + rr, cz + dz], [cx - dx, cy + rr, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
     }
   }
   geos[1] = makeGeo(g);
-
-  // Rocks: faceted icosahedra (mat 3)
-  g = []; icosphereGeo(g, 1.0, 3, 1, 0.28);
-  geos[2] = makeGeo(g);
-  g = []; icosphereGeo(g, 1.0, 3, 2, 0.34);
-  geos[3] = makeGeo(g);
-
-  // Kind 4 kept as an empty placeholder (near grass is the shader field).
-  geos[4] = new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 0]);
-
-  // Far-distance LODs: two crossed foliage cards with a thin trunk (16 tris vs 44).
+  // Rocks.
+  g = []; icosphereGeo(g, 1.0, 3, 1, 0.28); geos[2] = makeGeo(g);
+  g = []; icosphereGeo(g, 1.0, 3, 2, 0.34); geos[3] = makeGeo(g);
+  // Hillside grass clump: two crossed alpha cards.
   g = [];
-  cylinderGeo(g, 0, 2.6, 0.22, 0.10, 6, 0);
   for (let k = 0; k < 2; k++) {
-    const a = k * Math.PI * 0.5;
-    const dx = Math.cos(a) * 2.6, dz = Math.sin(a) * 2.6;
-    pushQuad(g, [-dx, 1.0, -dz], [dx, 1.0, dz], [dx, 8.4, dz], [-dx, 8.4, -dz], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
+    const a = (k / 2) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 0.55, 0.0, -tz * 0.55], [tx * 0.55, 0.0, tz * 0.55], [tx * 0.55, 0.8, tz * 0.55], [-tx * 0.55, 0.8, -tz * 0.55], 17, [0, 1], [1, 1], [1, 0], [0, 0]);
+  }
+  geos[4] = makeGeo(g);
+  // Far LOD trees: three crossed silhouette cards (6 tris).
+  g = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 3.1, 0.15, -tz * 3.1], [tx * 3.1, 0.15, tz * 3.1], [tx * 3.1, 10.3, tz * 3.1], [-tx * 3.1, 10.3, -tz * 3.1], 15, [0, 1], [1, 1], [1, 0], [0, 0]);
   }
   geos[5] = makeGeo(g);
   g = [];
-  cylinderGeo(g, 0, 1.8, 0.2, 0.12, 6, 0);
-  for (let k = 0; k < 2; k++) {
-    const a = k * Math.PI * 0.5;
-    const dx = Math.cos(a) * 1.9, dz = Math.sin(a) * 1.9;
-    pushQuad(g, [-dx, 1.2, -dz], [dx, 1.2, dz], [dx, 5.4, dz], [-dx, 5.4, -dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 3.3, 0.3, -tz * 3.3], [tx * 3.3, 0.3, tz * 3.3], [tx * 3.3, 7.1, tz * 3.3], [-tx * 3.3, 7.1, -tz * 3.3], 16, [0, 1], [1, 1], [1, 0], [0, 0]);
   }
   geos[6] = makeGeo(g);
+  // --- Village: timber-frame cottage and thatched longhouse ---
+  g = []; pushDwelling(g, 4.6, 4.0, 0.55, 2.05, 1.95, 0.45, 7); geos[7] = makeGeo(g);
+  g = []; pushDwelling(g, 7.2, 5.0, 0.85, 2.25, 2.55, 0.62, 8, { hall: true }); geos[8] = makeGeo(g);
+  // Watchtower.
+  g = [];
+  pushBox(g, 0, 0.3, 0, 3.1, 0.6, 3.1, 5);
+  pushBox(g, 0, 2.4, 0, 2.5, 3.6, 2.5, 5);
+  pushBox(g, 0, 4.4, 0, 3.5, 0.2, 3.5, 6);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) pushBox(g, sx * 1.55, 5.4, sz * 1.55, 0.17, 2.2, 0.17, 6);
+  pushBox(g, 0, 6.4, 1.55, 3.2, 0.12, 0.12, 6);
+  pushBox(g, 0, 6.4, -1.55, 3.2, 0.12, 0.12, 6);
+  pushBox(g, 1.55, 6.4, 0, 0.12, 0.12, 3.2, 6);
+  pushBox(g, -1.55, 6.4, 0, 0.12, 0.12, 3.2, 6);
+  const apex = [0, 8.5, 0], rp = 2.15, ey = 6.5;
+  pushTri(g, [-rp, ey, rp], [rp, ey, rp], apex, 7);
+  pushTri(g, [rp, ey, -rp], [-rp, ey, -rp], apex, 7);
+  pushTri(g, [rp, ey, rp], [rp, ey, -rp], apex, 7);
+  pushTri(g, [-rp, ey, -rp], [-rp, ey, rp], apex, 7);
+  pushBox(g, 0, 1.3, 1.26, 0.9, 1.8, 0.08, 10);
+  pushWindow(g, 'z+', 0, 3.2, 1.27, 0.55, 0.7);
+  geos[9] = makeGeo(g);
+  // Well.
+  g = [];
+  cylinderGeo(g, 0, 0.95, 1.08, 1.0, 8, 5);
+  cylinderGeo(g, 0.95, 1.08, 1.12, 1.12, 8, 5);
+  pushBox(g, -0.86, 1.95, 0, 0.15, 1.9, 0.15, 6);
+  pushBox(g, 0.86, 1.95, 0, 0.15, 1.9, 0.15, 6);
+  pushBox(g, 0, 2.82, 0, 2.0, 0.13, 0.13, 6);
+  pushBox(g, 0, 1.92, 0, 1.85, 0.09, 0.09, 6);
+  pushQuad(g, [-1.15, 2.95, -0.62], [-1.15, 2.95, 0.62], [0, 3.55, 0.62], [0, 3.55, -0.62], 7, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushQuad(g, [1.15, 2.95, 0.62], [1.15, 2.95, -0.62], [0, 3.55, -0.62], [0, 3.55, 0.62], 7, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushBox(g, 0, 1.72, 0, 0.3, 0.34, 0.3, 13);
+  geos[10] = makeGeo(g);
+  // Fence segment along local X.
+  g = [];
+  pushBox(g, -1.05, 0.52, 0, 0.13, 1.04, 0.13, 6);
+  pushBox(g, 1.05, 0.52, 0, 0.13, 1.04, 0.13, 6);
+  pushBox(g, 0, 0.42, 0, 2.3, 0.10, 0.07, 6);
+  pushBox(g, 0, 0.82, 0, 2.3, 0.10, 0.07, 6);
+  geos[11] = makeGeo(g);
+  // Street lantern.
+  g = [];
+  pushBox(g, 0, 0.16, 0, 0.34, 0.32, 0.34, 5);
+  pushBox(g, 0, 1.5, 0, 0.13, 2.9, 0.13, 6);
+  pushBox(g, 0, 2.86, 0.24, 0.08, 0.08, 0.55, 11);
+  pushBox(g, 0, 2.72, 0.48, 0.32, 0.07, 0.32, 11);
+  pushBox(g, 0, 2.5, 0.48, 0.25, 0.36, 0.25, 12);
+  pushBox(g, 0, 2.28, 0.48, 0.32, 0.07, 0.32, 11);
+  geos[12] = makeGeo(g);
+  // Crates and barrel.
+  g = [];
+  pushBox(g, 0.25, 0.4, 0, 0.8, 0.8, 0.8, 13);
+  pushBox(g, 0.22, 0.99, 0.05, 0.62, 0.58, 0.62, 13);
+  pushBox(g, -0.62, 0.34, 0.18, 0.68, 0.68, 0.68, 13);
+  cylinderGeo(g, 0, 0.95, 0.36, 0.33, 8, 13);
+  geos[13] = makeGeo(g);
+  // Coastal lighthouse.
+  g = [];
+  pushBox(g, 0, 0.25, 0, 3.8, 0.5, 3.8, 5);
+  cylinderGeo(g, 0.5, 4.2, 1.72, 1.5, 8, 5);
+  cylinderGeo(g, 4.2, 5.4, 1.54, 1.42, 8, 4);
+  cylinderGeo(g, 5.4, 8.6, 1.46, 1.05, 8, 5);
+  cylinderGeo(g, 8.6, 8.95, 1.75, 1.7, 8, 6);
+  cylinderGeo(g, 8.95, 10.15, 0.85, 0.85, 8, 9);
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2;
+    pushBox(g, Math.cos(a) * 0.92, 9.55, Math.sin(a) * 0.92, 0.10, 1.2, 0.10, 11);
+  }
+  coneGeo(g, 10.15, 1.25, 1.15, 8, 7);
+  pushBox(g, 0, 1.45, 1.68, 0.9, 1.8, 0.12, 10);
+  pushBox(g, 0, 4.0, 1.52, 0.5, 0.65, 0.12, 9);
+  pushBox(g, 0, 6.6, 1.22, 0.45, 0.6, 0.12, 9);
+  geos[14] = makeGeo(g);
+  // Bush (near / far).
+  g = [];
+  cylinderGeo(g, 0, 0.6, 0.09, 0.05, 5, 0);
+  const bCards = [[0, 1.15, 0, 1.0, 0.9], [0.5, 0.9, 0.3, 0.75, 0.7], [-0.45, 0.95, -0.25, 0.75, 0.7]];
+  for (let c = 0; c < bCards.length; c++) {
+    const [cx, cy, cz, rr, hh] = bCards[c];
+    for (let k = 0; k < 2; k++) {
+      const a = k * Math.PI * 0.5 + c * 0.8; const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
+      pushQuad(g, [cx - dx, cy - hh, cz - dz], [cx + dx, cy - hh, cz + dz], [cx + dx, cy + hh, cz + dz], [cx - dx, cy + hh, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
+    }
+  }
+  geos[15] = makeGeo(g);
+  g = [];
+  for (let k = 0; k < 2; k++) {
+    const a = k * Math.PI * 0.5; const tx = Math.cos(a), tz = Math.sin(a);
+    pushQuad(g, [-tx * 1.25, 0.0, -tz * 1.25], [tx * 1.25, 0.0, tz * 1.25], [tx * 1.25, 2.5, tz * 1.25], [-tx * 1.25, 2.5, -tz * 1.25], 16, [0, 1], [1, 1], [1, 0], [0, 0]);
+  }
+  geos[16] = makeGeo(g);
+  // Far LOD buildings.
+  g = []; pushDwellingFar(g, 4.6, 4.0, 0.55, 2.05, 1.95, 7, 4); geos[17] = makeGeo(g);
+  g = []; pushDwellingFar(g, 7.2, 5.0, 0.85, 2.25, 2.55, 8, 4); geos[18] = makeGeo(g);
+  g = [];
+  pushBox(g, 0, 2.2, 0, 2.5, 4.4, 2.5, 5);
+  pushTri(g, [-1.8, 4.4, 1.8], [1.8, 4.4, 1.8], [0, 6.8, 0], 7);
+  pushTri(g, [1.8, 4.4, -1.8], [-1.8, 4.4, -1.8], [0, 6.8, 0], 7);
+  pushTri(g, [1.8, 4.4, 1.8], [1.8, 4.4, -1.8], [0, 6.8, 0], 7);
+  pushTri(g, [-1.8, 4.4, -1.8], [-1.8, 4.4, 1.8], [0, 6.8, 0], 7);
+  geos[19] = makeGeo(g);
+  g = [];
+  cylinderGeo(g, 0.3, 8.6, 1.65, 1.05, 6, 5);
+  cylinderGeo(g, 8.6, 10.1, 0.9, 0.9, 6, 9);
+  coneGeo(g, 10.1, 1.2, 1.1, 6, 7);
+  geos[21] = makeGeo(g);
   return geos;
 }
 
@@ -1500,24 +2018,61 @@ function buildBirdMesh() {
   gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 32, 24); gl.vertexAttribDivisor(3, 1);
   gl.bindVertexArray(null);
 }
+let grassFarVAO = null, grassFarCount = 0;
 function buildGrassBlade() {
-  // Curved blade: 4 rows x 2 sides, tapered to the tip; local x across [-1,1], y 0..1.
-  const rows = [0, 0.34, 0.68, 1.0];
-  const widths = [1.0, 0.84, 0.55, 0.0];
-  const verts = [];
-  for (let i = 0; i < rows.length; i++) verts.push(-widths[i], rows[i], 0, widths[i], rows[i], 0);
-  const idx = [];
-  for (let i = 0; i < rows.length - 1; i++) {
-    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
-    idx.push(a, b, d, a, d, c);
-  }
-  grassVAO = gl.createVertexArray();
-  gl.bindVertexArray(grassVAO);
-  buffer(new Float32Array(verts)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-  buffer(new Uint16Array(idx), gl.ELEMENT_ARRAY_BUFFER);
-  gl.bindVertexArray(null);
-  grassCount = idx.length;
+  const make = (rows, widths) => {
+    const verts = [];
+    for (let i = 0; i < rows.length; i++) verts.push(-widths[i], rows[i], 0, widths[i], rows[i], 0);
+    const idx = [];
+    for (let i = 0; i < rows.length - 1; i++) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.push(a, b, d, a, d, c);
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    buffer(new Float32Array(verts)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    buffer(new Uint16Array(idx), gl.ELEMENT_ARRAY_BUFFER);
+    gl.bindVertexArray(null);
+    return { vao, count: idx.length };
+  };
+  const near = make([0, 0.25, 0.5, 0.75, 1.0], [1.0, 0.9, 0.72, 0.44, 0.0]);
+  grassVAO = near.vao; grassCount = near.count;
+  const far = make([0, 1.0], [1.0, 0.0]);
+  grassFarVAO = far.vao; grassFarCount = far.count;
 }
+
+// Scattered hillside grass clumps (kind 4): crossed alpha cards break up distant slopes.
+function makeGrassClumpTexture() {
+  const W = 128, H = 128;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  let seed = 24681357;
+  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
+  for (let i = 0; i < 34; i++) {
+    const x0 = W * (0.25 + rnd() * 0.5), y0 = H;
+    const lean = (rnd() - 0.5) * 1.4;
+    const hgt = H * (0.45 + rnd() * 0.52);
+    const g = 150 + Math.floor(rnd() * 100);
+    ctx.strokeStyle = `rgba(${g},${g},${g},${0.85 + rnd() * 0.15})`;
+    ctx.lineWidth = 2.0 + rnd() * 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x0 + lean * hgt * 0.35, y0 - hgt * 0.55, x0 + lean * hgt * 0.8, y0 - hgt);
+    ctx.stroke();
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+let grassClumpTex = null;
 
 function makeInstVAO(geo, instBuf) {
   const vao = gl.createVertexArray();
@@ -1541,32 +2096,55 @@ function dynamicInstBuffer(n) {
   return b;
 }
 
+// Per-kind culling / LOD metadata shared by every pass.
+const PROP_META = {
+  0: { low: 5, lowDist: 210, cy: 4.4, r: 5.8, top: 10.0, shadow: true },
+  1: { low: 6, lowDist: 195, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
+  2: { low: 0, lowDist: 0, cy: 0.8, r: 2.4, top: 2.4, shadow: true },
+  3: { low: 0, lowDist: 0, cy: 1.4, r: 3.8, top: 3.8, shadow: true },
+  4: { low: 0, lowDist: 0, cy: 0.35, r: 0.62, top: 0.85, shadow: false, maxDist: 150 },
+  15: { low: 16, lowDist: 95, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
+  7: { low: 17, lowDist: 135, cy: 3.1, r: 4.9, top: 5.9, shadow: true, maxDist: 420 },
+  8: { low: 18, lowDist: 145, cy: 3.5, r: 6.1, top: 7.0, shadow: true, maxDist: 460 },
+  9: { low: 19, lowDist: 220, cy: 4.8, r: 3.6, top: 9.2, shadow: true },
+  14: { low: 21, lowDist: 250, cy: 6.2, r: 3.4, top: 12.2, shadow: true },
+  10: { low: 0, lowDist: 0, cy: 1.4, r: 2.4, top: 3.3, shadow: true, maxDist: 130 },
+  11: { low: 0, lowDist: 0, cy: 0.6, r: 1.7, top: 1.2, shadow: false, maxDist: 115 },
+  12: { low: 0, lowDist: 0, cy: 1.8, r: 1.0, top: 3.1, shadow: false, maxDist: 165 },
+  13: { low: 0, lowDist: 0, cy: 0.8, r: 1.4, top: 1.6, shadow: true, maxDist: 115 },
+};
+const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15]);
 function buildInstanceVAOs(instances, count) {
-  // Group by kind; each pass compacts visible instances (frustum culling + far LOD) into one upload per kind.
+  // Group by kind; each pass compacts visible instances (frustum + horizon culling, far LOD) into one upload per kind.
   const byKind = new Map();
+  const road = world && world.roads ? world.roads.data : null;
+  const size = world ? world.info[0] : 512;
   for (let i = 0; i < count; i++) {
     const o = i * 8;
     const kind = Math.round(instances[o + 5]);
-    if (kind === 4) continue; // replaced by the shader grass field
+    if (!PROP_META[kind]) continue;
+    const x = instances[o], z = instances[o + 2];
+    // Roads and village plazas stay clear of trees, bushes and loose rocks.
+    if (road && VEG_KINDS.has(kind) && roadWeightAt(road, x, z, size) > 0.32) continue;
     if (!byKind.has(kind)) byKind.set(kind, []);
     const a = byKind.get(kind);
-    a.push(instances[o], instances[o + 1], instances[o + 2], instances[o + 3], instances[o + 4], kind, instances[o + 6]);
+    a.push(x, instances[o + 1], z, instances[o + 3], instances[o + 4], kind, instances[o + 6]);
   }
   const out = [];
   for (const [kind, arr] of byKind) {
     const n = arr.length / 7;
     const inst = new Float32Array(arr);
-    const geoH = propGeos[kind] || propGeos[0];
+    const meta = PROP_META[kind];
+    const geoH = propGeos[kind];
     const bufH = dynamicInstBuffer(n);
     const high = { vao: makeInstVAO(geoH, bufH), buf: bufH, verts: geoH.length / 9, tmp: new Float32Array(n * 7) };
-    const lowKind = kind === 0 ? 5 : kind === 1 ? 6 : -1;
     let low = null;
-    if (lowKind >= 0) {
-      const geoL = propGeos[lowKind];
+    if (meta.low && propGeos[meta.low]) {
+      const geoL = propGeos[meta.low];
       const bufL = dynamicInstBuffer(n);
       low = { vao: makeInstVAO(geoL, bufL), buf: bufL, verts: geoL.length / 9, tmp: new Float32Array(n * 7) };
     }
-    out.push({ kind, inst, n, high, low });
+    out.push({ kind, inst, n, high, low, meta });
   }
   return out;
 }
@@ -1581,7 +2159,7 @@ gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
 
 let renderTargets = null;
-let heightTex = null;
+let heightTex = null, heightUpload = null, roadTex = null;
 
 function ensureTargets(w, h) {
   if (renderTargets && renderTargets.w === w && renderTargets.h === h) return;
@@ -1636,6 +2214,7 @@ let horizon = [0.7, 0.8, 0.9];
 let skyAmb = [0.3, 0.4, 0.6];
 let groundAmb = [0.15, 0.14, 0.12];
 let exposure = 1.0;
+let nightFactor = 0.0;
 
 function lerp3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
 function smoothstep(a, b, x) { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
@@ -1667,6 +2246,7 @@ function updateAtmosphere() {
   skyAmb = V3.add(V3.scale(zenith, 0.85), V3.scale(horizon, 0.35));
   groundAmb = V3.scale(V3.add(V3.scale(info.slice(13, 16), 0.8), [0.05, 0.05, 0.05]), 0.65);
   exposure = 1.05 + night * 0.25;
+  nightFactor = night;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1844,6 +2424,17 @@ function updateCamera(dt) {
         playerPrev[1] + (playerCur[1] - playerPrev[1]) * a + 1.7,
         playerPrev[2] + (playerCur[2] - playerPrev[2]) * a,
       ];
+      // Keep the walker outside building footprints (village buildings, towers, wells).
+      if (scene && scene.colliders) {
+        for (const c of scene.colliders) {
+          const dx = cam.pos[0] - c.x, dz = cam.pos[2] - c.z;
+          const rr = c.r + 0.35, d2 = dx * dx + dz * dz;
+          if (d2 < rr * rr && d2 > 1e-6) {
+            const d = Math.sqrt(d2), push = rr - d;
+            cam.pos[0] += (dx / d) * push; cam.pos[2] += (dz / d) * push;
+          }
+        }
+      }
     } else { // fly
       const speed = (keys.ShiftLeft || keys.ShiftRight) ? 75 : 22;
       cam.pos[0] += (mx * Math.cos(cam.pitch) + fwd[0] * 0) * speed * dt;
@@ -1985,6 +2576,8 @@ function render(time) {
       gl.uniform1i(progTerrain.u.uRockTex, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
       gl.uniform1i(progTerrain.u.uCloudTex, 5);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, roadTex);
+      gl.uniform1i(progTerrain.u.uRoadTex, 6);
     }
     const planes = cullPlanes || frustumPlanes(vp);
     const mainView = !shadowPass && !reflPass;
@@ -2042,11 +2635,17 @@ function render(time) {
     if (shadowPass) {
       gl.useProgram(progDepthProps.p);
       gl.uniformMatrix4fv(progDepthProps.u.uLightVP, false, vp);
+      gl.uniform1f(progDepthProps.u.uTime, shaderTime);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, foliageTex[0]);
       gl.uniform1i(progDepthProps.u.uFoliage0, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, foliageTex[1]);
       gl.uniform1i(progDepthProps.u.uFoliage1, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, treeTex[0]);
+      gl.uniform1i(progDepthProps.u.uTreeTex0, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, treeTex[1]);
+      gl.uniform1i(progDepthProps.u.uTreeTex1, 3);
     } else {
+      gl.disable(gl.CULL_FACE);
       gl.useProgram(progProps.p);
       setAtmosphereUniforms(progProps.u);
       gl.uniformMatrix4fv(progProps.u.uViewProj, false, vp);
@@ -2071,15 +2670,28 @@ function render(time) {
       gl.uniform1i(progProps.u.uRockPattern, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
       gl.uniform1i(progProps.u.uCloudTex, 5);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, treeTex[0]);
+      gl.uniform1i(progProps.u.uTreeTex0, 6);
+      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, treeTex[1]);
+      gl.uniform1i(progProps.u.uTreeTex1, 7);
+      gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, grassClumpTex);
+      gl.uniform1i(progProps.u.uGrassClumpTex, 8);
+      // Lanterns and lit windows glow as the sun drops toward the horizon.
+      const glow = Math.max(nightFactor, smoothstep(0.45, 0.08, sunDir[1]));
+      gl.uniform1f(progProps.u.uGlow, glow);
+      gl.uniform1f(progProps.u.uSnowCover, world.info[2] < 80 ? 1.0 : 0.0);
+      gl.uniform1f(progProps.u.uStyle, preset === 1 ? 1.0 : 0.0);
     }
     for (const k of scene.props) {
+      const meta = k.meta;
+      if (shadowPass && !meta.shadow) continue;
       let hc = 0, lc = 0;
       const hi = k.high.tmp, lo = k.low ? k.low.tmp : null;
       const inst = k.inst;
       for (let i = 0; i < k.n; i++) {
         const o = i * 7;
         const x = inst[o], y = inst[o + 1], z = inst[o + 2], sc = inst[o + 3];
-        const cy = y + 5 * sc, r = 9.5 * sc;
+        const cy = y + meta.cy * sc, r = meta.r * sc;
         let vis = true;
         for (let p = 0; p < 6; p++) {
           const pl = planes[p];
@@ -2088,12 +2700,14 @@ function render(time) {
         if (!vis) continue;
         const d = Math.hypot(x - eye[0], z - eye[2]);
         if (maxDist > 0 && d > maxDist) continue;
-        // Sub-pixel props: if the instance's screen footprint is under ~0.35 px in every pass, skip it.
         const dCam = Math.hypot(x - cam.pos[0], z - cam.pos[2]);
+        // Per-kind draw distance + sub-pixel culling: tiny or far filler props cost nothing.
+        if (meta.maxDist && dCam > meta.maxDist) continue;
+        if (reflPass && meta.maxDist && dCam > 150) continue;
         if (dCam > 1 && (r * pxPerUnit) / dCam < 0.35) continue;
-        // Horizon occlusion: trees/rocks hidden behind nearer ridges cost no vertex or fragment work.
-        if (!shadowPass && !reflPass && occMain && occludedProp(x, y + 10.5 * sc, z, r, eye)) { statCulled++; continue; }
-        if (lo && d > 240) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
+        // Horizon occlusion: trees/rocks/buildings hidden behind nearer ridges are skipped.
+        if (!shadowPass && !reflPass && occMain && occludedProp(x, y + meta.top * sc, z, r, eye)) { statCulled++; continue; }
+        if (lo && d > meta.lowDist) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
         else { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
       }
       if (hc > 0) {
@@ -2206,15 +2820,18 @@ function render(time) {
     }
   }
 
-  // Near-field grass field: wind-blown blades wrapped around the camera (skipped when far above ground).
+  // Near + mid grass field: dense multi-row blades close in, cheaper wider blades further out.
   if (!location.search.includes('nograss') && (cam.pos[1] - terrainAt(cam.pos[0], cam.pos[2])) < 14 && (cam.pitch - cam.fov * 0.5) < 0.12) {
     gl.useProgram(progGrass.p);
+    gl.disable(gl.CULL_FACE);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
     gl.uniform1i(progGrass.u.uHeightTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.uniform1i(progGrass.u.uShadow, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
     gl.uniform1i(progGrass.u.uCloudTex, 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, roadTex);
+    gl.uniform1i(progGrass.u.uRoadTex, 3);
     gl.uniformMatrix4fv(progGrass.u.uViewProj, false, viewProj);
     gl.uniformMatrix4fv(progGrass.u.uLightVP, false, shadowVP);
     gl.uniform3fv(progGrass.u.uCamPos, cam.pos);
@@ -2231,9 +2848,21 @@ function render(time) {
     gl.uniform1f(progGrass.u.uClouds, info[12]);
     gl.uniform1f(progGrass.u.uFogDensity, info[10]);
     gl.uniform1f(progGrass.u.uFogHeight, info[11]);
-    gl.uniform1f(progGrass.u.uTime, time / 1000);
+    gl.uniform1f(progGrass.u.uTime, shaderTime);
+    // Near ring: 96×96 cells, 0.165 m spacing, 5-row curved blade.
+    gl.uniform1f(progGrass.u.uGridN, 96.0);
+    gl.uniform1f(progGrass.u.uCell, 0.165);
+    gl.uniform1f(progGrass.u.uRadius, 7.95);
+    gl.uniform1f(progGrass.u.uFar, 0.0);
     gl.bindVertexArray(grassVAO);
-    gl.drawElementsInstanced(gl.TRIANGLES, grassCount, gl.UNSIGNED_SHORT, 0, 140 * 140);
+    gl.drawElementsInstanced(gl.TRIANGLES, grassCount, gl.UNSIGNED_SHORT, 0, 96 * 96);
+    // Far ring: 88×88 cells, 0.30 m spacing, 3-row blade, hollow centre.
+    gl.uniform1f(progGrass.u.uGridN, 88.0);
+    gl.uniform1f(progGrass.u.uCell, 0.30);
+    gl.uniform1f(progGrass.u.uRadius, 13.25);
+    gl.uniform1f(progGrass.u.uFar, 1.0);
+    gl.bindVertexArray(grassFarVAO);
+    gl.drawElementsInstanced(gl.TRIANGLES, grassFarCount, gl.UNSIGNED_SHORT, 0, 88 * 88);
   }
 
   // Water (transparent pass last)
@@ -2389,17 +3018,37 @@ function rebuildScene(preset, seed) {
     const h = world.heights[gx * GRID + gz];
     if (h > peakH) { peakH = h; peakX = (gx / (GRID - 1) - 0.5) * world.info[0]; peakZ = (gz / (GRID - 1) - 0.5) * world.info[0]; }
   }
+  const colliders = [];
+  const colliderR = { 7: 4.2, 8: 5.8, 9: 2.8, 10: 1.5, 13: 1.2, 14: 3.2 };
+  for (let i = 0; i < world.count; i++) {
+    const o = i * 8;
+    const kind = Math.round(world.instances[o + 5]);
+    const cr = colliderR[kind];
+    if (cr) colliders.push({ x: world.instances[o], z: world.instances[o + 2], r: cr * world.instances[o + 3] });
+  }
   scene = {
     peak: { x: peakX, z: peakZ, h: peakH },
     terrain: buildTerrain(world.heights),
     water: buildWater(world.info[0]),
     props: buildInstanceVAOs(world.instances, world.count),
+    colliders,
   };
   shadowCached = false;
+  if (!heightUpload) heightUpload = new Float32Array(GRID * GRID);
+  for (let gx = 0; gx < GRID; gx++) for (let gz = 0; gz < GRID; gz++) heightUpload[gz * GRID + gx] = world.heights[gx * GRID + gz];
   if (!heightTex) heightTex = texture2D(GRID, GRID, gl.R32F, gl.RED, gl.FLOAT, gl.NEAREST);
   gl.bindTexture(gl.TEXTURE_2D, heightTex);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, GRID, GRID, 0, gl.RED, gl.FLOAT, world.heights);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, GRID, GRID, 0, gl.RED, gl.FLOAT, heightUpload);
+  // Road / plaza mask texture (LinearMipmap so distant roads stay crisp without aliasing).
+  if (!roadTex) {
+    roadTex = texture2D(GRID, GRID, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  }
+  gl.bindTexture(gl.TEXTURE_2D, roadTex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, GRID, GRID, 0, gl.RGBA, gl.UNSIGNED_BYTE, world.roads.data);
+  gl.generateMipmap(gl.TEXTURE_2D);
   // Start above the terrain at the scenic centre.
   cineT = 0;
   cam.mode = 'cine';
@@ -2454,13 +3103,17 @@ function wireHud() {
     cam.mode = m;
     [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
     if (m === 'walk') {
-      const x = 0, z = 0;
-      const st = f32view(playerPtr, 8);
+      // Spawn on the main village plaza, facing the well and houses.
+      const st = world.sites;
+      const sx = st[0], sz = st[1];
+      const x = sx + 4.0, z = sz + 0.4;
+      const fr = f32view(playerPtr, 8);
       const gy = groundAt(x, z);
-      st.set([x, gy, z, 0, 1, 0, 0, 0]);
+      fr.set([x, gy, z, 0, 1, 0, 0, 0]);
       playerPrev = [x, gy, z]; playerCur = [x, gy, z];
       cam.pos = [x, gy + 1.7, z];
-      cam.pitch = -0.05;
+      cam.yaw = Math.atan2(-(sx - x), -(sz - z));
+      cam.pitch = -0.04;
     } else if (m === 'fly') {
       cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
     }
@@ -2587,7 +3240,10 @@ async function start() {
   cloudTex = makeCloudTexture();
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
-  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1]]) setAniso(t);
+  treeTex[0] = makeTreeImpostorTexture(0);
+  treeTex[1] = makeTreeImpostorTexture(1);
+  grassClumpTex = makeGrassClumpTexture();
+  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], treeTex[0], treeTex[1], grassClumpTex]) setAniso(t);
   buildGrassBlade();
   buildBirdMesh();
   resize();
