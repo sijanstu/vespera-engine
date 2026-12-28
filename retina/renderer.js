@@ -493,6 +493,53 @@ void main(){
   o = vec4(col, 1.0);
 }`;
 
+const VS_BIRDS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 iPos;
+layout(location=2) in vec3 iVel;
+layout(location=3) in vec2 iMisc; // flap phase, kind
+uniform mat4 uViewProj;
+uniform float uTime;
+out vec3 vWorld;
+out float vKind;
+void main(){
+  float phase = iMisc.x, kind = iMisc.y;
+  vec3 v = iVel; v.y = 0.0;
+  float vl = length(v);
+  v = vl > 0.01 ? v / vl : vec3(0.0, 0.0, -1.0);
+  float c = v.z, s = v.x; // yaw so local +z aligns with velocity
+  // wing flap: tips rise and fall; glide gaps by phase
+  float flap = sin(uTime * (8.5 + kind * 1.5) + phase) * 0.55 + 0.15;
+  float wing = abs(aPos.x);
+  vec3 lp = vec3(aPos.x, aPos.y + flap * wing, aPos.z);
+  float scale = 1.25 + kind * 0.35;
+  vec3 rp = vec3(lp.x * c + lp.z * s, lp.y, -lp.x * s + lp.z * c) * scale;
+  vec3 world = iPos + rp;
+  // gentle vertical bob from the velocity
+  world.y += iVel.y * 0.3;
+  vWorld = world; vKind = kind;
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FS_BIRDS = `#version 300 es
+precision highp float;
+in vec3 vWorld;
+in float vKind;
+out vec4 o;
+uniform vec3 uCamPos, uSkyAmb;
+uniform float uFogDensity, uFogHeight, uWaterLevel;
+${GLSL_NOISE}
+${GLSL_SKY}
+void main(){
+  vec3 base = mix(vec3(0.10, 0.10, 0.12), vec3(0.72, 0.74, 0.80), step(0.5, vKind));
+  vec3 col = base * (uSkyAmb * 1.1 + uSunColor * 0.35);
+  float dist = length(vWorld - uCamPos);
+  float hf = exp(-max(vWorld.y - uWaterLevel, 0.0) / uFogHeight);
+  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
+  col = mix(col, skyColor(normalize(vWorld - uCamPos)), clamp(fog, 0.0, 0.95));
+  o = vec4(col, 1.0);
+}`;
+
 const VS_GRASS = `#version 300 es
 layout(location=0) in vec3 aBlade;
 uniform mat4 uViewProj, uLightVP;
@@ -866,6 +913,7 @@ const progTerrain = program(VS_TERRAIN, FS_TERRAIN);
 const progDepthTerrain = program(VS_DEPTH_TERRAIN, FS_DEPTH);
 const progProps = program(VS_PROPS, FS_PROPS);
 const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
+const progBirds = program(VS_BIRDS, FS_BIRDS);
 const progGrass = program(VS_GRASS, FS_GRASS);
 const progWater = program(VS_WATER, FS_WATER);
 const progAO = program(VS_FULL, FS_AO);
@@ -1063,6 +1111,9 @@ function cloudShadowAt(p) {
 }
 let GRID = 513;
 let wasm = null;
+const BOIDS_N = 140;
+let boidsPtr = 0, playerPtr = 0, inputPtr = 0, sunOutPtr = 0, windOutPtr = 0;
+function f32view(ptr, len) { return new Float32Array(wasm.memory.buffer, ptr, len); }
 let world = null; // { heights, store, info, instances }
 
 async function initWasm() {
@@ -1071,6 +1122,12 @@ async function initWasm() {
   wasm = instance.exports;
   wasm.__wasm_call_ctors();
   GRID = Number(wasm.vespera_grid_size());
+  boidsPtr = wasm.blood_alloc(BOIDS_N * 8 * 4, 16);
+  playerPtr = wasm.blood_alloc(8 * 4, 16);
+  inputPtr = wasm.blood_alloc(8 * 4, 16);
+  sunOutPtr = wasm.blood_alloc(8 * 4, 16);
+  windOutPtr = wasm.blood_alloc(8 * 4, 16);
+  f32view(sunOutPtr, 8).set([30, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 function sampleHeight(heights, x, z, size) {
@@ -1107,7 +1164,6 @@ function buildTerrain(heights) {
   const verts = new Float32Array(GRID * GRID * 6);
   const size = world.info[0];
   const cell = size / (GRID - 1);
-  // The grid in Blood is indexed [gx * GRID + gz] with x = (gx/(N-1)-0.5)*size, z likewise.
   for (let gx = 0; gx < GRID; gx++) {
     for (let gz = 0; gz < GRID; gz++) {
       const i = gx * GRID + gz;
@@ -1123,21 +1179,61 @@ function buildTerrain(heights) {
       verts.set([x, h, z, nx / nl, ny / nl, nz / nl], i * 6);
     }
   }
-  const idx = new Uint32Array((GRID - 1) * (GRID - 1) * 6);
-  let k = 0;
-  for (let gx = 0; gx < GRID - 1; gx++) for (let gz = 0; gz < GRID - 1; gz++) {
-    const a = gx * GRID + gz, b = (gx + 1) * GRID + gz, c = gx * GRID + gz + 1, d = (gx + 1) * GRID + gz + 1;
-    idx[k++] = a; idx[k++] = c; idx[k++] = b;
-    idx[k++] = b; idx[k++] = c; idx[k++] = d;
+  const vbo = buffer(verts);
+  // Chunked LOD: 16x16 chunks, each with 3 index LODs (stride 1/2/4) sharing one vertex buffer.
+  const CH = 32;
+  const chunksN = (GRID - 1) / CH;
+  const chunks = [];
+  for (let cz = 0; cz < chunksN; cz++) for (let cx = 0; cx < chunksN; cx++) {
+    let minY = 1e9, maxY = -1e9;
+    for (let gx = cx * CH; gx <= cx * CH + CH; gx++) for (let gz = cz * CH; gz <= cz * CH + CH; gz++) {
+      const h = heights[gx * GRID + gz];
+      if (h < minY) minY = h; if (h > maxY) maxY = h;
+    }
+    const x0 = (cx * CH / (GRID - 1) - 0.5) * size, x1 = ((cx * CH + CH) / (GRID - 1) - 0.5) * size;
+    const z0 = (cz * CH / (GRID - 1) - 0.5) * size, z1 = ((cz * CH + CH) / (GRID - 1) - 0.5) * size;
+    const center = [(x0 + x1) / 2, (minY + maxY) / 2, (z0 + z1) / 2];
+    const radius = Math.hypot((x1 - x0) / 2, (maxY - minY) / 2, (z1 - z0) / 2);
+    const vaos = [], counts = [];
+    for (const stride of [1, 2, 4]) {
+      const idx = [];
+      for (let gx = cx * CH; gx < cx * CH + CH; gx += stride) for (let gz = cz * CH; gz < cz * CH + CH; gz += stride) {
+        const a = gx * GRID + gz, b = (gx + stride) * GRID + gz, c = gx * GRID + gz + stride, d = (gx + stride) * GRID + gz + stride;
+        idx.push(a, c, b, b, c, d);
+      }
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      buffer(new Uint32Array(idx), gl.ELEMENT_ARRAY_BUFFER);
+      gl.bindVertexArray(null);
+      vaos.push(vao); counts.push(idx.length);
+    }
+    chunks.push({ center, radius, vaos, counts });
   }
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  buffer(verts); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-  buffer(idx, gl.ELEMENT_ARRAY_BUFFER);
-  gl.bindVertexArray(null);
-  return { vao, count: idx.length, size };
+  return { chunks, size };
 }
+
+function frustumPlanes(m) {
+  const out = [];
+  const add = (a, b, c, d) => { const l = Math.hypot(a, b, c) || 1; out.push([a / l, b / l, c / l, d / l]); };
+  add(m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12]);
+  add(m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12]);
+  add(m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13]);
+  add(m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13]);
+  add(m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]);
+  add(m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]);
+  return out;
+}
+function sphereVisible(planes, c, r) {
+  for (let i = 0; i < 6; i++) {
+    const p = planes[i];
+    if (p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] < -r) return false;
+  }
+  return true;
+}
+let statDraws = 0, statTris = 0, lastDraws = 0, lastTris = 0;
 
 function buildWater(size) {
   const n = 96;
@@ -1263,6 +1359,25 @@ function buildPropGeos() {
 let propGeos = null;
 let grassVAO = null;
 let grassCount = 0;
+let birdVAO = null, birdCount = 0, birdInstBuf = null;
+function buildBirdMesh() {
+  // Two triangle wings (local +z is forward).
+  const verts = new Float32Array([
+    0, 0, 0.45,   0, 0, -0.35,   -1.15, 0, -0.1,
+    0, 0, 0.45,   1.15, 0, -0.1,  0, 0, -0.35,
+  ]);
+  birdCount = 6;
+  birdVAO = gl.createVertexArray();
+  gl.bindVertexArray(birdVAO);
+  buffer(verts); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  birdInstBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, birdInstBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, BOIDS_N * 8 * 4, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 32, 12); gl.vertexAttribDivisor(2, 1);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 32, 24); gl.vertexAttribDivisor(3, 1);
+  gl.bindVertexArray(null);
+}
 function buildGrassBlade() {
   // Curved blade: 4 rows x 2 sides, tapered to the tip; local x across [-1,1], y 0..1.
   const rows = [0, 0.34, 0.68, 1.0];
@@ -1385,11 +1500,11 @@ function smoothstep(a, b, x) { const t = Math.max(0, Math.min(1, (x - a) / (b - 
 function updateAtmosphere() {
   if (!world) return;
   const info = world.info;
-  const baseElev = info[4] * Math.PI / 180;
-  const azim = info[5] * Math.PI / 180;
-  // Slider shifts the sun; preset elevation is the default at sunTime = 7.2.
-  const shift = (sunTime - 7.2) * (Math.PI / 180) * 12.0;
-  const elev = Math.max(0.03, baseElev + shift);
+  // Blood runtime owns the celestial clock: elevation/azimuth from the preset and time slider.
+  wasm.vespera_sun(BigInt(preset), BigInt(seed), sunTime, sunOutPtr, 8);
+  const sun = f32view(sunOutPtr, 2);
+  const elev = Math.max(0.03, sun[0] * Math.PI / 180);
+  const azim = sun[1] * Math.PI / 180;
   sunDir = V3.norm([Math.sin(azim) * Math.cos(elev), Math.sin(elev), Math.cos(azim) * Math.cos(elev)]);
   const ev = Math.sin(elev);
   const day = smoothstep(0.02, 0.38, ev);
@@ -1467,20 +1582,17 @@ function updateCamera(dt) {
     const ml = Math.hypot(mx, mz);
     if (ml > 0) { mx /= ml; mz /= ml; }
     if (cam.mode === 'walk') {
-      const sprint = keys.ShiftLeft || keys.ShiftRight;
-      const speed = sprint ? 9.5 : 5.2;
-      cam.pos[0] += mx * speed * dt;
-      cam.pos[2] += mz * speed * dt;
-      const half = size * 0.5 - 4;
-      cam.pos[0] = Math.max(-half, Math.min(half, cam.pos[0]));
-      cam.pos[2] = Math.max(-half, Math.min(half, cam.pos[2]));
-      const gy = groundAt(cam.pos[0], cam.pos[2]);
-      const eye = world.info[1] > gy + 0.2 ? gy + 1.7 : gy + 1.7;
-      if (keys.Space && cam.onGround) { cam.vy = 5.4; cam.onGround = false; }
-      cam.vy -= 15 * dt;
-      cam.pos[1] += cam.vy * dt;
-      const floor = Math.max(terrainAt(cam.pos[0], cam.pos[2]), world.info[1] - 1.1) + 1.7;
-      if (cam.pos[1] <= floor) { cam.pos[1] = floor; cam.vy = 0; cam.onGround = true; }
+      // Player physics runs in Blood WASM: write the command, tick, read the body back.
+      const inp = f32view(inputPtr, 8);
+      inp[0] = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+      inp[1] = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+      inp[2] = keys.Space ? 1 : 0;
+      inp[3] = (keys.ShiftLeft || keys.ShiftRight) ? 1 : 0;
+      inp[4] = cam.yaw;
+      inp[5] = dt;
+      wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
+      const st = f32view(playerPtr, 8);
+      cam.pos = [st[0], st[1] + 1.7, st[2]];
     } else { // fly
       const speed = (keys.ShiftLeft || keys.ShiftRight) ? 75 : 22;
       cam.pos[0] += (mx * Math.cos(cam.pitch) + fwd[0] * 0) * speed * dt;
@@ -1504,6 +1616,7 @@ function updateCamera(dt) {
 // Render
 // ---------------------------------------------------------------------------------------------
 let shadowVP = new Float32Array(16);
+let shadowFocus = [0, 0, 0];
 const lightRight = [1, 0, 0], lightUp = [0, 1, 0];
 
 function computeShadow(camPos) {
@@ -1520,6 +1633,7 @@ function computeShadow(camPos) {
   view[13] = Math.round(view[13] / texel) * texel;
   const proj = M4.ortho(-R, R, -R, R, 1, 520);
   shadowVP = M4.mul(proj, view);
+  shadowFocus = [fx, fy, fz];
 }
 
 function setAtmosphereUniforms(u) {
@@ -1547,6 +1661,7 @@ function matVec4(m, v) {
 }
 
 function render(time) {
+  statDraws = 0; statTris = 0;
   const w = renderTargets.w, h = renderTargets.h;
   const aspect = w / h;
   const proj = M4.perspective(cam.fov, aspect, 0.3, 30000);
@@ -1578,37 +1693,51 @@ function render(time) {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
   };
 
-  const drawTerrain = (vp) => {
-    gl.useProgram(progTerrain.p);
-    setAtmosphereUniforms(progTerrain.u);
-    gl.uniformMatrix4fv(progTerrain.u.uViewProj, false, vp);
-    gl.uniformMatrix4fv(progTerrain.u.uLightVP, false, shadowVP);
-    gl.uniform3fv(progTerrain.u.uGrass, info.slice(13, 16));
-    gl.uniform3fv(progTerrain.u.uRock, info.slice(16, 19));
-    gl.uniform3fv(progTerrain.u.uSand, info.slice(19, 22));
-    gl.uniform3fv(progTerrain.u.uSnow, info.slice(22, 25));
-    gl.uniform3fv(progTerrain.u.uWaterCol, info.slice(25, 28));
-    gl.uniform1f(progTerrain.u.uWaterLevel, info[1]);
-    gl.uniform1f(progTerrain.u.uSnowLine, info[2]);
-    gl.uniform1f(progTerrain.u.uRockSlope, info[3]);
-    gl.uniform1f(progTerrain.u.uSize, size);
-    gl.uniform1f(progTerrain.u.uFogDensity, info[10]);
-    gl.uniform1f(progTerrain.u.uFogHeight, info[11]);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-    gl.uniform1i(progTerrain.u.uShadow, 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, heightTex);
-    gl.uniform1i(progTerrain.u.uHeightTex, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, detailTex);
-    gl.uniform1i(progTerrain.u.uDetail, 2);
-    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, patternTex[0]);
-    gl.uniform1i(progTerrain.u.uMeadowTex, 3);
-    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
-    gl.uniform1i(progTerrain.u.uRockTex, 4);
-    gl.bindVertexArray(scene.terrain.vao);
-    gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
+  const drawTerrain = (vp, eye, shadowPass, reflPass) => {
+    gl.useProgram(shadowPass ? progDepthTerrain.p : progTerrain.p);
+    if (shadowPass) {
+      gl.uniformMatrix4fv(progDepthTerrain.u.uLightVP, false, vp);
+    } else {
+      setAtmosphereUniforms(progTerrain.u);
+      gl.uniformMatrix4fv(progTerrain.u.uViewProj, false, vp);
+      gl.uniformMatrix4fv(progTerrain.u.uLightVP, false, shadowVP);
+      gl.uniform3fv(progTerrain.u.uGrass, info.slice(13, 16));
+      gl.uniform3fv(progTerrain.u.uRock, info.slice(16, 19));
+      gl.uniform3fv(progTerrain.u.uSand, info.slice(19, 22));
+      gl.uniform3fv(progTerrain.u.uSnow, info.slice(22, 25));
+      gl.uniform3fv(progTerrain.u.uWaterCol, info.slice(25, 28));
+      gl.uniform1f(progTerrain.u.uWaterLevel, info[1]);
+      gl.uniform1f(progTerrain.u.uSnowLine, info[2]);
+      gl.uniform1f(progTerrain.u.uRockSlope, info[3]);
+      gl.uniform1f(progTerrain.u.uSize, size);
+      gl.uniform1f(progTerrain.u.uFogDensity, info[10]);
+      gl.uniform1f(progTerrain.u.uFogHeight, info[11]);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+      gl.uniform1i(progTerrain.u.uShadow, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, heightTex);
+      gl.uniform1i(progTerrain.u.uHeightTex, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, detailTex);
+      gl.uniform1i(progTerrain.u.uDetail, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, patternTex[0]);
+      gl.uniform1i(progTerrain.u.uMeadowTex, 3);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
+      gl.uniform1i(progTerrain.u.uRockTex, 4);
+    }
+    const planes = frustumPlanes(vp);
+    for (const ch of scene.terrain.chunks) {
+      if (!sphereVisible(planes, ch.center, ch.radius)) continue;
+      const d = Math.hypot(ch.center[0] - eye[0], ch.center[2] - eye[2]);
+      let lod = d < 110 ? 0 : d < 320 ? 1 : 2;
+      if (shadowPass) lod = d < 70 ? 0 : d < 200 ? 1 : 2;
+      if (reflPass) lod = Math.min(2, lod + 1);
+      gl.bindVertexArray(ch.vaos[lod]);
+      gl.drawElements(gl.TRIANGLES, ch.counts[lod], gl.UNSIGNED_INT, 0);
+      statDraws++;
+      if (!shadowPass) statTris += ch.counts[lod] / 3;
+    }
   };
 
-  const drawProps = (vp, skipGrass) => {
+  const drawProps = (vp, skipGrass, countStats = true) => {
     gl.useProgram(progProps.p);
     setAtmosphereUniforms(progProps.u);
     gl.uniformMatrix4fv(progProps.u.uViewProj, false, vp);
@@ -1635,6 +1764,8 @@ function render(time) {
       if (skipGrass && b.kind === 4) continue;
       gl.bindVertexArray(b.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, b.verts, b.instances);
+      statDraws++;
+      if (countStats) statTris += (b.verts / 3) * b.instances;
     }
   };
 
@@ -1645,10 +1776,7 @@ function render(time) {
   gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
   gl.colorMask(false, false, false, false);
   gl.clear(gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(progDepthTerrain.p);
-  gl.uniformMatrix4fv(progDepthTerrain.u.uLightVP, false, shadowVP);
-  gl.bindVertexArray(scene.terrain.vao);
-  gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
+  drawTerrain(shadowVP, [shadowFocus[0], shadowFocus[1], shadowFocus[2]], true, false);
   gl.useProgram(progDepthProps.p);
   gl.uniformMatrix4fv(progDepthProps.u.uLightVP, false, shadowVP);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, foliageTex[0]);
@@ -1678,8 +1806,8 @@ function render(time) {
     const rr = V3.norm(V3.cross(rf, [0, 1, 0]));
     const ru = V3.cross(rr, rf);
     drawSky(rf, rr, ru, renderTargets.qw / renderTargets.qh, reflEye);
-    drawTerrain(reflVP);
-    drawProps(reflVP, true);
+    drawTerrain(reflVP, reflEye, false, true);
+    drawProps(reflVP, true, false);
   };
 
   if (!location.search.includes('noreflect')) drawReflection();
@@ -1691,10 +1819,30 @@ function render(time) {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
   drawSky(fwd, right, up, aspect, cam.pos);
-  drawTerrain(viewProj);
-  drawProps(viewProj, false);
+  drawTerrain(viewProj, cam.pos, false, false);
+  drawProps(viewProj, false, true);
 
-  // Near-field grass field: 32,400 wind-blown blades wrapped around the camera.
+  // Live Blood flock: upload the 140-boid arena buffer straight to the GPU and draw instanced birds.
+  {
+    gl.bindBuffer(gl.ARRAY_BUFFER, birdInstBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32view(boidsPtr, BOIDS_N * 8));
+    gl.useProgram(progBirds.p);
+    setAtmosphereUniforms(progBirds.u);
+    gl.uniformMatrix4fv(progBirds.u.uViewProj, false, viewProj);
+    gl.uniform3fv(progBirds.u.uSkyAmb, skyAmb);
+    gl.uniform3fv(progBirds.u.uSunDir, sunDir);
+    gl.uniform3fv(progBirds.u.uSunColor, sunColor);
+    gl.uniform1f(progBirds.u.uFogDensity, info[10]);
+    gl.uniform1f(progBirds.u.uFogHeight, info[11]);
+    gl.uniform1f(progBirds.u.uWaterLevel, info[1]);
+    gl.uniform1f(progBirds.u.uClouds, info[12]);
+    gl.uniform1f(progBirds.u.uTime, time / 1000);
+    gl.bindVertexArray(birdVAO);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, birdCount, BOIDS_N);
+    statDraws++; statTris += (birdCount / 3) * BOIDS_N;
+  }
+
+  // Near-field grass field: wind-blown blades wrapped around the camera.
   if (!location.search.includes('nograss')) {
     gl.useProgram(progGrass.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
@@ -1889,6 +2037,7 @@ function rebuildScene(preset, seed) {
   // Reset lighting to the preset's own time of day.
   const baseElev = world.info[4];
   sunTime = 7.2;
+  wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
   document.getElementById('worldName').textContent = PRESET_NAMES[preset] || 'REALM';
   document.getElementById('time').value = String(sunTime);
   window.VESPERA = {
@@ -1924,6 +2073,8 @@ function wireHud() {
     [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
     if (m === 'walk') {
       const x = 0, z = 0;
+      const st = f32view(playerPtr, 8);
+      st.set([x, groundAt(x, z), z, 0, 1, 0, 0, 0]);
       cam.pos = [x, groundAt(x, z) + 1.7, z];
       cam.pitch = -0.05;
     } else if (m === 'fly') {
@@ -1946,11 +2097,23 @@ function resize() {
 window.addEventListener('resize', resize);
 
 let last = performance.now(), fpsAcc = 0, fpsN = 0, fps = 0;
+let simMs = 0;
+function stepBloodRuntime(dt) {
+  const t0 = performance.now();
+  const timeS = now_s();
+  wasm.vespera_wind(BigInt(preset), BigInt(seed), timeS, windOutPtr, 8);
+  const wind = f32view(windOutPtr, 2);
+  wasm.vespera_boids_step(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N), dt, timeS, wind[0], wind[1]);
+  simMs = performance.now() - t0;
+}
+function now_s() { return performance.now() / 1000; }
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   resize();
   updateCamera(dt);
+  stepBloodRuntime(dt);
   render(now);
+  lastDraws = statDraws; lastTris = statTris;
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.5) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
@@ -1960,11 +2123,9 @@ function frame(now) {
     else if (fps > 63 && resScale < 1) resScale = Math.min(1, resScale * 1.05);
     else if (fps > 105 && resScale < 1) resScale = Math.min(1, resScale * 1.10);
     if (Math.abs(resScale - prev) > 0.005) resize();
-    let tris = Math.round(scene.terrain.count / 3);
-    for (const b of scene.props) tris += b.verts / 3 * b.instances;
     document.getElementById('stats').textContent =
-      `${Math.round(fps)} fps · ${Math.round(resScale * 100)}% res · ${(tris / 1000).toFixed(0)}k tris · ${world.count} props\n` +
-      `Blood world ${world.info[0].toFixed(0)}m² · WASM ${GRID}² heightfield`;
+      `${Math.round(fps)} fps · ${Math.round(resScale * 100)}% res · ${(lastTris / 1000).toFixed(0)}k tris · ${lastDraws} draws\n` +
+      `Blood tick ${simMs.toFixed(2)} ms · ${BOIDS_N} boids · ${world.count} props · ${GRID}² heightfield`;
   }
   requestAnimationFrame(frame);
 }
@@ -1980,6 +2141,7 @@ async function start() {
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
   buildGrassBlade();
+  buildBirdMesh();
   resize();
   rebuildScene(0, seed);
   wireHud();
