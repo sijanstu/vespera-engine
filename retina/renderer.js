@@ -268,7 +268,7 @@ precision highp float;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
 out vec4 o;
-uniform sampler2D uHeightTex, uDetail;
+uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
@@ -299,13 +299,17 @@ void main(){
   float sum = wSand + wRock + wSnow + wGrass + 1e-5;
   wSand /= sum; wRock /= sum; wSnow /= sum; wGrass /= sum;
 
-  // Per-material albedo with natural detail variation.
+  // PBR-style pattern maps: tiled meadow (grass/soil/blades) and fractured rock.
+  vec4 m1 = texture(uMeadowTex, vPos.xz * 0.16);
+  vec4 m2 = texture(uMeadowTex, vPos.xz * 0.62 + 0.37);
+  vec4 r1 = texture(uRockTex, vPos.xz * 0.11);
+  vec4 r2 = texture(uRockTex, vPos.xz * 0.45 + 0.19);
   float patchN = vnoise(vPos.xz * 0.045 + 11.0);
-  vec3 grass = uGrass * (0.58 + 0.5 * n2 + 0.22 * grain + 0.18 * vnoise(vPos.xz * 0.9));
-  grass = mix(grass, grass * vec3(1.35, 1.18, 0.62), smoothstep(0.45, 0.8, patchN));
+  vec3 grass = uGrass * (0.42 + 1.15 * m1.r) * (0.72 + 0.56 * m2.r);
+  grass = mix(grass, grass * vec3(1.30, 1.14, 0.64), smoothstep(0.45, 0.8, patchN));
   float rn = fbm(vPos.xz * 0.22 + vPos.y * 0.13);
   float strata = 0.5 + 0.5 * sin(vPos.y * 0.42 + rn * 5.0 + n1 * 4.0);
-  vec3 rock = uRock * (0.58 + 0.46 * rn + 0.16 * strata + 0.12 * grain);
+  vec3 rock = uRock * (0.55 + 0.85 * r1.r) * (0.72 + 0.56 * r2.r) * (0.80 + 0.36 * strata);
   vec3 sand = uSand * (0.82 + 0.25 * n2);
   vec3 snow = uSnow * (0.93 + 0.07 * grain);
   vec3 albedo = grass * wGrass + rock * wRock + sand * wSand + snow * wSnow;
@@ -332,8 +336,14 @@ void main(){
   detA *= mix(1.0, 0.62 + 0.76 * dC.a, 0.75 * nearK);
   albedo *= detA;
 
-  // Micro normal perturbation from detail map and grain.
-  N = normalize(N + vec3(dn.x, 0.0, dn.y) * (0.24 + 0.16 * wRock + 0.10 * wSand) + vec3(grain, 0.0, -grain) * 0.05);
+  // Pattern map normals (meadow blades/clumps, rock fractures) + occlusion in A.
+  vec2 mn = (m1.gb * 2.0 - 1.0) * 0.75 + (m2.gb * 2.0 - 1.0) * (0.85 * nearK);
+  vec2 rkn = (r1.gb * 2.0 - 1.0) * 0.95 + (r2.gb * 2.0 - 1.0) * (0.85 * nearK);
+  vec2 pnrm = mn * wGrass + rkn * wRock + (dn * 0.5) * (wSand + wSnow);
+  float patAO = mix(1.0, mix(m1.a, r1.a, wRock), 0.65);
+  albedo *= mix(0.78, 1.12, patAO);
+  // Micro normal perturbation from pattern maps, detail map and grain.
+  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.42 + 0.22 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.20 + 0.12 * wRock) + vec3(grain, 0.0, -grain) * 0.05);
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
@@ -420,7 +430,7 @@ in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uDetail, uFoliage0, uFoliage1;
+uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
@@ -446,8 +456,10 @@ void main(){
     albedo = uTreeCol * vec3(1.22, 1.18, 0.85) * (0.55 + 0.9 * tx.r) * (0.72 + 0.5 * vVar);
     rough = 0.86;
   } else if (vMat < 3.5) { // rock
+    vec4 rp = texture(uRockPattern, vPos.xz * 0.28 + vPos.y * 0.17);
     float strata = 0.55 + 0.55 * vnoise(vPos.xz * 0.9 + vPos.y * 0.4) + 0.18 * sin(vPos.y * 1.6 + vVar * 9.0);
-    albedo = mix(uRockCol * 0.78, uRockCol * vec3(0.95, 0.9, 0.82), vVar) * strata; rough = 0.82;
+    albedo = mix(uRockCol * 0.72, uRockCol * vec3(0.95, 0.9, 0.82), vVar) * (0.5 + 0.95 * rp.r) * strata;
+    rough = 0.80;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
@@ -455,8 +467,9 @@ void main(){
   vec3 dTex = texture(uDetail, vPos.xz * 0.30 + vPos.y * 0.17).xyz * 2.0 - 1.0;
   float dGrain = texture(uDetail, vPos.xz * 0.9 + vPos.y * 0.4).a;
   if (vMat > 2.5 && vMat < 3.5) {
-    albedo *= 0.72 + 0.56 * dGrain;
-    N = normalize(N + dTex * 0.55);
+    vec4 rp2 = texture(uRockPattern, vPos.xz * 0.28 + vPos.y * 0.17);
+    albedo *= 0.78 + 0.44 * rp2.a;
+    N = normalize(N + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.85 + dTex * 0.45);
   }
   // Snow settles on upward faces above the snow line.
   float snowW = smoothstep(uSnowLine - 6.0, uSnowLine + 2.0, vPos.y) * smoothstep(0.15, 0.55, N.y);
@@ -510,13 +523,14 @@ void main(){
     * (1.0 - smoothstep(uSnowLine - 2.0, uSnowLine + 1.0, ground));
   float fade = 1.0 - smoothstep(10.0, 13.1, dist);
   float clump = h11(floor(wpos2.x * 0.35) * 7.1 + floor(wpos2.y * 0.35) * 13.7);
-  float height = (0.11 + 0.24 * r3 + 0.09 * clump) * ok * fade;
+  float height = (0.10 + 0.28 * r3 + 0.14 * clump) * ok * fade;
   float width = (0.011 + 0.011 * r4) * ok;
   float ang = r1 * 6.2831;
   float lean = 0.25 + 0.55 * r2;
   float wind = sin(uTime * 1.9 + wpos2.x * 0.35 + wpos2.y * 0.28) * 0.5 + sin(uTime * 3.3 + wpos2.x * 0.9 + wpos2.y * 0.5) * 0.25;
   float h = aBlade.y;
-  vec3 up = vec3(sin(ang) * lean * 0.45 + wind * 0.28, 1.0, cos(ang) * lean * 0.45 + wind * 0.16);
+  float bend = h * h;
+  vec3 up = vec3(sin(ang) * lean * (0.25 + 0.75 * bend) + wind * (0.15 + 0.35 * bend), 1.0, cos(ang) * lean * (0.25 + 0.75 * bend) + wind * (0.08 + 0.22 * bend));
   vec3 side = vec3(cos(ang), 0.0, -sin(ang)) * width * (1.0 - h * 0.85);
   vec3 world = vec3(wpos2.x, ground - 0.02, wpos2.y) + side * aBlade.x + up * h * height;
   vWorld = world; vH = h; vVar = r4;
@@ -934,6 +948,69 @@ function makeFoliageTexture(kind) {
   return tex;
 }
 
+// Tileable terrain pattern maps (512²): R = albedo pattern, G/B = normal xy, A = height/occlusion.
+let patternTex = [null, null]; // 0 meadow, 1 rock
+function makePatternTexture(kind, size = 512) {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (x, y, sd) => {
+    x = ((x % 256) + 256) % 256; y = ((y % 256) + 256) % 256;
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(sd, 1442695041)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+  const pn = (u, v, period, sd) => {
+    const fx = u * period, fy = v * period;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const h = (ix, iy) => hash(ix, iy, sd);
+    const a = h(x0, y0), b = h(x0 + 1, y0), c = h(x0, y0 + 1), d = h(x0 + 1, y0 + 1);
+    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+  };
+  const height = new Float32Array(size * size);
+  const alb = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = x / size, v = y / size;
+    let hgt, a;
+    if (kind === 0) {
+      const clump = pn(u, v, 14, 1) * 0.45 + pn(u, v, 42, 2) * 0.35 + pn(u, v, 120, 3) * 0.2;
+      const fine = hash(x, y, 99) * 0.5 + hash(x >> 1, y, 17) * 0.5;
+      const strand = pn(u, v * 3.7, 256, 5) * 0.5 + fine * 0.5;
+      const soil = pn(u, v, 7, 23);
+      hgt = clump * 0.72 + strand * 0.28;
+      a = 0.52 + (strand - 0.5) * 0.9 + (clump - 0.5) * 0.7;
+      if (soil < 0.40) { a *= 0.60; hgt *= 0.55; }
+    } else {
+      const base = pn(u, v, 7, 31) * 0.5 + pn(u, v, 26, 32) * 0.3 + pn(u, v, 90, 33) * 0.2;
+      const crackN = Math.abs(pn(u, v, 11, 37) - 0.5) * 2.0;
+      const crack = Math.pow(1.0 - Math.min(1.0, crackN), 3.0);
+      const strata = Math.sin((v * 13.0 + base * 4.0) * 6.2831) * 0.5 + 0.5;
+      hgt = base * 0.7 + strata * 0.15 - crack * 0.45;
+      a = 0.55 + (base - 0.5) * 0.8 + (strata - 0.5) * 0.28 - crack * 0.35;
+    }
+    height[y * size + x] = hgt;
+    alb[y * size + x] = Math.max(0, Math.min(1, a));
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = (y * size + x) * 4;
+    const l = height[y * size + ((x - 1 + size) % size)], r = height[y * size + ((x + 1) % size)];
+    const up = height[((y - 1 + size) % size) * size + x], dn = height[((y + 1) % size) * size + x];
+    const nx = (l - r) * 6.0, ny = (up - dn) * 6.0, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
+    data[i] = Math.round(alb[y * size + x] * 255);
+    data[i + 1] = Math.round((nx / nl * 0.5 + 0.5) * 255);
+    data[i + 2] = Math.round((ny / nl * 0.5 + 0.5) * 255);
+    data[i + 3] = Math.round(Math.max(0, Math.min(1, height[y * size + x])) * 255);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  return tex;
+}
+
 // Tileable procedural detail map (normal in RGB, height in A) generated once on the CPU.
 let detailTex = null;
 function makeDetailTexture(size = 256) {
@@ -1187,15 +1264,20 @@ let propGeos = null;
 let grassVAO = null;
 let grassCount = 0;
 function buildGrassBlade() {
-  // local blade: x across [-1,1], y 0..1 along the blade
-  const verts = new Float32Array([
-    -1, 0, 0,   1, 0, 0,   0.85, 0.55, 0,   -0.85, 0.55, 0,   0, 1, 0,
-  ]);
-  const idx = new Uint16Array([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+  // Curved blade: 4 rows x 2 sides, tapered to the tip; local x across [-1,1], y 0..1.
+  const rows = [0, 0.34, 0.68, 1.0];
+  const widths = [1.0, 0.84, 0.55, 0.0];
+  const verts = [];
+  for (let i = 0; i < rows.length; i++) verts.push(-widths[i], rows[i], 0, widths[i], rows[i], 0);
+  const idx = [];
+  for (let i = 0; i < rows.length - 1; i++) {
+    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+    idx.push(a, b, d, a, d, c);
+  }
   grassVAO = gl.createVertexArray();
   gl.bindVertexArray(grassVAO);
-  buffer(verts); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-  buffer(idx, gl.ELEMENT_ARRAY_BUFFER);
+  buffer(new Float32Array(verts)); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  buffer(new Uint16Array(idx), gl.ELEMENT_ARRAY_BUFFER);
   gl.bindVertexArray(null);
   grassCount = idx.length;
 }
@@ -1518,6 +1600,10 @@ function render(time) {
     gl.uniform1i(progTerrain.u.uHeightTex, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, detailTex);
     gl.uniform1i(progTerrain.u.uDetail, 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, patternTex[0]);
+    gl.uniform1i(progTerrain.u.uMeadowTex, 3);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
+    gl.uniform1i(progTerrain.u.uRockTex, 4);
     gl.bindVertexArray(scene.terrain.vao);
     gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
   };
@@ -1543,6 +1629,8 @@ function render(time) {
     gl.uniform1i(progProps.u.uFoliage0, 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, foliageTex[1]);
     gl.uniform1i(progProps.u.uFoliage1, 3);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, patternTex[1]);
+    gl.uniform1i(progProps.u.uRockPattern, 4);
     for (const b of scene.props) {
       if (skipGrass && b.kind === 4) continue;
       gl.bindVertexArray(b.vao);
@@ -1887,6 +1975,8 @@ async function start() {
   await initWasm();
   propGeos = buildPropGeos();
   detailTex = makeDetailTexture();
+  patternTex[0] = makePatternTexture(0);
+  patternTex[1] = makePatternTexture(1);
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
   buildGrassBlade();
