@@ -52,8 +52,12 @@ Why two cores:
 
 - **Sky**: analytic gradient + sun disk/halo + domain-warped fbm clouds; shared `skyColor()` also colours fog and
   water reflections so terrain/sea blend seamlessly into the horizon.
-- **Terrain**: 256×256 grid mesh, splat by height/slope/noise into grass / stratified rock / sand / snow, wet
-  shoreline darkening, micro-normal grain, slope cavity AO, PBR sun + hemisphere ambient, height fog.
+- **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
+  height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
+  mapping (stronger near the camera), wet shoreline darkening, slope cavity AO, PBR sun + hemisphere ambient.
+- **Vegetation**: conifer and broadleaf trees are alpha-tested foliage cards using canvas-generated needle/leaf
+  textures with backlit translucency, wind sway and leafy shadows; near-field grass is a 19,600-instance shader
+  field of bent blades wrapped around the camera, sampling the heightmap, shadow map and cloud shadows.
 - **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
   rotation/scale/variation, snow settling on upward faces above the snow line.
 - **Shadows**: 4096² directional depth map snapped to texels, 3×3 PCF with slope-scaled bias.
@@ -63,9 +67,10 @@ Why two cores:
   target; water samples it projectively, distorted by the wave normal, fading to analytic sky reflection at the edges.
 - **Detail shading**: a tileable procedural detail map (normal + height, generated once on the CPU) is sampled at two
   scales on terrain and props to break up flat faces; cloud shadows project the sky's cloud noise onto the ground.
-- **Post**: half-res bright pass, separable Gaussian bloom chain (2 levels), radial sun-shaft march toward the sun's
-  screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade, vignette, film grain, then an
-  FXAA 3.11 pass cleans edges left soft by adaptive resolution.
+- **Post**: depth-of-field bokeh from the depth buffer (cinematic focus pull), ray-marched volumetric height fog
+  with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom chain, radial sun-shaft
+  march toward the sun's screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade with contrast
+  S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans adaptive-resolution edges.
 - **Performance**: ~250k triangles at 60-90 fps on an M3 Pro in-browser; adaptive resolution keeps a 60 fps floor and
   scales toward 120 fps on high-refresh displays; world regeneration ≈ 16 ms in Blood WASM.
 

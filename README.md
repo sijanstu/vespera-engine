@@ -4,7 +4,7 @@ A dual-core game engine: **Blood is the brain, the GPU is the retina**.
 
 - **Blood organs** (`math`, `ecs`, `sim`, `physics`, `particles`, `render`) are a deterministic fixed-point simulation core.
 - **`world` + `bridge`** (Blood) grow complete environments — terrain, biomes, scatter, sun/fog/climate params — and export them as typed buffers through WASM.
-- **`retina`** (WebGL2) is the GPU backend: PBR direct lighting, 4096² PCF shadows, atmospheric sky with clouds, **planar-reflected water** with Fresnel/depth shore, **procedural detail normal mapping**, **moving cloud shadows**, **screen-space sun shafts**, height fog, GPU-instanced forests/rocks/grass with wind, HDR scene pass, bloom, ACES tonemapping, film grade and FXAA. Zero external assets: every texture, normal and colour is procedural.
+- **`retina`** (WebGL2) is the GPU backend: PBR direct lighting, 4096² PCF shadows, atmospheric sky with clouds, **planar-reflected water** with Fresnel/depth shore, **procedural detail normal mapping**, **moving cloud shadows**, **cinematic depth of field**, **ray-marched volumetric height fog**, **screen-space sun shafts**, **procedural alpha-tested foliage trees** (needle/leaf cards with translucency), a **shader-driven near-field grass field** (~20k wind-blown blades wrapped around the camera), GPU-instanced rocks, reflection-mapped water, HDR scene pass, bloom, ACES tonemapping, film grade and FXAA. Zero external assets: every texture, normal and colour is procedural.
 - **Adaptive resolution** holds a 60 fps floor and scales up toward 120 fps on fast displays (shown live in the HUD as `NN% res`).
 - **`studio`** is a native Blood `pkg/ui` host (fixed-step loop, 3D frame painter, built-in 5×7 vector font, showcase scene).
 
@@ -51,7 +51,7 @@ is a stylised vector demo — `retina` is the path for realistic 3D).
 This is a serious engine foundation, not a finished AAA title. It already delivers: 60-120 fps browser rendering of
 ~250k triangles, real-time shadowed directional sun, atmospheric sky, snow/rock/grass splat terrain, reflected water,
 detail-mapped materials, cloud shadows, sun shafts, fog, instanced vegetation, day/time control and seeded worlds
-generated in **16 ms** in Blood WASM.
+generated in ~60 ms in Blood WASM on a **513²** heightfield with domain-warped crags.
 
 To reach PUBG/Free Fire-level visual fidelity you still need the content layer on top of this architecture:
 high-resolution authored textures (albedo/normal/roughness), scanned/hero assets and rigs, LOD/streaming,
