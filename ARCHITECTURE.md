@@ -77,8 +77,12 @@ Why two cores:
   with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom chain, radial sun-shaft
   march toward the sun's screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade with contrast
   S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans adaptive-resolution edges.
-- **Performance**: ~250k triangles at 60-90 fps on an M3 Pro in-browser; adaptive resolution keeps a 60 fps floor and
-  scales toward 120 fps on high-refresh displays; world regeneration ≈ 16 ms in Blood WASM.
+- **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; each chunk has three index buffers (vertex stride
+  1/2/4) sharing one vertex buffer, selected by camera distance, with per-frame frustum-plane culling for the main,
+  shadow and reflection passes.
+- **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
+  player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
+- **Performance**: ~100k triangles drawn per frame at 60+ fps @ 100% resolution; adaptive resolution keeps a 60 fps floor.
 
 ## Extending
 

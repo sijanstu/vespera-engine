@@ -46,7 +46,8 @@ is a stylised vector demo — `retina` is the path for realistic 3D).
 | `particles` | SoA dense particle pool, deterministic emitters, packed render sprites |
 | `render` | Q8 camera/projection, Gouraud triangle frame, procedural primitives, 5×7 vector font |
 | `world` | f32 noise, terrain heightfield, biomes/presets, deterministic scatter |
-| `bridge` | WASM exports: `vespera_world_generate`, `vespera_height_at`, `vespera_preset_info` |
+| `runtime` | Live 60 Hz Blood simulation: deterministic boid flock, first-person player physics vs heightfield, sun clock, wind |
+| `bridge` | WASM exports: world generation + runtime (`vespera_boids_*`, `vespera_player_step`, `vespera_sun`, `vespera_wind`) |
 | `retina` | WebGL2 GPU backend: sky, PBR terrain, instanced props, water, shadows, bloom, ACES |
 | `studio` | Native `pkg/ui` host + demo scene |
 

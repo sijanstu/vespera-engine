@@ -14,8 +14,8 @@ cd retina && python3 -m http.server 5181   # open index.html
 The older pure-Blood native `studio` (macOS `pkg/ui` window, Gouraud canvas) remains for tools/HUDs; remember its
 canvas budget is 128 triangles / 256 strokes per frame, so it is for stylised/vector scenes, not realistic 3D.
 
-Key ABI (`bridge/api.blood`):
-- `vespera_grid_size() -> u64` (257)
+Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
+- `vespera_grid_size() -> u64` (513)
 - `vespera_preset_count() -> u64` (4: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin)
 - `vespera_world_generate(seed: u64, preset: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64`
   — writes 257² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
@@ -24,6 +24,18 @@ Key ABI (`bridge/api.blood`):
 - `vespera_preset_info(preset: i64, mut out: [f32]) -> u64` — 35 floats: size, water, snowLine, rockSlope,
   sunElev, sunAzim, sunIntensity, sunRGB, fogDensity, fogHeight, clouds, grassRGB, rockRGB, sandRGB, snowRGB,
   waterRGB, treeRGB, treeDensity, rockDensity, grassDensity, island.
+- `vespera_boids_init(preset: i64, seed: u64, mut out: [f32], n: u64) -> u64` — 8 f32 per boid
+  (`x, y, z, vx, vy, vz, phase, kind`).
+- `vespera_boids_step(preset, seed, mut boids: [f32], n, dt: f32, time_s: f32, wind_x: f32, wind_z: f32) -> u64`
+- `vespera_player_step(preset, seed, mut state: [f32], input: [f32]) -> u64` — state `x, y, z, vy, on_ground`;
+  input `forward, strafe, jump, sprint, yaw, dt`.
+- `vespera_sun(preset, seed, hour: f32, mut out: [f32]) -> u64` — elevation/azimuth degrees.
+- `vespera_wind(preset, seed, time_s: f32, mut out: [f32]) -> u64` — wind x/z.
+
+Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind); `retina` only uploads
+the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1 ms/tick for
+140 boids on an M3. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum culling.
+
 Debug hook: `window.VESPERA = { cam, world, heightAt, setTime }`.
 
 
