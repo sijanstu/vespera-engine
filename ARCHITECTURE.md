@@ -87,8 +87,9 @@ Why two cores:
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
 - **Stability & frame pacing**: world-cell-anchored grass randomness (no shimmer when walking), static volumetric
-  dither (no fog flicker), 1.8 s cooldown + hysteresis on adaptive resolution (no resolution pumping), anisotropic
-  filtering on ground textures, opt-in GPU timer (`?gpu=1`).
+  dither (no fog flicker), adaptive resolution scales only the internal render targets (the canvas backing store
+  stays fixed and FXAA upscales, so no compositor resize tears), 1.2 s cooldown + hysteresis on quality steps,
+  anisotropic filtering on ground textures, opt-in GPU timer (`?gpu=1`).
 - **Performance**: ~100k triangles, ~20 draw calls and 60–74 fps at 100% resolution; fixed 60 Hz Blood runtime with
   render interpolation keeps movement identical on 60 and 120 Hz displays.
 
