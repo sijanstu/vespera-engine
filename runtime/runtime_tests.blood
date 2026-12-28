@@ -1,0 +1,54 @@
+namespace runtime.tests
+
+test "sun and wind stay bounded and react to the hour slider" {
+    let out: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    assert runtime.sun_for(0i64, 42u64, 7.2, mut out) == 2u64
+    assert out[0] > 5.0 && out[0] < 60.0
+    assert runtime.sun_for(0i64, 42u64, 12.0, mut out) == 2u64
+    assert out[0] > 60.0
+    assert runtime.wind_at(0i64, 42u64, 3.0, mut out) == 2u64
+    assert out[0] > -8.0 && out[0] < 8.0 && out[1] > -8.0 && out[1] < 8.0
+}
+
+test "player walks, jumps and never sinks below the terrain" {
+    let state: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    let input: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    let p = world.preset(0i64, 42u64)
+    state[1u64] = world.height_at(p, 0.0, 0.0)
+    state[4u64] = 1.0
+    input[0u64] = 1.0
+    input[4u64] = 0.6
+    input[5u64] = 0.016
+    let x0: f32 = state[0u64]
+    for _ in 0..60u64 {
+        runtime.player_step(0i64, 42u64, mut state, input)
+        let g: f32 = std.f32.max(world.height_at(p, state[0u64], state[2u64]), p.water_level - 1.1)
+        assert state[1u64] >= g - 0.05
+    }
+    assert state[0u64] != x0
+    // jump
+    input[0u64] = 0.0
+    input[2u64] = 1.0
+    let y0: f32 = state[1u64]
+    for _ in 0..10u64 { runtime.player_step(0i64, 42u64, mut state, input) }
+    assert state[1u64] > y0 || state[3u64] != 0.0
+}
+
+test "boids fly above the terrain and stay deterministic" {
+    let n: u64 = 24u64
+    let a: Vec<f32> = Vec.filled<f32>(n * 8u64, 0.0)
+    let b: Vec<f32> = Vec.filled<f32>(n * 8u64, 0.0)
+    assert runtime.boids_init(0i64, 42u64, mut a, n) == n
+    assert runtime.boids_init(0i64, 42u64, mut b, n) == n
+    let p = world.preset(0i64, 42u64)
+    for step in 0..30u64 {
+        runtime.boids_step(0i64, 42u64, mut a, n, 0.016, step.to_f32() * 0.016, 0.0, 0.0)
+        runtime.boids_step(0i64, 42u64, mut b, n, 0.016, step.to_f32() * 0.016, 0.0, 0.0)
+    }
+    for i in 0..n {
+        let base: u64 = i * 8u64
+        assert a[base] == b[base] && a[base + 1u64] == b[base + 1u64]
+        let g: f32 = std.f32.max(world.height_at(p, a[base], a[base + 2u64]), p.water_level)
+        assert a[base + 1u64] >= g + 5.0
+    }
+}

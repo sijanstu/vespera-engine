@@ -1,0 +1,73 @@
+namespace runtime
+
+/// First-person character physics against the Blood heightfield.
+/// `state` (8 f32): x, y (feet), z, vy, on_ground, pad, pad, pad
+/// `input` (8 f32): forward, strafe, jump, sprint, yaw, dt, pad, pad
+/// Pure, deterministic, integer/float-exact per fixed tick.
+pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) -> u64 {
+    let p = world.preset(preset_id, seed)
+    let x: f32 = state[0]
+    let y: f32 = state[1]
+    let z: f32 = state[2]
+    let vy: f32 = state[3]
+    let on_ground: bool = state[4] > 0.5
+
+    let fwd: f32 = std.f32.clamp(input[0], -1.0, 1.0)
+    let strafe: f32 = std.f32.clamp(input[1], -1.0, 1.0)
+    let jump: bool = input[2] > 0.5
+    let sprint: bool = input[3] > 0.5
+    let yaw: f32 = input[4]
+    let dt: f32 = std.f32.clamp(input[5], 0.001, 0.05)
+
+    let speed: f32 = if sprint { 9.5 } else { 5.2 }
+    let fx: f32 = -std.f32.sin(yaw)
+    let fz: f32 = -std.f32.cos(yaw)
+    let rx: f32 = std.f32.cos(yaw)
+    let rz: f32 = -std.f32.sin(yaw)
+    let mx: f32 = fx * fwd + rx * strafe
+    let mz: f32 = fz * fwd + rz * strafe
+    let ml: f32 = std.f32.hypot(mx, mz)
+    let half: f32 = p.size * 0.5 - 6.0
+    let nx: f32 = if ml > 0.001 { std.f32.clamp(x + mx / ml * speed * dt, -half, half) } else { x }
+    let nz: f32 = if ml > 0.001 { std.f32.clamp(z + mz / ml * speed * dt, -half, half) } else { z }
+
+    // Solid ground is the terrain, or the shallow seabed near shore.
+    let ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 1.1)
+    let vy2: f32 = if jump && on_ground { 5.4 } else { vy }
+    let ny: f32 = y + vy2 * dt
+    let vy3: f32 = vy2 - 15.0 * dt
+    let landed: bool = ny <= ground
+    let final_y: f32 = if landed { ground } else { ny }
+    let final_vy: f32 = if landed { 0.0 } else { vy3 }
+    let grounded: bool = landed || (final_y <= ground + 0.03)
+
+    state[0] = nx
+    state[1] = final_y
+    state[2] = nz
+    state[3] = final_vy
+    state[4] = if grounded { 1.0 } else { 0.0 }
+    state[5] = 0.0
+    state[6] = 0.0
+    state[7] = 0.0
+    1u64
+}
+
+/// Sun elevation (deg) and azimuth (deg) driven by the time-of-day slider.
+pub fn sun_for(preset_id: i64, seed: u64, hour: f32, mut out: [f32]) -> u64 {
+    let p = world.preset(preset_id, seed)
+    let elev: f32 = std.f32.clamp(p.sun_elev + (hour - 7.2) * 12.0, 2.0, 78.0)
+    let azim: f32 = p.sun_azim + (hour - 7.2) * 9.0
+    out[0] = elev
+    out[1] = azim
+    2u64
+}
+
+/// Slow deterministic wind vector for grass, foliage and the flock.
+pub fn wind_at(preset_id: i64, seed: u64, time_s: f32, mut out: [f32]) -> u64 {
+    let p = world.preset(preset_id, seed)
+    let wx: f32 = std.f32.sin(time_s * 0.31 + 1.7) * 3.0 + std.f32.sin(time_s * 0.12) * 2.0
+    let wz: f32 = std.f32.cos(time_s * 0.27 + 0.4) * 3.0 + std.f32.sin(time_s * 0.17) * 1.2
+    out[0] = wx
+    out[1] = wz
+    2u64
+}

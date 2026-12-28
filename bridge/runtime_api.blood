@@ -1,0 +1,32 @@
+namespace bridge
+
+/// WASM exports for the live Blood runtime: flocking birds, player physics, sun and wind.
+@export("vespera_boids_init")
+pub fn boids_init(preset: i64, seed: u64, mut out: [f32], n: u64) -> u64 {
+    if out.len() < n * runtime.BOID_WORDS { return 0u64 }
+    runtime.boids_init(preset, seed, mut out, n)
+}
+
+@export("vespera_boids_step")
+pub fn boids_step(preset: i64, seed: u64, mut boids: [f32], n: u64, dt: f32, time_s: f32, wind_x: f32, wind_z: f32) -> u64 {
+    if boids.len() < n * runtime.BOID_WORDS { return 0u64 }
+    runtime.boids_step(preset, seed, mut boids, n, dt, time_s, wind_x, wind_z)
+}
+
+@export("vespera_player_step")
+pub fn player_step(preset: i64, seed: u64, mut state: [f32], input: [f32]) -> u64 {
+    if state.len() < 8u64 || input.len() < 8u64 { return 0u64 }
+    runtime.player_step(preset, seed, mut state, input)
+}
+
+@export("vespera_sun")
+pub fn sun(preset: i64, seed: u64, hour: f32, mut out: [f32]) -> u64 {
+    if out.len() < 2u64 { return 0u64 }
+    runtime.sun_for(preset, seed, hour, mut out)
+}
+
+@export("vespera_wind")
+pub fn wind(preset: i64, seed: u64, time_s: f32, mut out: [f32]) -> u64 {
+    if out.len() < 2u64 { return 0u64 }
+    runtime.wind_at(preset, seed, time_s, mut out)
+}
