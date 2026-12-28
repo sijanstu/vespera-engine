@@ -1,0 +1,33 @@
+namespace sim
+
+/// Device-independent input snapshot for any game: analog axes in Q8 [-256, 256],
+/// a 64-bit button mask, screen/world pointer, and look angles.
+@derive(Copy, Eq)
+pub struct Command {
+    pub move_x: i64,
+    pub move_y: i64,
+    pub move_z: i64,
+    pub look_yaw: i64,
+    pub look_pitch: i64,
+    pub buttons: u64,
+    pub pointer_x: i64,
+    pub pointer_y: i64,
+}
+
+pub fn Command.none() -> Command {
+    Command { move_x: 0i64, move_y: 0i64, move_z: 0i64, look_yaw: 0i64, look_pitch: 0i64, buttons: 0u64, pointer_x: 0i64, pointer_y: 0i64 }
+}
+
+@derive(Copy)
+pub struct InputState { pub current: Command, pub previous: Command }
+
+pub fn InputState.new() -> InputState { InputState { current: Command.none(), previous: Command.none() } }
+
+pub fn InputState.push(mut s: InputState, c: Command) {
+    s.previous = s.current
+    s.current = c
+}
+
+pub fn InputState.down(s: InputState, mask: u64) -> bool { (s.current.buttons & mask) != 0u64 }
+pub fn InputState.pressed(s: InputState, mask: u64) -> bool { (s.current.buttons & mask) != 0u64 && (s.previous.buttons & mask) == 0u64 }
+pub fn InputState.released(s: InputState, mask: u64) -> bool { (s.current.buttons & mask) == 0u64 && (s.previous.buttons & mask) != 0u64 }

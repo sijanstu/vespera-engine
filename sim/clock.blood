@@ -1,0 +1,31 @@
+namespace sim
+
+/// Fixed-step simulation clock with Q8 sub-millisecond accumulation.
+/// Game logic only ever sees whole ticks, so physics, AI and replays are identical
+/// at 30, 60 or 144 display fps.
+pub struct Clock {
+    pub hz: u64,
+    pub tick: u64,
+    pub remainder_fp: i64,
+    pub steps_last: u64,
+}
+
+pub fn Clock.new(hz: u64) -> Clock { Clock { hz, tick: 0u64, remainder_fp: 0i64, steps_last: 0u64 } }
+
+/// Feeds elapsed wall milliseconds (integer) and returns the number of fixed steps to run.
+/// Capped at 8 steps per frame to avoid a spiral of death after a stall.
+pub fn Clock.advance(mut c: Clock, dt_ms: i64) -> u64 {
+    let step_fp: i64 = (1000i64 * math.ONE) / c.hz.to_i64()
+    c.remainder_fp = c.remainder_fp + std.num.max(dt_ms, 0i64) * math.ONE
+    let steps: u64 = 0u64
+    while c.remainder_fp >= step_fp && steps < 8u64 {
+        c.remainder_fp = c.remainder_fp - step_fp
+        c.tick = c.tick + 1u64
+        steps = steps + 1u64
+    }
+    if c.remainder_fp > step_fp * 8i64 { c.remainder_fp = step_fp }
+    c.steps_last = steps
+    steps
+}
+
+pub fn Clock.seconds(c: Clock) -> i64 { c.tick.to_i64() / c.hz.to_i64() }

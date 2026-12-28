@@ -1,0 +1,76 @@
+namespace sim
+
+/// Compact deterministic event: 4 integer payloads plus an entity handle.
+@derive(Copy, Eq)
+pub struct Event {
+    pub kind: u32,
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+    pub entity: u64,
+}
+
+@derive(Copy)
+pub struct Scheduled { pub due: u64, pub event: Event }
+
+/// Two-stage event bus: immediate queue plus tick-scheduled events.
+/// Ordering is strictly deterministic (insertion order, then due tick).
+pub struct Bus {
+    pub pending: Vec<Event>,
+    pub future: Vec<Scheduled>,
+    pub log: Vec<Event>,
+    pub log_cap: u64,
+}
+
+pub fn Bus.new() -> Bus { Bus { pending: [], future: [], log: [], log_cap: 4096u64 } }
+
+pub fn Bus.emit(mut b: Bus, e: Event) {
+    if b.log.len() < b.log_cap { b.log.push(e) }
+    b.pending.push(e)
+}
+
+/// Inserts in due-tick order; stable for equal due ticks.
+pub fn Bus.schedule(mut b: Bus, due: u64, e: Event) {
+    let out: Vec<Scheduled> = []
+    let inserted: bool = false
+    let old = std.mem.take(mut b.future)
+    for s in move old {
+        if !inserted && s.due > due {
+            out.push(Scheduled { due, event: e })
+            inserted = true
+        }
+        out.push(s)
+    }
+    if !inserted { out.push(Scheduled { due, event: e }) }
+    b.future = move out
+}
+
+/// Moves due scheduled events into the pending queue; returns how many became due.
+pub fn Bus.tick(mut b: Bus, now: u64) -> u64 {
+    let due: u64 = 0u64
+    let kept: Vec<Scheduled> = []
+    let old = std.mem.take(mut b.future)
+    for s in move old {
+        if s.due <= now {
+            b.pending.push(s.event)
+            due = due + 1u64
+        } else {
+            kept.push(s)
+        }
+    }
+    b.future = move kept
+    due
+}
+
+/// Takes all pending events in emission order and clears the queue.
+pub fn Bus.drain(mut b: Bus) -> Vec<Event> {
+    let out = move b.pending
+    b.pending = []
+    out
+}
+
+pub fn Bus.count(b: Bus, kind: u32) -> u64 {
+    let n: u64 = 0u64
+    for e in b.log { if e.kind == kind { n = n + 1u64 } }
+    n
+}

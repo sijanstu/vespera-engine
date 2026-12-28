@@ -1,0 +1,61 @@
+namespace sim.tests
+
+test "fixed clock produces identical tick counts regardless of frame splitting" {
+    let a = sim.Clock.new(60u64)
+    let b = sim.Clock.new(60u64)
+    for _ in 0..120u64 { sim.Clock.advance(mut a, 16i64) }
+    for _ in 0..60u64 { sim.Clock.advance(mut b, 32i64) }
+    assert a.tick == b.tick
+    assert a.remainder_fp == b.remainder_fp
+}
+
+test "clock caps catch-up steps after a stall" {
+    let c = sim.Clock.new(60u64)
+    let steps = sim.Clock.advance(mut c, 10_000i64)
+    assert steps <= 8u64
+    assert c.tick <= 8u64
+}
+
+test "event bus keeps insertion order and scheduled due order" {
+    let bus = sim.Bus.new()
+    sim.Bus.emit(mut bus, sim.Event { kind: 1u32, a: 10i64, b: 0i64, c: 0i64, entity: 0u64 })
+    sim.Bus.schedule(mut bus, 5u64, sim.Event { kind: 3u32, a: 30i64, b: 0i64, c: 0i64, entity: 0u64 })
+    sim.Bus.schedule(mut bus, 2u64, sim.Event { kind: 2u32, a: 20i64, b: 0i64, c: 0i64, entity: 0u64 })
+    assert sim.Bus.tick(mut bus, 1u64) == 0u64
+    assert sim.Bus.tick(mut bus, 2u64) == 1u64
+    assert sim.Bus.tick(mut bus, 5u64) == 1u64
+    let out = sim.Bus.drain(mut bus)
+    assert out.len() == 3u64
+    assert out[0u64].a == 10i64
+    assert out[1u64].a == 20i64
+    assert out[2u64].a == 30i64
+    assert sim.Bus.drain(mut bus).len() == 0u64
+}
+
+test "timeline keyframes stay bounded and hit exact endpoints" {
+    let t = sim.Track.new()
+    sim.Track.add(mut t, 0u64, 0i64, false)
+    sim.Track.add(mut t, 1000u64, 1000i64, true)
+    sim.Track.add(mut t, 2000u64, 500i64, false)
+    assert sim.Track.sample(t, 0u64) == 0i64
+    assert sim.Track.sample(t, 1000u64) == 1000i64
+    assert sim.Track.sample(t, 2000u64) == 500i64
+    assert sim.Track.sample(t, 500u64) == 500i64
+    verify.property(seed: 4u64, trials: 300u64) { mut t2 =>
+        let ms: u64 = t2.draw<u64>() % 3000u64
+        let v: i64 = sim.Track.sample(t, ms)
+        v >= 0i64 && v <= 1000i64
+    }
+}
+
+test "input state detects press and release edges" {
+    let s = sim.InputState.new()
+    let down = sim.Command { buttons: 1u64, ..sim.Command.none() }
+    let up = sim.Command.none()
+    sim.InputState.push(mut s, down)
+    assert sim.InputState.down(s, 1u64)
+    assert sim.InputState.pressed(s, 1u64)
+    sim.InputState.push(mut s, up)
+    assert !sim.InputState.down(s, 1u64)
+    assert sim.InputState.released(s, 1u64)
+}

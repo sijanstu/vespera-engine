@@ -1,0 +1,56 @@
+namespace sim
+
+/// Integer keyframe channel: animates camera, light, doors, UI, anything.
+/// Values and easing are pure integer math in Q8.
+@derive(Copy)
+pub struct Key { pub at_ms: u64, pub value: i64, pub smooth: bool }
+
+pub struct Track { pub keys: Vec<Key> }
+
+pub fn Track.new() -> Track { Track { keys: [] } }
+pub fn Track.add(mut t: Track, at_ms: u64, value: i64, smooth: bool) {
+    t.keys.push(Key { at_ms, value, smooth })
+}
+
+pub fn Track.sample(t: Track, ms: u64) -> i64 {
+    if t.keys.len() == 0u64 { return 0i64 }
+    if ms <= t.keys[0u64].at_ms { return t.keys[0u64].value }
+    let last: u64 = t.keys.len() - 1u64
+    if ms >= t.keys[last].at_ms { return t.keys[last].value }
+    for i in 0..last {
+        let a = t.keys[i]
+        let b = t.keys[i + 1u64]
+        if ms <= b.at_ms {
+            let span: i64 = (b.at_ms - a.at_ms).to_i64()
+            let t_fp: i64 = if span == 0i64 { math.ONE } else { ((ms - a.at_ms).to_i64() * math.ONE) / span }
+            let k: i64 = if b.smooth { math.smooth(t_fp) } else { t_fp }
+            return math.lerp(a.value, b.value, k)
+        }
+    }
+    t.keys[last].value
+}
+
+/// Scripted cue track for cinematics, waves, notifications and sequence beats.
+@derive(Copy)
+pub struct Cue { pub at_ms: u64, pub kind: u32, pub a: i64, pub b: i64 }
+
+pub struct Timeline { pub cues: Vec<Cue>, pub cursor: u64 }
+
+pub fn Timeline.new() -> Timeline { Timeline { cues: [], cursor: 0u64 } }
+pub fn Timeline.add(mut tl: Timeline, at_ms: u64, kind: u32, a: i64, b: i64) {
+    tl.cues.push(Cue { at_ms, kind, a, b })
+}
+
+/// Emits every cue whose time falls in (from_ms, to_ms], in order.
+pub fn Timeline.fire(mut tl: Timeline, from_ms: u64, to_ms: u64, mut bus: Bus) -> u64 {
+    let fired: u64 = 0u64
+    while tl.cursor < tl.cues.len() && tl.cues[tl.cursor].at_ms <= to_ms {
+        let c = tl.cues[tl.cursor]
+        if c.at_ms > from_ms {
+            Bus.emit(mut bus, Event { kind: c.kind, a: c.a, b: c.b, c: 0i64, entity: 0u64 })
+            fired = fired + 1u64
+        }
+        tl.cursor = tl.cursor + 1u64
+    }
+    fired
+}
