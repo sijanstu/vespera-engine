@@ -13,7 +13,7 @@
 ┌───────────────────────────────────────────▼────────────────────────────────────────────────┐
 │  retina (GPU backend, WebGL2)                                                              │
 │  world.wasm → heightfield mesh + heightmap texture + instanced props + preset descriptor   │
-│  shadow depth pass (4096² PCF) → HDR scene pass (sky, PBR terrain, instanced props, water) │
+│  shadow depth pass (2048² PCF) → HDR scene pass (sky, PBR terrain, instanced props, water) │
 │  → bloom chain → ACES composite → canvas                                                   │
 └────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -50,8 +50,9 @@ Why two cores:
 
 ## Retina renderer (WebGL2)
 
-- **Sky**: analytic gradient + sun disk/halo + domain-warped fbm clouds; shared `skyColor()` also colours fog and
-  water reflections so terrain/sea blend seamlessly into the horizon.
+- **Sky**: analytic gradient + sun disk/halo + clouds sampled from a seamless 256² procedural cloud-density
+  texture (tileable lattice noise baked at startup, replacing per-pixel fbm); shared `skyColor()` also colours fog
+  and water reflections so terrain/sea blend seamlessly into the horizon.
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
   mapping (stronger near the camera), wet shoreline darkening, slope cavity AO, PBR sun + hemisphere ambient.
@@ -61,37 +62,40 @@ Why two cores:
   shadow map and cloud shadows.
 - **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
   rotation/scale/variation, snow settling on upward faces above the snow line.
-- **Shadows**: 4096² directional depth map snapped to texels with **PCSS** — blocker search plus
-  contact-hardening variable-penumbra PCF, so shadows are crisp up close and soften with distance.
-- **Ambient occlusion**: half-res depth-reconstructed **SSAO** (12-sample hemisphere, world-space radius,
+- **Shadows**: 2048² directional depth map snapped to texels with a rotated 10-tap Vogel-disk PCF (smooth
+  penumbra, no blocker-search shimmer); grass uses a single-tap shadow test.
+- **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
   spiral-rotated noise) blurred and multiplied into the composite for grounded contact shading.
 - **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
   shoreline foam, fog blend to horizon, spans the horizon.
-- **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a half-res
+- **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a quarter-res
   target; water samples it projectively, distorted by the wave normal, fading to analytic sky reflection at the edges.
 - **Materials**: 512² tileable pattern maps (meadow with clumps/soil/strands; fractured rock with cracks and
   strata; packed as albedo pattern + normal + occlusion) are sampled at two world scales on terrain and rocks,
   combined with a procedural detail normal map, triplanar-style rock mapping and wet-shoreline handling.
   Cloud shadows project the sky's cloud noise onto the ground.
-- **Post**: depth-of-field bokeh from the depth buffer (cinematic focus pull), ray-marched volumetric height fog
-  with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom chain, radial sun-shaft
-  march toward the sun's screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade with contrast
-  S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans adaptive-resolution edges.
+- **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
+  volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
+  chain, 5-tap radial sun-shaft march toward the sun's screen position, ACES filmic tonemap, cool-shadow /
+  warm-highlight grade with contrast S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans
+  edges and upscales the internal render target to the fixed-size canvas.
 - **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; three index slices per chunk (vertex stride 1/2/4)
   live in one element buffer bound to one VAO, selected by camera distance, with frustum-plane culling and downward
   skirts on every chunk LOD to seal seams; skirt vertices carry the surface height attribute and normal of the top
   edge so they never show a colour/splat seam from far away. Visible slices are submitted with `WEBGL_multi_draw`
   (≤3 draws per pass). Near-field grass is skipped when the camera is more than 14 m above ground.
 - **Prop batching**: props are grouped per kind; each pass compacts frustum-visible instances (with far LOD cards past
-  150 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
+  240 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
 - **Stability & frame pacing**: world-cell-anchored grass randomness (no shimmer when walking), static volumetric
-  dither (no fog flicker), adaptive resolution scales only the internal render targets (the canvas backing store
-  stays fixed and FXAA upscales, so no compositor resize tears), 1.2 s cooldown + hysteresis on quality steps,
-  anisotropic filtering on ground textures, opt-in GPU timer (`?gpu=1`).
-- **Performance**: ~100k triangles, ~20 draw calls and 60–74 fps at 100% resolution; fixed 60 Hz Blood runtime with
-  render interpolation keeps movement identical on 60 and 120 Hz displays.
+  dither (no fog flicker), seamless tileable cloud/pattern textures (wrapped lattice noise, no repeat seams),
+  adaptive resolution scales only the internal render targets (the canvas backing store stays fixed and FXAA
+  upscales, so no compositor resize tears), 1.5 s cooldown + hysteresis, 100% resolution by default with a 75%
+  floor only for genuinely slow GPUs, anisotropic filtering on ground textures, opt-in GPU timer (`?gpu=1`),
+  `?res=1` to pin full resolution.
+- **Performance**: 60–85 fps at 100% resolution on an M3 Pro Retina display (135k–181k triangles, 17–27 draw
+  calls); fixed 60 Hz Blood runtime with render interpolation keeps movement identical on 60 and 120 Hz displays.
 
 ## Extending
 
