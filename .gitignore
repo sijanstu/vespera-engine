@@ -1,0 +1,29 @@
+# Blood build cache
+.blood/
+blood-lint-cache/
+
+# Generated WebAssembly artifact (make world)
+retina/world.wasm
+
+# Native build outputs
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+
+# Editors & OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node (if a future tool adds JS tooling)
+node_modules/

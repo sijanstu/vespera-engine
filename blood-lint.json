@@ -1,0 +1,8 @@
+{
+  "allow": [
+    "unwired_export",
+    "unmarked_copy",
+    "large_copy_struct",
+    "shadowed_param"
+  ]
+}
