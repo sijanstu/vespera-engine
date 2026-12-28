@@ -63,10 +63,11 @@ Why two cores:
   texture (tileable lattice noise baked at startup, replacing per-pixel fbm); shared `skyColor()` also colours fog
   and water reflections so terrain/sea blend seamlessly into the horizon.
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
-  height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
-  mapping (stronger near the camera), wet riverbank darkening, snow glints, slope cavity AO, PBR sun + hemisphere
+  height/slope/noise into grass / stratified rock / sand / snow, soil patches, 1024² tileable meadow/rock pattern
+  maps (clumps, strands, cracks, strata, flecks) plus a 512² six-octave detail map at multiple scales, triplanar
+  cliff grain, sand wind-ripple normals, wet pebble riverbanks, snow glints, slope cavity AO, PBR sun + hemisphere
   ambient. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
-  sites via terrain-cost-routed splines and shore lanes) blends packed dirt, cobblestone and packed-snow lanes into the terrain
+  sites via terrain-cost-routed splines and shore lanes) blends packed dirt, Voronoi-jittered cobblestones and packed-snow lanes into the terrain
   splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
 - **Vegetation**: conifers are slim bark trunks plus seven tiers of crossed needle-bough cards; broadleaf trees use
   crossed leaf-cluster sprays with green-to-autumn variation; bushes have their own card clusters. Beyond the near
@@ -78,18 +79,22 @@ Why two cores:
   waves, road/plaza suppression, water/snow-line exclusion and a near-lens fade so blades never fill the screen.
   Scattered hillside grass clumps (kind 4, crossed alpha cards) fill mid/far slopes within 150 m.
 - **Villages & landmarks**: timber-frame cottages and thatched longhouses built from procedural geometry (stone
-  plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang, ridge beam, chimney, framed
-  doors and shuttered-style windows) plus wells, fence runs, street lanterns, crate/barrel stacks, a stone
-  watchtower and a coastal lighthouse. Materials are fully procedural in the prop shader (brick/plaster/timber/
-  shingle/thatch/door planks/iron/lit glass) with PBR lighting, snow caps on roofs and foliage in winter worlds,
-  desert adobe tinting for Dune Sea, and warm emissive windows/lanterns that bloom as the sun drops. Walk mode
-  collides with building footprints. Each building has a far LOD (box + gable roof, ~20 tris) past ~135 m.
+  plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang and ridge beam, chimneys,
+  framed doors with iron bands/studs/handles, framed windows with mullions and **slatted shutters**) plus wells,
+  fence runs, street lanterns, crate/barrel stacks, a stone watchtower and a coastal lighthouse. Materials are
+  fully procedural in the prop shader (cracked/stained plaster, irregular stone masonry with moss, timber grain
+  and knots, staggered beveled shingles with moss, layered thatch, plank doors, iron, lit glass, painted shutters)
+  with **screen-space derivative bump mapping** from procedural height fields, PBR lighting, snow caps on roofs
+  and foliage in winter worlds, desert adobe tinting for Dune Sea, and warm emissive windows/lanterns that bloom at
+  dusk. Walk mode collides with building footprints. Each building has a far LOD (box + gable roof, ~20 tris) past
+  ~135 m.
 - **Shadows**: 2048² directional depth map snapped to texels with a rotated 10-tap Vogel-disk PCF (smooth
   penumbra, no blocker-search shimmer); grass uses a single-tap shadow test.
 - **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
   spiral-rotated noise) blurred and multiplied into the composite for grounded contact shading.
-- **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
-  shoreline foam, fog blend to horizon, spans the horizon. Opacity is depth-based (clear shallows under ~0.85 m,
+- **Water**: animated multi-wave normals (sines + noise), Fresnel sky reflection, GGX sun glint with a twinkling
+  sparkle layer, layered animated shoreline foam bands, shallow-water caustic tint, heightmap-driven depth colour,
+  fog blend to horizon; spans the horizon. Opacity is depth-based (clear shallows under ~0.85 m,
   fully opaque deep water) and water writes depth, so submerged terrain never shows through opaque ocean and the
   composite's SSAO/DOF/volumetric fog treat the water surface as the visible surface.
 - **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a quarter-res
@@ -103,6 +108,9 @@ Why two cores:
 - **Sun & time**: Blood's `sun_for` drives a full **solar arc** across the time slider (4h–21h): low warm dawn,
   high noon, low dusk with rotating azimuth (east to west), driving lighting, sky, shadows, water glint and the
   dusk lamp/window glow.
+- **Effects**: instanced billboard **chimney smoke** rises and drifts from every cottage/longhouse with soft noise
+  puffs, lit by sun/sky and fogged; additive **lantern and lighthouse glow halos** fade in as the sun drops; birds
+  flock above the valleys; wind sways grass and foliage.
 - **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
   chain, 5-tap radial sun-shaft march toward the sun's screen position, ACES filmic tonemap, cool-shadow /
@@ -142,9 +150,9 @@ Why two cores:
   resolution. The launcher keeps browser vsync/frame pacing on (forcing `--disable-gpu-vsync` /
   `--disable-frame-rate-limit` on macOS shows partial composited frames), and the HUD avoids `backdrop-filter`
   blur over the live canvas.
-- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro — 120 fps in the cinematic orbit
-  (98k tris, 16 draws, 502 culled), 60 fps in village views (115k tris, 27 draws), walk 60 fps, all four presets
-  60 fps at 100%; ridge views ~6–14 draws. Blood runtime tick 0.1–0.5 ms (0.04–0.12 ms in the WASM benchmark) with
+- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro after the texture/FX upgrade —
+  cinematic orbit 67 fps (78k tris, 17 draws, 596 culled), village midday 73 fps (115k tris, 28 draws), village
+  dusk 65 fps (+smoke/glow), walk 60 fps; all four presets hold 60 fps at 100%; ridge views ~6–14 draws. Blood runtime tick 0.1–0.5 ms (0.04–0.12 ms in the WASM benchmark) with
   fixed 60 Hz stepping and render interpolation identical on 60/120 Hz displays.
 
 ## Extending

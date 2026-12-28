@@ -55,6 +55,11 @@ Renderer visibility stack (keep these when adding geometry):
   shadow map is cached and only re-rendered when light transform/sun changes, casters outside the shadow box drop.
 - Sub-pixel props (<0.35 px), off-frustum boids, high-altitude/above-horizon grass, and sky pixels in SSAO/DOF/fog
   are skipped. Terrain chunks draw front-to-back inside each LOD for early-Z and hysteresis avoids LOD flicker.
+- Visual quality: textures are generated at startup (1024² terrain patterns, 512² detail/cloud/foliage, 256×512 tree
+  impostors, puff/glow sprites); prop materials use `bumpNormal()` (derivative bump from procedural height in
+  metres) and screen-space detail is budgeted — keep 60+ fps at 100% Retina when editing shaders.
+- FX: `buildFxVAOs` derives chimney smoke (kinds 7/8) and lantern/lighthouse glow (12/14) billboards from instances;
+  drawn with alpha blend (smoke) and additive blend (glow) before water, depth test on, no depth write.
 - Water: opacity ramps with depth (opaque past ~0.85 m), water writes depth for AO/DOF/fog, the reflection pass
   clips below-water geometry and only samples a fresh reflection (`uReflOn`), and seabed chunks deeper than 1 m
   are culled. Never let submerged terrain geometry show through deep water.
