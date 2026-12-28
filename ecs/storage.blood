@@ -1,0 +1,65 @@
+namespace ecs
+
+/// Sparse-set component column: O(1) attach, detach, lookup and dense iteration.
+/// Dense arrays stay cache-friendly for physics and rendering passes.
+pub struct Storage<T> {
+    pub sparse: Vec<u64>,
+    pub dense: Vec<T>,
+    pub owners: Vec<Entity>,
+}
+
+priv const EMPTY: u64 = 0xffffffffffffffffu64
+
+pub fn Storage.new<T>() -> Storage<T> { Storage { sparse: [], dense: [], owners: [] } }
+
+pub fn Storage.slot<T>(s: Storage<T>, e: Entity) -> Option<u64> {
+    let idx: u64 = e.id & 0xffffffffu64
+    if idx >= s.sparse.len() { return Option.None }
+    let slot: u64 = s.sparse[idx]
+    if slot == EMPTY { return Option.None }
+    if slot < s.owners.len() && s.owners[slot].id == e.id { Option.Some(slot) } else { Option.None }
+}
+
+pub fn Storage.len<T>(s: Storage<T>) -> u64 { s.dense.len() }
+
+/// Attaches a component; returns false if this entity already has one.
+pub fn Storage.attach<T>(mut s: Storage<T>, e: Entity, move c: T) -> bool {
+    if Storage.slot(s, e).is_some() { return false }
+    let idx: u64 = e.id & 0xffffffffu64
+    let need: u64 = idx + 1u64
+    if s.sparse.len() < need {
+        s.sparse.reserve(need - s.sparse.len())
+        while s.sparse.len() < need { s.sparse.push(EMPTY) }
+    }
+    let slot: u64 = s.dense.len()
+    s.sparse[idx] = slot
+    s.dense.push(move c)
+    s.owners.push(e)
+    true
+}
+
+/// Detaches by swap-remove; O(1) and keeps the dense array packed.
+pub fn Storage.detach<T>(mut s: Storage<T>, e: Entity) -> Option<T> {
+    let slot: u64 = Storage.slot(s, e) ?? return Option.None
+    let removed_owner: Entity = s.owners[slot]
+    let removed: Option<T> = try { Option.Some(std.Vec.remove(mut s.dense, slot)?) } catch { NotFound => Option.None }
+    let _ = std.Vec.remove(mut s.owners, slot) ?? Entity.null()
+    s.sparse[removed_owner.id & 0xffffffffu64] = EMPTY
+    if slot < s.owners.len() {
+        let moved_owner: Entity = s.owners[slot]
+        s.sparse[moved_owner.id & 0xffffffffu64] = slot
+    }
+    removed
+}
+
+pub fn Storage.get<T>(s: Storage<T>, e: Entity) -> Option<view T> {
+    let slot: u64 = Storage.slot(s, e) ?? return Option.None
+    s.dense.get_view(slot)
+}
+
+/// Mutates a component in place through its dense slot.
+pub fn Storage.with<T>(mut s: Storage<T>, e: Entity, f: |mut T| -> () from {}) -> bool {
+    let slot: u64 = Storage.slot(s, e) ?? return false
+    f(mut s.dense[slot])
+    true
+}

@@ -1,0 +1,80 @@
+namespace ecs.tests
+
+@derive(Copy, Eq)
+pub struct Pos { pub x: i64, pub y: i64 }
+
+test "recycled handles never match stale generations" {
+    let r = ecs.Registry.new()
+    let a = ecs.Registry.create(mut r)
+    assert ecs.Registry.alive(r, a)
+    assert ecs.Registry.destroy(mut r, a)
+    assert !ecs.Registry.alive(r, a)
+    let b = ecs.Registry.create(mut r)
+    assert ecs.Entity.index(b) == ecs.Entity.index(a)
+    assert ecs.Entity.generation(b) == ecs.Entity.generation(a) + 1u32
+    assert !ecs.Registry.alive(r, a)
+    assert ecs.Registry.alive(r, b)
+}
+
+test "create and destroy keep the live count exact" {
+    verify.property(seed: 21u64, trials: 200u64) { mut t =>
+        let r = ecs.Registry.new()
+        let handles: Vec<ecs.Entity> = []
+        let live: u64 = 0u64
+        for _ in 0..40u64 {
+            let do_create: bool = t.draw<u64>() % 2u64 == 0u64 || handles.len() == 0u64
+            if do_create {
+                handles.push(ecs.Registry.create(mut r))
+                live = live + 1u64
+            } else {
+                let i: u64 = t.draw<u64>() % handles.len()
+                if ecs.Registry.destroy(mut r, handles[i]) { live = live - 1u64 }
+                handles[i] = ecs.Registry.create(mut r)
+                live = live + 1u64
+            }
+        }
+        r.live == live
+    }
+}
+
+test "sparse storage attaches, reads and swap-removes correctly" {
+    let r = ecs.Registry.new()
+    let s = ecs.Storage.new<Pos>()
+    let a = ecs.Registry.create(mut r)
+    let b = ecs.Registry.create(mut r)
+    let c = ecs.Registry.create(mut r)
+    assert ecs.Storage.attach(mut s, a, Pos { x: 1i64, y: 2i64 })
+    assert ecs.Storage.attach(mut s, b, Pos { x: 3i64, y: 4i64 })
+    assert ecs.Storage.attach(mut s, c, Pos { x: 5i64, y: 6i64 })
+    assert !ecs.Storage.attach(mut s, a, Pos { x: 99i64, y: 99i64 })
+    assert s.dense.len() == 3u64
+    assert (ecs.Storage.detach(mut s, b) ?? Pos { x: -1i64, y: -1i64 }) == Pos { x: 3i64, y: 4i64 }
+    assert s.dense.len() == 2u64
+    assert ecs.Storage.slot(s, b).is_none()
+    let pa = ecs.Storage.get(s, a) ?? Pos { x: -1i64, y: -1i64 }
+    let pc = ecs.Storage.get(s, c) ?? Pos { x: -1i64, y: -1i64 }
+    assert pa == Pos { x: 1i64, y: 2i64 }
+    assert pc == Pos { x: 5i64, y: 6i64 }
+    assert ecs.Storage.with(mut s, c, { mut p => p.x = p.x + 10i64 })
+    let pc2 = ecs.Storage.get(s, c) ?? Pos { x: -1i64, y: -1i64 }
+    assert pc2 == Pos { x: 15i64, y: 6i64 }
+}
+
+test "random attach/detach keeps dense and owners aligned" {
+    verify.property(seed: 33u64, trials: 150u64) { mut t =>
+        let r = ecs.Registry.new()
+        let s = ecs.Storage.new<Pos>()
+        let handles: Vec<ecs.Entity> = []
+        for _ in 0..24u64 { handles.push(ecs.Registry.create(mut r)) }
+        let count: u64 = 0u64
+        for _ in 0..60u64 {
+            let h: ecs.Entity = handles[(t.draw<u64>() % handles.len())]
+            if t.draw<u64>() % 2u64 == 0u64 {
+                if ecs.Storage.attach(mut s, h, Pos { x: count.to_i64(), y: 0i64 }) { count = count + 1u64 }
+            } else {
+                if ecs.Storage.detach(mut s, h).is_some() { count = count - 1u64 }
+            }
+        }
+        s.dense.len() == count && s.owners.len() == count
+    }
+}
