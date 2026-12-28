@@ -1,0 +1,36 @@
+namespace physics
+
+/// Semi-implicit Euler in Q8 fixed point: velocity first, then position.
+pub fn integrate(b: Body, accel: math.Vec3, drag_fp: i64) -> Body {
+    let v: math.Vec3 = math.Vec3.scale(math.Vec3.add(b.vel, accel), drag_fp)
+    let p: math.Vec3 = math.Vec3.add(b.pos, v)
+    Body { pos: p, vel: v, ..b }
+}
+
+pub fn step_all(move bodies: Vec<Body>, accel: math.Vec3, drag_fp: i64) -> Vec<Body> {
+    let out: Vec<Body> = []
+    let owned = move bodies
+    for b in move owned { out.push(integrate(b, accel, drag_fp)) }
+    out
+}
+
+/// Uniform-grid broadphase + sphere narrowphase. Each unordered pair appears once (a.id < b.id).
+pub fn broadphase(cell_size: i64, bodies: Vec<Body>) -> Vec<Contact> {
+    let g = Grid.new(cell_size)
+    for b in bodies { Grid.insert(mut g, b.id, b.pos) }
+    let contacts: Vec<Contact> = []
+    for a in bodies {
+        let near: Vec<u64> = Grid.query(g, a.pos)
+        for id in near {
+            if id > a.id {
+                for b in bodies {
+                    if b.id == id {
+                        let hit = sphere_contact(a, b)
+                        if hit.is_some() { contacts.push(hit ?? Contact { a: 0u64, b: 0u64, normal: math.Vec3.zero(), depth: 0i64 }) }
+                    }
+                }
+            }
+        }
+    }
+    contacts
+}

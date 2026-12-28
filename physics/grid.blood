@@ -1,0 +1,43 @@
+namespace physics
+
+/// Uniform spatial hash for O(n) broadphase in 3D, with no fixed world bounds.
+pub struct Grid {
+    pub cell_size: i64,
+    pub cells: Map<u64, Vec<u64>>,
+}
+
+pub fn Grid.new(cell_size: i64) -> Grid { Grid { cell_size: std.num.max(cell_size, math.ONE), cells: Map.new<u64, Vec<u64>>() } }
+
+@overflow(wrap)
+pub fn cell_key(cx: i64, cy: i64, cz: i64) -> u64 {
+    cx.to_u64() * 73856093u64 ^ cy.to_u64() * 19349663u64 ^ cz.to_u64() * 83492791u64
+}
+
+pub fn Grid.clear(mut g: Grid) { g.cells = Map.new<u64, Vec<u64>>() }
+
+pub fn Grid.insert(mut g: Grid, id: u64, p: math.Vec3) {
+    let cx: i64 = math.to_int(p.x) / math.to_int(g.cell_size)
+    let cy: i64 = math.to_int(p.y) / math.to_int(g.cell_size)
+    let cz: i64 = math.to_int(p.z) / math.to_int(g.cell_size)
+    let k: u64 = cell_key(cx, cy, cz)
+    let bucket: Vec<u64> = g.cells.get(k) ?? []
+    bucket.push(id)
+    g.cells.insert(k, move bucket)
+}
+
+/// Collects candidate ids in the 3×3×3 neighbourhood of `p`.
+pub fn Grid.query(g: Grid, p: math.Vec3) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let cx: i64 = math.to_int(p.x) / math.to_int(g.cell_size)
+    let cy: i64 = math.to_int(p.y) / math.to_int(g.cell_size)
+    let cz: i64 = math.to_int(p.z) / math.to_int(g.cell_size)
+    for dx in -1i64..=1i64 {
+        for dy in -1i64..=1i64 {
+            for dz in -1i64..=1i64 {
+                let bucket: Vec<u64> = g.cells.get(cell_key(cx + dx, cy + dy, cz + dz)) ?? []
+                for id in bucket { out.push(id) }
+            }
+        }
+    }
+    out
+}

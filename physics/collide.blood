@@ -1,0 +1,82 @@
+namespace physics
+
+@derive(Copy, Eq, Show)
+pub struct Body {
+    pub id: u64,
+    pub pos: math.Vec3,
+    pub vel: math.Vec3,
+    pub radius: i64,
+    pub inv_mass: i64,
+    pub flags: u32,
+}
+
+@derive(Copy, Eq)
+pub struct Contact {
+    pub a: u64,
+    pub b: u64,
+    pub normal: math.Vec3,
+    pub depth: i64,
+}
+
+@derive(Copy)
+pub struct Aabb { pub min: math.Vec3, pub max: math.Vec3 }
+
+pub fn Aabb.contains(box_: Aabb, p: math.Vec3) -> bool {
+    p.x >= box_.min.x && p.x <= box_.max.x &&
+    p.y >= box_.min.y && p.y <= box_.max.y &&
+    p.z >= box_.min.z && p.z <= box_.max.z
+}
+
+pub fn Aabb.overlaps(a: Aabb, b: Aabb) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x &&
+    a.min.y <= b.max.y && a.max.y >= b.min.y &&
+    a.min.z <= b.max.z && a.max.z >= b.min.z
+}
+
+/// Sphere-sphere contact; normal points from `a` toward `b`.
+pub fn sphere_contact(a: Body, b: Body) -> Option<Contact> {
+    let delta: math.Vec3 = math.Vec3.sub(b.pos, a.pos)
+    let r: i64 = a.radius + b.radius
+    let d2: i64 = math.Vec3.len2(delta)
+    if d2 >= r * r { return Option.None }
+    let d: i64 = math.isqrt(d2)
+    let n: math.Vec3 = if d == 0i64 { math.Vec3.of(math.ONE, 0i64, 0i64) } else { math.Vec3.norm(delta) }
+    Option.Some(Contact { a: a.id, b: b.id, normal: n, depth: r - d })
+}
+
+/// Ray-sphere distance in Q8 along a unit direction, or None on a miss.
+/// `max_dist` is in Q8 world units.
+pub fn ray_sphere(origin: math.Vec3, dir: math.Vec3, center: math.Vec3, radius: i64, max_dist: i64) -> Option<i64> {
+    let oc: math.Vec3 = math.Vec3.sub(center, origin)
+    let proj: i64 = math.Vec3.dot(oc, dir) / math.ONE
+    if proj < 0i64 || proj > max_dist + radius { return Option.None }
+    let perp2: i64 = math.Vec3.len2(oc) - proj * proj
+    let r2: i64 = radius * radius
+    if perp2 > r2 { return Option.None }
+    let half: i64 = math.isqrt(r2 - perp2)
+    let t: i64 = std.num.max(proj - half, 0i64)
+    if t > max_dist { Option.None } else { Option.Some(t) }
+}
+
+/// Positional correction and elastic impulse for two spheres.
+/// `restitution` and `mass_scale` are Q8 fractions (256 = 1.0).
+pub fn resolve(a: Body, b: Body, c: Contact, restitution: i64, mass_scale: i64) -> (Body, Body) {
+    let total_inv: i64 = a.inv_mass + b.inv_mass
+    if total_inv == 0i64 { return (a, b) }
+    let push: i64 = math.mul(c.depth, mass_scale)
+    let share_a: i64 = push * a.inv_mass / total_inv
+    let share_b: i64 = push * b.inv_mass / total_inv
+    let na: math.Vec3 = math.Vec3.scale(c.normal, share_a)
+    let nb: math.Vec3 = math.Vec3.scale(c.normal, share_b)
+    let pa = Body { pos: math.Vec3.sub(a.pos, na), ..a }
+    let pb = Body { pos: math.Vec3.add(b.pos, nb), ..b }
+
+    let rel: math.Vec3 = math.Vec3.sub(pb.vel, pa.vel)
+    let vn: i64 = math.Vec3.dot(rel, c.normal)
+    if vn >= 0i64 { return (pa, pb) }
+    let j: i64 = math.mul(math.mul(-vn, math.ONE + restitution), math.div(math.ONE, total_inv))
+    let impulse: math.Vec3 = math.Vec3.scale(c.normal, j)
+    let va = Body { vel: math.Vec3.sub(pa.vel, math.Vec3.scale(impulse, pa.inv_mass)), ..pa }
+    let vb = Body { vel: math.Vec3.add(pb.vel, math.Vec3.scale(impulse, pb.inv_mass)), ..pb }
+    (va, vb)
+}
