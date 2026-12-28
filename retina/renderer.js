@@ -1763,7 +1763,7 @@ function frame(now) {
     // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
     const prev = resScale;
     if (fps < 54) resScale = Math.max(0.42, resScale * 0.88);
-    else if (fps > 72 && resScale < 1) resScale = Math.min(1, resScale * 1.07);
+    else if (fps > 63 && resScale < 1) resScale = Math.min(1, resScale * 1.05);
     else if (fps > 105 && resScale < 1) resScale = Math.min(1, resScale * 1.10);
     if (Math.abs(resScale - prev) > 0.005) resize();
     let tris = Math.round(scene.terrain.count / 3);
