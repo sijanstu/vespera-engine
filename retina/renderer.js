@@ -172,6 +172,33 @@ float cloudShadow(vec3 p) {
 }
 `;
 
+const GLSL_SHADOW = `
+uniform sampler2D uShadow;
+float shadowFactor(vec4 sp, vec3 N, vec3 L) {
+  vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
+  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
+  float bias = max(0.0011 * (1.0 - dot(N, L)), 0.0004);
+  vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
+  // Blocker search: average depth of occluders around this texel.
+  float blockers = 0.0, avg = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * 0.785398 + 0.3;
+    vec2 off = vec2(cos(a), sin(a)) * texel * 3.2;
+    float d = texture(uShadow, proj.xy + off).r;
+    if (d < proj.z - bias) { avg += d; blockers += 1.0; }
+  }
+  if (blockers < 0.5) return 1.0;
+  // Variable penumbra from blocker distance: contact-hardening soft shadows.
+  float pen = clamp((proj.z - avg / blockers) * 70.0, 0.8, 5.5);
+  float s = 0.0;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+    float d = texture(uShadow, proj.xy + vec2(x, y) * texel * pen).r;
+    s += proj.z - bias <= d ? 1.0 : 0.0;
+  }
+  return s / 9.0;
+}
+`;
+
 const GLSL_PBR = `
 uniform vec3 uCamPos;
 uniform float uExposure;
@@ -187,7 +214,13 @@ vec3 pbrLight(vec3 albedo, float rough, vec3 N, vec3 V, vec3 L, vec3 lightCol, f
   vec3 spec = vec3(0.04) * d * gv * glv / (4.0 * max(ndl, 0.001) + 1e-4) * ndl;
   vec3 direct = (albedo / 3.14159 + spec) * lightCol * ndl * shadow;
   vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.26;
-  return direct + amb;
+  // Analytic environment specular: glossy surfaces mirror sky/sun ambient.
+  vec3 R = reflect(-V, N);
+  vec3 env = mix(groundAmb, skyAmb * 2.1, clamp(R.y * 0.55 + 0.45, 0.0, 1.0));
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float gloss = 1.0 - rough;
+  vec3 specAmb = env * (0.04 + 0.55 * fres) * gloss * gloss;
+  return direct + amb + specAmb * 0.9;
 }
 `;
 
@@ -235,7 +268,7 @@ precision highp float;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
 out vec4 o;
-uniform sampler2D uShadow, uHeightTex, uDetail;
+uniform sampler2D uHeightTex, uDetail;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
@@ -243,19 +276,8 @@ uniform float uFogDensity, uFogHeight;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
+${GLSL_SHADOW}
 ${GLSL_PBR}
-float shadowFactor(vec4 sp, vec3 N, vec3 L){
-  vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
-  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
-  float bias = max(0.0009 * (1.0 - dot(N, L)), 0.00035);
-  float s = 0.0;
-  vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
-    float d = texture(uShadow, proj.xy + vec2(x, y) * texel * 1.35).r;
-    s += proj.z - bias <= d ? 1.0 : 0.0;
-  }
-  return s / 9.0;
-}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
@@ -398,25 +420,14 @@ in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 in vec2 vUv;
 out vec4 o;
-uniform sampler2D uShadow, uDetail, uFoliage0, uFoliage1;
+uniform sampler2D uDetail, uFoliage0, uFoliage1;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
+${GLSL_SHADOW}
 ${GLSL_PBR}
-float shadowFactor(vec4 sp, vec3 N, vec3 L){
-  vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
-  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
-  float bias = max(0.0011 * (1.0 - dot(N, L)), 0.0004);
-  float s = 0.0;
-  vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
-    float d = texture(uShadow, proj.xy + vec2(x, y) * texel * 1.4).r;
-    s += proj.z - bias <= d ? 1.0 : 0.0;
-  }
-  return s / 9.0;
-}
 void main(){
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
@@ -634,6 +645,49 @@ void main(){
   o = vec4(col, alpha);
 }`;
 
+const FS_AO = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 o;
+uniform sampler2D uDepth;
+uniform mat4 uInvViewProj, uViewProj;
+uniform vec3 uCamPos;
+float h21(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+vec3 wpos(vec2 uv){
+  vec4 p = uInvViewProj * vec4(uv * 2.0 - 1.0, texture(uDepth, uv).r * 2.0 - 1.0, 1.0);
+  return p.xyz / p.w;
+}
+void main(){
+  vec3 P = wpos(vUv);
+  vec3 Pr = wpos(vUv + vec2(0.0025, 0.0));
+  vec3 Pu = wpos(vUv + vec2(0.0, 0.0025));
+  vec3 N = normalize(cross(Pu - P, Pr - P));
+  float ground = 1.0 - smoothstep(0.25, 0.55, abs(N.y)); // fade AO on open flat ground
+  float radius = 1.6;
+  float ang = h21(gl_FragCoord.xy) * 6.2831;
+  float occ = 0.0;
+  vec3 up = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 T = normalize(cross(up, N));
+  vec3 B = cross(N, T);
+  for (int i = 0; i < 12; i++) {
+    float fi = float(i);
+    float a = ang + fi * 2.399963;
+    float r = sqrt((fi + 0.5) / 12.0);
+    float z = sqrt(max(0.0, 1.0 - r * r));
+    vec3 dir = T * cos(a) * r + B * sin(a) * r + N * z;
+    vec3 S = P + dir * radius * (0.35 + 0.65 * r);
+    vec4 clip = uViewProj * vec4(S, 1.0);
+    vec2 suv = clip.xy / clip.w * 0.5 + 0.5;
+    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+    vec3 SP = wpos(suv);
+    float sampleDist = distance(SP, uCamPos);
+    float pointDist = distance(S, uCamPos);
+    float range = smoothstep(0.0, 1.0, radius / max(abs(sampleDist - pointDist), 0.001));
+    occ += sampleDist < pointDist - 0.12 ? range : 0.0;
+  }
+  float ao = 1.0 - clamp(occ / 12.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground);
+  o = vec4(ao, ao, ao, 1.0);
+}`;
+
 const FS_BRIGHT = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 o;
@@ -660,7 +714,7 @@ void main(){
 const FS_COMPOSITE = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 o;
-uniform sampler2D uScene, uBloomA, uBloomB, uDepth;
+uniform sampler2D uScene, uBloomA, uBloomB, uDepth, uAO;
 uniform mat4 uInvViewProj;
 uniform vec3 uCamPos, uSunDir, uSunColor, uZenith, uHorizon;
 uniform float uExposure, uTime, uSunVis, uFocus, uAperture, uMaxBlur, uFogDensity, uFogHeight, uWaterLevel, uClouds;
@@ -727,6 +781,7 @@ void main(){
     col = col * mix(1.0, T, 0.55) + scatterColor * (1.0 - T) * 0.22;
   }
 
+  col *= mix(0.48, 1.0, texture(uAO, vUv).r);
   col += texture(uBloomA, vUv).rgb * 0.28 + texture(uBloomB, vUv).rgb * 0.22;
 
   // --- Screen-space sun shafts ---
@@ -799,6 +854,7 @@ const progProps = program(VS_PROPS, FS_PROPS);
 const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
 const progGrass = program(VS_GRASS, FS_GRASS);
 const progWater = program(VS_WATER, FS_WATER);
+const progAO = program(VS_FULL, FS_AO);
 const progBright = program(VS_FULL, FS_BRIGHT);
 const progBlur = program(VS_FULL, FS_BLUR);
 const progComposite = program(VS_FULL, FS_COMPOSITE);
@@ -821,33 +877,49 @@ function makeFoliageTexture(kind) {
   let seed = kind === 0 ? 987654321 : 123456789;
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough: downward-widening triangle of needle sprays.
-    for (let i = 0; i < 5200; i++) {
-      const v = Math.pow(rnd(), 0.75);            // 0 at top .. 1 at bottom
-      const maxW = 0.06 + v * 0.42;
-      const u = (rnd() * 2 - 1) * maxW;
-      const x = 0.5 + u, y = 0.06 + v * 0.88;
-      const ang = Math.PI * 0.5 + Math.sign(u) * (0.5 + rnd() * 0.7);
-      const len = 6 + rnd() * 10;
-      const g = 140 + Math.floor(rnd() * 115);
-      ctx.strokeStyle = `rgba(${g},${g},${g},${0.55 + rnd() * 0.45})`;
-      ctx.lineWidth = 1.2 + rnd() * 1.8;
-      ctx.beginPath(); ctx.moveTo(x * size, y * size);
-      ctx.lineTo((x + Math.cos(ang) * len / size) * size, (y + Math.sin(ang) * len / size) * size);
+    // Conifer bough: drooping side branches with needle tufts, translucent gaps between layers.
+    const boughs = 7;
+    for (let b = 0; b < boughs; b++) {
+      const y0 = 0.08 + b * 0.125;
+      const dir = b % 2 === 0 ? 1 : -1;
+      const reach = 0.30 + b * 0.025;
+      // main branch stroke
+      ctx.strokeStyle = 'rgba(190,190,190,0.95)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(128, y0 * size);
+      ctx.quadraticCurveTo(128 + dir * reach * 0.55 * size, y0 * size + 4, 128 + dir * reach * size, (y0 + 0.075) * size);
       ctx.stroke();
+      // needle tufts along the bough
+      for (let i = 0; i < 240; i++) {
+        const t = Math.pow(rnd(), 0.8);
+        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.045;
+        const py = y0 + 0.075 * t + 0.02 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.03;
+        const ang = Math.PI * 0.5 + dir * (0.35 + rnd() * 0.9);
+        const len = 0.018 + rnd() * 0.035;
+        const g = 150 + Math.floor(rnd() * 105);
+        ctx.strokeStyle = `rgba(${g},${g},${g},${0.5 + rnd() * 0.5})`;
+        ctx.lineWidth = 0.9 + rnd() * 1.3;
+        ctx.beginPath(); ctx.moveTo(px * size, py * size);
+        ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
+        ctx.stroke();
+      }
     }
   } else {
-    // Broadleaf cluster: overlapping leaf ellipses inside a soft blob.
-    for (let i = 0; i < 1100; i++) {
-      const r = Math.pow(rnd(), 0.62) * 0.43;
-      const a = rnd() * Math.PI * 2;
-      const x = 0.5 + Math.cos(a) * r, y = 0.5 + Math.sin(a) * r * 0.92;
-      const ang = rnd() * Math.PI;
-      const g = 120 + Math.floor(rnd() * 135);
-      ctx.fillStyle = `rgba(${g},${g},${g},${0.6 + rnd() * 0.4})`;
-      ctx.beginPath();
-      ctx.ellipse(x * size, y * size, 5 + rnd() * 6, 2.2 + rnd() * 2.4, ang, 0, Math.PI * 2);
-      ctx.fill();
+    // Broadleaf cluster: distinct leaf clumps around the crown.
+    for (let c = 0; c < 9; c++) {
+      const ca = rnd() * Math.PI * 2, cr = Math.pow(rnd(), 0.6) * 0.30;
+      const cx = 0.5 + Math.cos(ca) * cr, cy = 0.5 + Math.sin(ca) * cr * 0.9;
+      for (let i = 0; i < 150; i++) {
+        const r = Math.pow(rnd(), 0.6) * 0.16;
+        const a = rnd() * Math.PI * 2;
+        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.9;
+        const ang = rnd() * Math.PI;
+        const g = 130 + Math.floor(rnd() * 120);
+        ctx.fillStyle = `rgba(${g},${g},${g},${0.7 + rnd() * 0.3})`;
+        ctx.beginPath();
+        ctx.ellipse(x * size, y * size, 4 + rnd() * 5, 1.8 + rnd() * 2.0, ang, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   const tex = gl.createTexture();
@@ -1179,6 +1251,8 @@ function ensureTargets(w, h) {
     gl.deleteTexture(renderTargets.bloom2A); gl.deleteTexture(renderTargets.bloom2B);
     gl.deleteTexture(renderTargets.reflTex); gl.deleteTexture(renderTargets.reflDepth);
     gl.deleteTexture(renderTargets.ldrTex); gl.deleteFramebuffer(renderTargets.ldrFBO);
+    gl.deleteTexture(renderTargets.aoA); gl.deleteTexture(renderTargets.aoB);
+    gl.deleteFramebuffer(renderTargets.aoAFBO); gl.deleteFramebuffer(renderTargets.aoBFBO);
     gl.deleteFramebuffer(renderTargets.reflFBO);
     gl.deleteFramebuffer(renderTargets.sceneFBO); gl.deleteFramebuffer(renderTargets.brightFBO);
     gl.deleteFramebuffer(renderTargets.blurAFBO); gl.deleteFramebuffer(renderTargets.blurBFBO);
@@ -1194,6 +1268,10 @@ function ensureTargets(w, h) {
   const reflFBO = framebuffer(reflTex, reflDepth);
   const ldrTex = texture2D(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const ldrFBO = framebuffer(ldrTex, null);
+  const aoA = texture2D(hw, hh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  const aoB = texture2D(hw, hh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  const aoAFBO = framebuffer(aoA, null);
+  const aoBFBO = framebuffer(aoB, null);
   const bloomA = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloomB = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloom2A = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
@@ -1203,7 +1281,7 @@ function ensureTargets(w, h) {
   const blurBFBO = framebuffer(bloomB, null);
   const blur2AFBO = framebuffer(bloom2A, null);
   const blur2BFBO = framebuffer(bloom2B, null);
-  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, reflTex, reflDepth, reflFBO, ldrTex, ldrFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
+  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, reflTex, reflDepth, reflFBO, ldrTex, ldrFBO, aoA, aoB, aoAFBO, aoBFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1580,6 +1658,32 @@ function render(time) {
     gl.disable(gl.BLEND);
   }
 
+  // ---- 2.5 SSAO pass + bilateral-ish blur at half res --------------------------------
+  gl.disable(gl.DEPTH_TEST);
+  gl.bindVertexArray(emptyVAO);
+  if (!location.search.includes('noao')) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.aoAFBO);
+    gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+    gl.useProgram(progAO.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneDepth);
+    gl.uniform1i(progAO.u.uDepth, 0);
+    gl.uniformMatrix4fv(progAO.u.uInvViewProj, false, M4.invert(viewProj));
+    gl.uniformMatrix4fv(progAO.u.uViewProj, false, viewProj);
+    gl.uniform3fv(progAO.u.uCamPos, cam.pos);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const blurAO = (src, fbo, dx, dy) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+      gl.useProgram(progBlur.p);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src);
+      gl.uniform1i(progBlur.u.uTex, 0);
+      gl.uniform2f(progBlur.u.uDir, dx / renderTargets.hw, dy / renderTargets.hh);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    blurAO(renderTargets.aoA, renderTargets.aoBFBO, 1.4, 0);
+    blurAO(renderTargets.aoB, renderTargets.aoAFBO, 0, 1.4);
+  }
+
   // ---- 3. Bloom -------------------------------------------------------------------------
   gl.disable(gl.DEPTH_TEST);
   gl.bindVertexArray(emptyVAO);
@@ -1651,6 +1755,8 @@ function render(time) {
   gl.uniform1i(progComposite.u.uBloomB, 2);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneDepth);
   gl.uniform1i(progComposite.u.uDepth, 3);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, renderTargets.aoA);
+  gl.uniform1i(progComposite.u.uAO, 4);
   gl.uniform1f(progComposite.u.uExposure, exposure * 0.9);
   gl.uniform1f(progComposite.u.uTime, time / 1000);
   gl.uniform1f(progComposite.u.uSunVis, sunVis);
