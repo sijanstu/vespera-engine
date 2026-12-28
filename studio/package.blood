@@ -1,0 +1,17 @@
+Package {
+    name: "studio"
+    version: "0.1.0"
+    entry: "studio.main"
+    deps: [
+        Dep { name: "math" }
+        Dep { name: "ecs" }
+        Dep { name: "sim" }
+        Dep { name: "physics" }
+        Dep { name: "particles" }
+        Dep { name: "render" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

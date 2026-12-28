@@ -1,0 +1,84 @@
+namespace studio
+
+/// Paints a `render.Frame` into Blood's native `ui.canvas.Ctx` with Gouraud vertex colours.
+pub fn rgb(c: u32, alpha: f32) -> ui.Color {
+    let r: u8 = ((c >> 16u32) & 255u32).to_u8()
+    let g: u8 = ((c >> 8u32) & 255u32).to_u8()
+    let b: u8 = (c & 255u32).to_u8()
+    ui.Color.srgb(r, g, b, alpha)
+}
+
+fn pt(p: render.Point) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x, p.y) }
+
+pub fn paint_background(mut c: ui.canvas.Ctx, w: f32, h: f32, t: f32) {
+    // Smooth twilight gradient from layered horizontal bands.
+    let bands: u64 = 22u64
+    for i in 0..bands {
+        let f0: f32 = i.to_f32() / bands.to_f32()
+        let f1: f32 = (i + 1u64).to_f32() / bands.to_f32()
+        let col: ui.Color = ui.Color.mix_srgb(rgb(0x1a2340u32, 1.0), rgb(0x05070eu32, 1.0), f0 * f0)
+        c.tri_solid(ui.canvas.Pt.new(0.0, h * f0), ui.canvas.Pt.new(w, h * f0), ui.canvas.Pt.new(0.0, h * f1), col, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(w, h * f0), ui.canvas.Pt.new(w, h * f1), ui.canvas.Pt.new(0.0, h * f1), col, 0u32)
+    }
+
+    // Star motes drifting across the sky, deterministic from their index.
+    for i in 0..90u64 {
+        let x: f32 = (math.hash_u64(i * 7919u64) % 10000u64).to_f32() / 10000.0 * w
+        let y: f32 = (math.hash_u64(i * 104729u64) % 10000u64).to_f32() / 10000.0 * h * 0.72
+        let a: f32 = 0.08 + 0.14 * std.f32.abs(std.f32.sin(t * 0.7 + i.to_f32()))
+        let r: f32 = if i % 7u64 == 0u64 { 1.6 } else { 0.9 }
+        c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + r, y), ui.canvas.StrokeStyle.plain(rgb(0xbcd0ffu32, a)))
+    }
+
+    // Subtle celestial rings behind the observatory.
+    let cx: f32 = w * 0.5
+    let cy: f32 = h * 0.40
+    c.ring(ui.canvas.Pt.new(cx, cy), 260.0, 0.0, 6.2831853, 0.0,
+        ui.canvas.StrokeStyle { width: 1.2, ink: rgb(0xf2b65cu32, 0.10), drift: ui.canvas.Drift.Breathe { period_ns: 6_000_000_000u64, low: 0.4 }, ..ui.canvas.StrokeStyle.plain(rgb(0xf2b65cu32, 0.10)) })
+    c.ring(ui.canvas.Pt.new(cx, cy), 340.0, 0.0, 6.2831853, 0.0,
+        ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x7ce0e0u32, 0.09), drift: ui.canvas.Drift.Spin { rad_per_s: 0.08 }, ..ui.canvas.StrokeStyle.plain(rgb(0x7ce0e0u32, 0.09)) })
+}
+
+pub fn paint_vignette(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    let edge: ui.Color = rgb(0x03040au32, 0.55)
+    c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w * 0.28, 0.0), ui.canvas.Pt.new(0.0, h * 0.32), edge, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(w, 0.0), ui.canvas.Pt.new(w * 0.72, 0.0), ui.canvas.Pt.new(w, h * 0.32), edge, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(0.0, h), ui.canvas.Pt.new(w * 0.28, h), ui.canvas.Pt.new(0.0, h * 0.68), edge, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(w, h), ui.canvas.Pt.new(w * 0.72, h), ui.canvas.Pt.new(w, h * 0.68), edge, 0u32)
+}
+
+/// Draws uppercase text with the built-in 5x7 vector font (canvas HUD, no system font needed).
+pub fn text(mut c: ui.canvas.Ctx, text: str, x: f32, y: f32, size: f32, color: ui.Color) {
+    let px: f32 = size / 7.0
+    let advance: f32 = px * 6.0
+    let st = ui.canvas.StrokeStyle { width: px * 0.85, ink: color, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(color) }
+    for i in 0..text.len() {
+        let rows: u64 = render.glyph_rows(text.byte(i))
+        let bx: f32 = x + i.to_f32() * advance
+        for r in 0..7u64 {
+            let col: u64 = 0u64
+            while col < 5u64 {
+                if render.glyph_bit(rows, col, r) {
+                    let start: u64 = col
+                    let end: u64 = col
+                    while end < 5u64 && render.glyph_bit(rows, end, r) { end = end + 1u64 }
+                    c.line(ui.canvas.Pt.new(bx + start.to_f32() * px, y + r.to_f32() * px),
+                           ui.canvas.Pt.new(bx + end.to_f32() * px, y + r.to_f32() * px), st)
+                    col = end
+                } else {
+                    col = col + 1u64
+                }
+            }
+        }
+    }
+}
+
+pub fn paint_frame(mut c: ui.canvas.Ctx, f: render.Frame) {
+    for t in f.tris {
+        c.tri(pt(t.a), pt(t.b), pt(t.c), rgb(t.ca, t.alpha), rgb(t.cb, t.alpha), rgb(t.cc, t.alpha), 0u32)
+    }
+    for l in f.lines {
+        let st = ui.canvas.StrokeStyle { width: l.width, ink: rgb(l.color, l.alpha), caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(rgb(l.color, l.alpha)) }
+        c.line(pt(l.a), pt(l.b), st)
+    }
+}
