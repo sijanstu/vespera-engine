@@ -140,6 +140,17 @@ vec3 skyColor(vec3 d) {
 }
 `;
 
+const GLSL_CLOUD_SHADOW = `
+float cloudShadow(vec3 p) {
+  if (uClouds < 0.02) return 1.0;
+  float t = (420.0 - p.y) / max(uSunDir.y, 0.18);
+  vec2 cp = p.xz + uSunDir.xz * t;
+  vec2 uv = cp * 0.0016 + vec2(uTime * 0.004, uTime * 0.0015);
+  float n = fbm(uv + 3.7);
+  return 1.0 - smoothstep(0.42, 0.66, n) * 0.55 * smoothstep(0.05, 0.3, uClouds);
+}
+`;
+
 const GLSL_PBR = `
 uniform vec3 uCamPos;
 uniform float uExposure;
@@ -154,7 +165,7 @@ vec3 pbrLight(vec3 albedo, float rough, vec3 N, vec3 V, vec3 L, vec3 lightCol, f
   float glv = 1.0 / (max(dot(N, L), 0.0) * (1.0 - k) + k + 1e-5);
   vec3 spec = vec3(0.04) * d * gv * glv / (4.0 * max(ndl, 0.001) + 1e-4) * ndl;
   vec3 direct = (albedo / 3.14159 + spec) * lightCol * ndl * shadow;
-  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.30;
+  vec3 amb = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5) * albedo * 0.26;
   return direct + amb;
 }
 `;
@@ -203,13 +214,14 @@ precision highp float;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
 out vec4 o;
-uniform sampler2D uShadow, uHeightTex;
+uniform sampler2D uShadow, uHeightTex, uDetail;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
 uniform float uFogDensity, uFogHeight;
 ${GLSL_NOISE}
 ${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
 ${GLSL_PBR}
 float shadowFactor(vec4 sp, vec3 N, vec3 L){
   vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
@@ -263,10 +275,17 @@ void main(){
   albedo *= (1.0 - wet * 0.35);
   rough = mix(rough, 0.35, wet * 0.6);
 
-  // Micro normal perturbation from the grain.
-  N = normalize(N + vec3(grain, 0.0, -grain) * (0.06 + 0.07 * wSand + 0.05 * wRock));
+  // Tiled procedural detail: two scales of height/normal grain break up flat faces.
+  vec4 dA = texture(uDetail, vPos.xz * 0.085);
+  vec4 dB = texture(uDetail, vPos.xz * 0.37 + 0.37);
+  vec2 dn = (dA.xy * 2.0 - 1.0) * 0.9 + (dB.xy * 2.0 - 1.0) * 0.55;
+  float detA = mix(1.0, 0.70 + 0.60 * dA.a, 0.55) * mix(1.0, 0.76 + 0.48 * dB.a, 0.45);
+  albedo *= detA;
 
-  float sh = shadowFactor(vShadow, N, uSunDir);
+  // Micro normal perturbation from detail map and grain.
+  N = normalize(N + vec3(dn.x, 0.0, dn.y) * (0.24 + 0.16 * wRock + 0.10 * wSand) + vec3(grain, 0.0, -grain) * 0.05);
+
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
 
   // Height + distance fog with sun in-scattering.
@@ -333,11 +352,12 @@ in vec3 vPos, vNormal;
 in vec4 vShadow;
 in float vMat, vVar, vLocalY;
 out vec4 o;
-uniform sampler2D uShadow;
+uniform sampler2D uShadow, uDetail;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
 uniform float uSnowLine, uFogDensity, uFogHeight, uWaterLevel;
 ${GLSL_NOISE}
 ${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
 ${GLSL_PBR}
 float shadowFactor(vec4 sp, vec3 N, vec3 L){
   vec3 proj = sp.xyz / sp.w * 0.5 + 0.5;
@@ -369,13 +389,22 @@ void main(){
     albedo = growGrass(uGrassCol, vVar, vLocalY);
     rough = 0.95;
   }
+  // Procedural detail texture adds surface grain to rocks and foliage.
+  vec3 dTex = texture(uDetail, vPos.xz * 0.30 + vPos.y * 0.17).xyz * 2.0 - 1.0;
+  float dGrain = texture(uDetail, vPos.xz * 0.9 + vPos.y * 0.4).a;
+  if (vMat > 1.5 && vMat < 3.5) {
+    albedo *= 0.76 + 0.48 * dGrain;
+    N = normalize(N + dTex * 0.55);
+  } else if (vMat > 0.5 && vMat < 1.5) {
+    albedo *= 0.80 + 0.40 * dGrain;
+  }
   // Snow settles on upward faces above the snow line.
   float snowW = smoothstep(uSnowLine - 6.0, uSnowLine + 2.0, vPos.y) * smoothstep(0.15, 0.55, N.y);
   if (vMat < 0.5) snowW = 0.0;
   albedo = mix(albedo, uSnowCol * 0.95, snowW * 0.85);
   rough = mix(rough, 0.5, snowW * 0.8);
 
-  float sh = shadowFactor(vShadow, N, uSunDir);
+  float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos);
   vec3 col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
@@ -403,7 +432,8 @@ const FS_WATER = `#version 300 es
 precision highp float;
 in vec3 vPos;
 out vec4 o;
-uniform sampler2D uHeightTex, uShadow;
+uniform sampler2D uHeightTex, uShadow, uReflTex;
+uniform mat4 uReflVP;
 uniform float uSize, uWaterLevel, uFogDensity, uFogHeight;
 uniform vec3 uWaterCol, uCamPos, uSkyAmb;
 ${GLSL_NOISE}
@@ -424,15 +454,25 @@ void main(){
   float ground = mix(uWaterLevel - 40.0, texture(uHeightTex, clamp(huv, 0.001, 0.999)).r, inside);
   float depth = max(uWaterLevel - ground, 0.0);
 
+  float dcam = length(vPos - uCamPos);
   vec3 R = reflect(-V, N);
   R.y = max(R.y, 0.02);
   vec3 refl = skyColor(R);
+  // Planar reflection of the real scene (mirrored half-res pass), distorted by waves.
+  vec4 rp = uReflVP * vec4(vPos.x, uWaterLevel, vPos.z, 1.0);
+  vec2 ruv = rp.xy / max(abs(rp.w), 0.001) * 0.5 + 0.5;
+  float distort = 0.05 / (1.0 + dcam * 0.012);
+  vec2 suv = clamp(ruv + N.xz * distort, 0.002, 0.998);
+  float rvalid = step(0.0, rp.w) * smoothstep(0.0, 0.07, ruv.x) * smoothstep(1.0, 0.93, ruv.x)
+               * smoothstep(0.0, 0.06, ruv.y) * smoothstep(1.0, 0.94, ruv.y);
+  vec3 sceneRefl = texture(uReflTex, suv).rgb;
+  refl = mix(refl, sceneRefl, rvalid * 0.88);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
 
   // Sun specular streak (GGX-ish tight lobe).
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(N, H), 0.0);
-  float spec = pow(ndh, 900.0) * 22.0 + pow(ndh, 120.0) * 0.6;
+  float spec = pow(ndh, 900.0) * 16.0 + pow(ndh, 180.0) * 0.18;
 
   vec3 shallow = uWaterCol * 1.35 + vec3(0.02, 0.075, 0.07);
   vec3 deep = uWaterCol * 0.35 + vec3(0.008, 0.028, 0.038);
@@ -445,7 +485,7 @@ void main(){
   float foam = foamLine * smoothstep(0.62, 0.95, vnoise(vPos.xz * 1.6 + uTime * 0.4)) * 0.28;
   col = mix(col, vec3(0.80, 0.86, 0.88) * (uSunColor * 0.35 + 0.45), foam);
 
-  float dist = length(vPos - uCamPos);
+  float dist = dcam;
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
@@ -483,7 +523,8 @@ const FS_COMPOSITE = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 o;
 uniform sampler2D uScene, uBloomA, uBloomB;
-uniform float uExposure, uTime;
+uniform float uExposure, uTime, uSunVis;
+uniform vec2 uSunPos;
 vec3 aces(vec3 x){
   const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -492,6 +533,20 @@ float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx
 void main(){
   vec3 col = texture(uScene, vUv).rgb;
   col += texture(uBloomA, vUv).rgb * 0.28 + texture(uBloomB, vUv).rgb * 0.22;
+  // Screen-space sun shafts: radial march of the bright pass toward the sun.
+  if (uSunVis > 0.001) {
+    vec2 stepDir = (uSunPos - vUv) / 10.0;
+    vec2 uv = vUv;
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 10; i++) {
+      uv += stepDir;
+      float wgt = 1.0 - float(i) / 10.0;
+      acc += texture(uBloomA, clamp(uv, 0.002, 0.998)).rgb * wgt;
+      wsum += wgt;
+    }
+    col += (acc / wsum) * uSunVis * 0.32;
+  }
   col = aces(col * uExposure);
   // Gentle filmic grade: cool shadows, warm highlights.
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -524,6 +579,57 @@ const emptyVAO = gl.createVertexArray();
 // World loading (Blood WASM brain)
 // ---------------------------------------------------------------------------------------------
 const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN'];
+
+// Tileable procedural detail map (normal in RGB, height in A) generated once on the CPU.
+let detailTex = null;
+function makeDetailTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (x, y) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0; h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const hgt = new Float32Array(size * size);
+  const oct = [[4, 0.55], [8, 0.28], [16, 0.17]];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    let v = 0;
+    for (const [freq, amp] of oct) {
+      const fx = x / size * freq, fy = y / size * freq;
+      const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const a = hash(x0 % freq, y0 % freq), b = hash((x0 + 1) % freq, y0 % freq);
+      const c = hash(x0 % freq, (y0 + 1) % freq), d = hash((x0 + 1) % freq, (y0 + 1) % freq);
+      v += amp * ((a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy);
+    }
+    hgt[y * size + x] = v;
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const l = hgt[y * size + ((x - 1 + size) % size)], r = hgt[y * size + ((x + 1) % size)];
+    const u = hgt[((y - 1 + size) % size) * size + x], dn = hgt[((y + 1) % size) * size + x];
+    const nx = (l - r) * 4.5, ny = (u - dn) * 4.5, nz = 1.0, nl = Math.hypot(nx, ny, nz) || 1;
+    const i = (y * size + x) * 4;
+    data[i] = Math.round((nx / nl * 0.5 + 0.5) * 255);
+    data[i + 1] = Math.round((ny / nl * 0.5 + 0.5) * 255);
+    data[i + 2] = Math.round((nz / nl * 0.5 + 0.5) * 255);
+    data[i + 3] = Math.round(Math.min(1, Math.max(0, hgt[y * size + x])) * 255);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  return tex;
+}
+function cloudShadowAt(p) {
+  const t = (420 - p[1]) / Math.max(sunDir[1], 0.18);
+  const cx = p[0] + sunDir[0] * t, cz = p[2] + sunDir[2] * t;
+  const u = cx * 0.0016 + performance.now() / 1000 * 0.004, v = cz * 0.0016 + 3.7;
+  let n = 0, a = 0.5, fx = u, fy = v;
+  for (let i = 0; i < 4; i++) {
+    n += a * ((Math.sin(fx * 12.9898 + fy * 78.233) * 43758.5453) % 1 * 0.5 + 0.5);
+    fx *= 2.03; fy *= 2.03; a *= 0.5;
+  }
+  return n;
+}
 const GRID = 257;
 let wasm = null;
 let world = null; // { heights, store, info, instances }
@@ -761,6 +867,8 @@ function ensureTargets(w, h) {
     gl.deleteTexture(renderTargets.sceneColor); gl.deleteTexture(renderTargets.sceneDepth);
     gl.deleteTexture(renderTargets.bloomA); gl.deleteTexture(renderTargets.bloomB);
     gl.deleteTexture(renderTargets.bloom2A); gl.deleteTexture(renderTargets.bloom2B);
+    gl.deleteTexture(renderTargets.reflTex); gl.deleteTexture(renderTargets.reflDepth);
+    gl.deleteFramebuffer(renderTargets.reflFBO);
     gl.deleteFramebuffer(renderTargets.sceneFBO); gl.deleteFramebuffer(renderTargets.brightFBO);
     gl.deleteFramebuffer(renderTargets.blurAFBO); gl.deleteFramebuffer(renderTargets.blurBFBO);
     gl.deleteFramebuffer(renderTargets.blur2AFBO); gl.deleteFramebuffer(renderTargets.blur2BFBO);
@@ -769,6 +877,9 @@ function ensureTargets(w, h) {
   const sceneDepth = texture2D(w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const sceneFBO = framebuffer(sceneColor, sceneDepth);
   const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
+  const reflTex = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+  const reflDepth = texture2D(hw, hh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+  const reflFBO = framebuffer(reflTex, reflDepth);
   const qw = Math.max(1, w >> 2), qh = Math.max(1, h >> 2);
   const bloomA = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloomB = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
@@ -779,7 +890,7 @@ function ensureTargets(w, h) {
   const blurBFBO = framebuffer(bloomB, null);
   const blur2AFBO = framebuffer(bloom2A, null);
   const blur2BFBO = framebuffer(bloom2B, null);
-  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
+  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, reflTex, reflDepth, reflFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,7 +921,7 @@ function updateAtmosphere() {
   const ev = Math.sin(elev);
   const day = smoothstep(0.02, 0.38, ev);
   const night = 1 - smoothstep(-0.02, 0.08, ev);
-  const dayZen = [0.055, 0.17, 0.46], dayHor = [0.66, 0.76, 0.88];
+  const dayZen = [0.04, 0.135, 0.40], dayHor = [0.58, 0.70, 0.86];
   const setZen = [0.14, 0.18, 0.40], setHor = [1.02, 0.50, 0.24];
   zenith = lerp3(setZen, dayZen, day);
   horizon = lerp3(setHor, dayHor, day);
@@ -952,6 +1063,15 @@ function setAtmosphereUniforms(u) {
 
 let scene = null;
 
+function matVec4(m, v) {
+  return [
+    m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * v[3],
+    m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13] * v[3],
+    m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14] * v[3],
+    m[3] * v[0] + m[7] * v[1] + m[11] * v[2] + m[15] * v[3],
+  ];
+}
+
 function render(time) {
   const w = renderTargets.w, h = renderTargets.h;
   const aspect = w / h;
@@ -962,8 +1082,77 @@ function render(time) {
   const viewProj = M4.mul(proj, view);
   const info = world.info;
   const size = info[0];
+  const right = V3.norm(V3.cross(fwd, [0, 1, 0]));
+  const up = V3.cross(right, fwd);
+  const tanHalf = Math.tan(cam.fov / 2);
 
   computeShadow(cam.pos);
+
+  const drawSky = (f, r, u, asp, eye) => {
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+    gl.useProgram(progSky.p);
+    setAtmosphereUniforms(progSky.u);
+    gl.uniform3fv(progSky.u.uCamPos, eye);
+    gl.uniform3fv(progSky.u.uFwd, f);
+    gl.uniform3fv(progSky.u.uRight, r);
+    gl.uniform3fv(progSky.u.uUp, u);
+    gl.uniform1f(progSky.u.uTanHalf, tanHalf);
+    gl.uniform1f(progSky.u.uAspect, asp);
+    gl.uniform1f(progSky.u.uExposure, 1.0);
+    gl.bindVertexArray(emptyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+  };
+
+  const drawTerrain = (vp) => {
+    gl.useProgram(progTerrain.p);
+    setAtmosphereUniforms(progTerrain.u);
+    gl.uniformMatrix4fv(progTerrain.u.uViewProj, false, vp);
+    gl.uniformMatrix4fv(progTerrain.u.uLightVP, false, shadowVP);
+    gl.uniform3fv(progTerrain.u.uGrass, info.slice(13, 16));
+    gl.uniform3fv(progTerrain.u.uRock, info.slice(16, 19));
+    gl.uniform3fv(progTerrain.u.uSand, info.slice(19, 22));
+    gl.uniform3fv(progTerrain.u.uSnow, info.slice(22, 25));
+    gl.uniform3fv(progTerrain.u.uWaterCol, info.slice(25, 28));
+    gl.uniform1f(progTerrain.u.uWaterLevel, info[1]);
+    gl.uniform1f(progTerrain.u.uSnowLine, info[2]);
+    gl.uniform1f(progTerrain.u.uRockSlope, info[3]);
+    gl.uniform1f(progTerrain.u.uSize, size);
+    gl.uniform1f(progTerrain.u.uFogDensity, info[10]);
+    gl.uniform1f(progTerrain.u.uFogHeight, info[11]);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(progTerrain.u.uShadow, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, heightTex);
+    gl.uniform1i(progTerrain.u.uHeightTex, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, detailTex);
+    gl.uniform1i(progTerrain.u.uDetail, 2);
+    gl.bindVertexArray(scene.terrain.vao);
+    gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
+  };
+
+  const drawProps = (vp, skipGrass) => {
+    gl.useProgram(progProps.p);
+    setAtmosphereUniforms(progProps.u);
+    gl.uniformMatrix4fv(progProps.u.uViewProj, false, vp);
+    gl.uniformMatrix4fv(progProps.u.uLightVP, false, shadowVP);
+    gl.uniform3fv(progProps.u.uTreeCol, info.slice(28, 31));
+    gl.uniform3fv(progProps.u.uRockCol, info.slice(16, 19));
+    gl.uniform3fv(progProps.u.uGrassCol, info.slice(13, 16));
+    gl.uniform3fv(progProps.u.uSnowCol, info.slice(22, 25));
+    gl.uniform1f(progProps.u.uSnowLine, info[2]);
+    gl.uniform1f(progProps.u.uFogDensity, info[10]);
+    gl.uniform1f(progProps.u.uFogHeight, info[11]);
+    gl.uniform1f(progProps.u.uWaterLevel, info[1]);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(progProps.u.uShadow, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, detailTex);
+    gl.uniform1i(progProps.u.uDetail, 1);
+    for (const b of scene.props) {
+      if (skipGrass && b.kind === 4) continue;
+      gl.bindVertexArray(b.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, b.verts, b.instances);
+    }
+  };
 
   // ---- 1. Shadow depth pass -------------------------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
@@ -985,126 +1174,100 @@ function render(time) {
   gl.colorMask(true, true, true, true);
   gl.bindVertexArray(null);
 
+  // ---- 1.5 Planar reflection pass (mirrored across the water plane, half res) -----------
+  const wl = info[1];
+  const reflEye = [cam.pos[0], 2 * wl - cam.pos[1], cam.pos[2]];
+  const reflTarget = [target[0], 2 * wl - target[1], target[2]];
+  const reflView = M4.lookAt(reflEye, reflTarget, [0, 1, 0]);
+  const reflVP = M4.mul(proj, reflView);
+  const drawReflection = () => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.reflFBO);
+    gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const rf = V3.norm(V3.sub(reflTarget, reflEye));
+    const rr = V3.norm(V3.cross(rf, [0, 1, 0]));
+    const ru = V3.cross(rr, rf);
+    drawSky(rf, rr, ru, renderTargets.hw / renderTargets.hh, reflEye);
+    drawTerrain(reflVP);
+    drawProps(reflVP, true);
+  };
+
+  if (!location.search.includes('noreflect')) drawReflection();
+
   // ---- 2. Scene pass --------------------------------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.sceneFBO);
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  // Sky (fullscreen, no depth)
-  gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
-  gl.useProgram(progSky.p);
-  setAtmosphereUniforms(progSky.u);
-  const right = V3.norm(V3.cross(fwd, [0, 1, 0]));
-  const up = V3.cross(right, fwd);
-  gl.uniform3fv(progSky.u.uFwd, fwd);
-  gl.uniform3fv(progSky.u.uRight, right);
-  gl.uniform3fv(progSky.u.uUp, up);
-  gl.uniform1f(progSky.u.uTanHalf, Math.tan(cam.fov / 2));
-  gl.uniform1f(progSky.u.uAspect, aspect);
-  gl.uniform1f(progSky.u.uExposure, 1.0);
-  gl.bindVertexArray(emptyVAO);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-  // Opaque scene
-  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
-
-  // Terrain
-  gl.useProgram(progTerrain.p);
-  setAtmosphereUniforms(progTerrain.u);
-  gl.uniformMatrix4fv(progTerrain.u.uViewProj, false, viewProj);
-  gl.uniformMatrix4fv(progTerrain.u.uLightVP, false, shadowVP);
-  gl.uniform3fv(progTerrain.u.uGrass, info.slice(13, 16));
-  gl.uniform3fv(progTerrain.u.uRock, info.slice(16, 19));
-  gl.uniform3fv(progTerrain.u.uSand, info.slice(19, 22));
-  gl.uniform3fv(progTerrain.u.uSnow, info.slice(22, 25));
-  gl.uniform3fv(progTerrain.u.uWaterCol, info.slice(25, 28));
-  gl.uniform1f(progTerrain.u.uWaterLevel, info[1]);
-  gl.uniform1f(progTerrain.u.uSnowLine, info[2]);
-  gl.uniform1f(progTerrain.u.uRockSlope, info[3]);
-  gl.uniform1f(progTerrain.u.uSize, size);
-  gl.uniform1f(progTerrain.u.uFogDensity, info[10]);
-  gl.uniform1f(progTerrain.u.uFogHeight, info[11]);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-  gl.uniform1i(progTerrain.u.uShadow, 0);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, heightTex);
-  gl.uniform1i(progTerrain.u.uHeightTex, 1);
-  gl.bindVertexArray(scene.terrain.vao);
-  gl.drawElements(gl.TRIANGLES, scene.terrain.count, gl.UNSIGNED_INT, 0);
-
-  // Props (instanced)
-  gl.useProgram(progProps.p);
-  setAtmosphereUniforms(progProps.u);
-  gl.uniformMatrix4fv(progProps.u.uViewProj, false, viewProj);
-  gl.uniformMatrix4fv(progProps.u.uLightVP, false, shadowVP);
-  gl.uniform3fv(progProps.u.uTreeCol, info.slice(28, 31));
-  gl.uniform3fv(progProps.u.uRockCol, info.slice(16, 19));
-  gl.uniform3fv(progProps.u.uGrassCol, info.slice(13, 16));
-  gl.uniform3fv(progProps.u.uSnowCol, info.slice(22, 25));
-  gl.uniform1f(progProps.u.uSnowLine, info[2]);
-  gl.uniform1f(progProps.u.uFogDensity, info[10]);
-  gl.uniform1f(progProps.u.uFogHeight, info[11]);
-  gl.uniform1f(progProps.u.uWaterLevel, info[1]);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-  gl.uniform1i(progProps.u.uShadow, 0);
-  for (const b of scene.props) {
-    gl.bindVertexArray(b.vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, b.verts, b.instances);
-  }
+  drawSky(fwd, right, up, aspect, cam.pos);
+  drawTerrain(viewProj);
+  drawProps(viewProj, false);
 
   // Water (transparent pass last)
   if (!location.search.includes('nowater')) {
-  gl.enable(gl.BLEND);
-  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  gl.depthMask(false);
-  gl.useProgram(progWater.p);
-  setAtmosphereUniforms(progWater.u);
-  gl.uniformMatrix4fv(progWater.u.uViewProj, false, viewProj);
-  gl.uniform1f(progWater.u.uSize, size);
-  gl.uniform1f(progWater.u.uWaterLevel, info[1]);
-  gl.uniform1f(progWater.u.uFogDensity, info[10]);
-  gl.uniform1f(progWater.u.uFogHeight, info[11]);
-  gl.uniform3fv(progWater.u.uWaterCol, info.slice(25, 28));
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
-  gl.uniform1i(progWater.u.uHeightTex, 0);
-  gl.bindVertexArray(scene.water.vao);
-  gl.drawElements(gl.TRIANGLES, scene.water.count, gl.UNSIGNED_INT, 0);
-  gl.depthMask(true);
-  gl.disable(gl.BLEND);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(progWater.p);
+    setAtmosphereUniforms(progWater.u);
+    gl.uniformMatrix4fv(progWater.u.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(progWater.u.uReflVP, false, reflVP);
+    gl.uniform1f(progWater.u.uSize, size);
+    gl.uniform1f(progWater.u.uWaterLevel, info[1]);
+    gl.uniform1f(progWater.u.uFogDensity, info[10]);
+    gl.uniform1f(progWater.u.uFogHeight, info[11]);
+    gl.uniform3fv(progWater.u.uWaterCol, info.slice(25, 28));
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
+    gl.uniform1i(progWater.u.uHeightTex, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.reflTex);
+    gl.uniform1i(progWater.u.uReflTex, 1);
+    gl.bindVertexArray(scene.water.vao);
+    gl.drawElements(gl.TRIANGLES, scene.water.count, gl.UNSIGNED_INT, 0);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
   // ---- 3. Bloom -------------------------------------------------------------------------
   gl.disable(gl.DEPTH_TEST);
   gl.bindVertexArray(emptyVAO);
-  // Bright pass -> half res A
   gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.brightFBO);
   gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
   gl.useProgram(progBright.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneColor);
   gl.uniform1i(progBright.u.uTex, 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  // Blur H then V at half res
-  const blurPass = (src, dst, fbo, w, h, dx, dy) => {
+  const blurPass = (src, fbo, ww, hh, dx, dy) => {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, w, h);
+    gl.viewport(0, 0, ww, hh);
     gl.useProgram(progBlur.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src);
     gl.uniform1i(progBlur.u.uTex, 0);
-    gl.uniform2f(progBlur.u.uDir, dx / w, dy / h);
+    gl.uniform2f(progBlur.u.uDir, dx / ww, dy / hh);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
-  blurPass(renderTargets.bloomA, renderTargets.bloomB, renderTargets.blurBFBO, renderTargets.hw, renderTargets.hh, 1.2, 0);
-  blurPass(renderTargets.bloomB, renderTargets.bloomA, renderTargets.blurAFBO, renderTargets.hw, renderTargets.hh, 0, 1.2);
-  // Copy half-res A -> quarter res A by blurring with larger step (downsample)
-  blurPass(renderTargets.bloomA, renderTargets.bloom2A, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 1.6, 0);
-  blurPass(renderTargets.bloom2A, renderTargets.bloom2B, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 1.6);
-  blurPass(renderTargets.bloom2B, renderTargets.bloom2A, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 2.4, 0);
-  blurPass(renderTargets.bloom2A, renderTargets.bloom2B, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 2.4);
+  blurPass(renderTargets.bloomA, renderTargets.blurBFBO, renderTargets.hw, renderTargets.hh, 1.2, 0);
+  blurPass(renderTargets.bloomB, renderTargets.blurAFBO, renderTargets.hw, renderTargets.hh, 0, 1.2);
+  blurPass(renderTargets.bloomA, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 1.6, 0);
+  blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 1.6);
+  blurPass(renderTargets.bloom2B, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 2.4, 0);
+  blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 2.4);
 
   // ---- 4. Composite to canvas -----------------------------------------------------------
+  const sunWorld = [cam.pos[0] + sunDir[0] * 1000, cam.pos[1] + sunDir[1] * 1000, cam.pos[2] + sunDir[2] * 1000, 1];
+  const sc = matVec4(viewProj, sunWorld);
+  let sunVis = 0, sunSx = 0.5, sunSy = 0.5;
+  if (sc[3] > 0 && V3.dot(fwd, sunDir) > 0.05) {
+    const sx = sc[0] / sc[3] * 0.5 + 0.5, sy = sc[1] / sc[3] * 0.5 + 0.5;
+    const edge = smoothstep(-0.35, 0.05, sx) * smoothstep(1.35, 0.95, sx) * smoothstep(-0.35, 0.05, sy) * smoothstep(1.35, 0.95, sy);
+    sunVis = edge * smoothstep(0.0, 0.3, sunDir[1]) * (1.0 - info[12] * 0.5);
+    sunSx = sx; sunSy = sy;
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, w, h);
   gl.useProgram(progComposite.p);
+  gl.uniform2f(progComposite.u.uSunPos, sunSx, sunSy);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneColor);
   gl.uniform1i(progComposite.u.uScene, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.bloomA);
@@ -1113,6 +1276,7 @@ function render(time) {
   gl.uniform1i(progComposite.u.uBloomB, 2);
   gl.uniform1f(progComposite.u.uExposure, exposure * 0.9);
   gl.uniform1f(progComposite.u.uTime, time / 1000);
+  gl.uniform1f(progComposite.u.uSunVis, sunVis);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
 }
@@ -1157,6 +1321,7 @@ function rebuildScene(preset, seed) {
 const DEFAULT_SEEDS = [42, 3, 1, 1337];
 let seed = DEFAULT_SEEDS[0];
 let preset = 0;
+let resScale = 1.0;
 
 function wireHud() {
   const presetsEl = document.getElementById('presets');
@@ -1192,7 +1357,7 @@ function wireHud() {
 }
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.6);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2) * resScale;
   const w = Math.max(320, Math.floor(window.innerWidth * dpr));
   const h = Math.max(200, Math.floor(window.innerHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -1209,10 +1374,16 @@ function frame(now) {
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.5) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
+    // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
+    const prev = resScale;
+    if (fps < 54) resScale = Math.max(0.5, resScale * 0.90);
+    else if (fps > 75 && resScale < 1) resScale = Math.min(1, resScale * 1.06);
+    else if (fps > 105 && resScale < 1) resScale = Math.min(1, resScale * 1.10);
+    if (Math.abs(resScale - prev) > 0.005) resize();
     let tris = Math.round(scene.terrain.count / 3);
     for (const b of scene.props) tris += b.verts / 3 * b.instances;
     document.getElementById('stats').textContent =
-      `${Math.round(fps)} fps · ${(tris / 1000).toFixed(0)}k tris · ${world.count} props\n` +
+      `${Math.round(fps)} fps · ${Math.round(resScale * 100)}% res · ${(tris / 1000).toFixed(0)}k tris · ${world.count} props\n` +
       `Blood world ${world.info[0].toFixed(0)}m² · WASM ${GRID}² heightfield`;
   }
   requestAnimationFrame(frame);
@@ -1223,6 +1394,7 @@ async function start() {
   gl.getExtension('OES_texture_float_linear');
   await initWasm();
   propGeos = buildPropGeos();
+  detailTex = makeDetailTexture();
   resize();
   rebuildScene(0, seed);
   wireHud();
