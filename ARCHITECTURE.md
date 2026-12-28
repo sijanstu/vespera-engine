@@ -59,9 +59,14 @@ Why two cores:
 - **Shadows**: 4096² directional depth map snapped to texels, 3×3 PCF with slope-scaled bias.
 - **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
   shoreline foam, fog blend to horizon, spans the horizon.
-- **Post**: half-res bright pass, separable Gaussian bloom chain (2 levels), ACES filmic tonemap, cool-shadow /
-  warm-highlight grade, vignette, film grain.
-- **Performance**: ~250k triangles at 60 fps on an M3 Pro in-browser; world regeneration ≈ 16 ms in Blood WASM.
+- **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a half-res
+  target; water samples it projectively, distorted by the wave normal, fading to analytic sky reflection at the edges.
+- **Detail shading**: a tileable procedural detail map (normal + height, generated once on the CPU) is sampled at two
+  scales on terrain and props to break up flat faces; cloud shadows project the sky's cloud noise onto the ground.
+- **Post**: half-res bright pass, separable Gaussian bloom chain (2 levels), radial sun-shaft march toward the sun's
+  screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade, vignette, film grain.
+- **Performance**: ~250k triangles at 60-90 fps on an M3 Pro in-browser; adaptive resolution keeps a 60 fps floor and
+  scales toward 120 fps on high-refresh displays; world regeneration ≈ 16 ms in Blood WASM.
 
 ## Extending
 
