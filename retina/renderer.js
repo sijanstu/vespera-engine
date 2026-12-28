@@ -8,6 +8,11 @@ if (!gl) { document.getElementById('loadingText').textContent = 'WebGL2 is not a
 const multDrawExt = gl.getExtension('WEBGL_multi_draw');
 const timerExt = location.search.includes('gpu') ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
 let gpuQuery = null, gpuPending = null, gpuMs = 0;
+let shaderTime = 0; // single time value per frame so every pass agrees (and frame-freeze tests are exact)
+// A GPU reset (context loss) must not leave a frozen or half-drawn canvas; reload once restored.
+let contextLost = false;
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); contextLost = true; });
+canvas.addEventListener('webglcontextrestored', () => { location.reload(); });
 
 // ---------------------------------------------------------------------------------------------
 // Small math kit
@@ -720,6 +725,8 @@ vec3 wpos(vec2 uv){
   return p.xyz / p.w;
 }
 void main(){
+  // Sky pixels (cleared depth) have no occlusion; skip the hemisphere taps and blur input.
+  if (texture(uDepth, vUv).r >= 0.99999) { o = vec4(1.0); return; }
   vec3 P = wpos(vUv);
   vec3 Pr = wpos(vUv + vec2(0.0025, 0.0));
   vec3 Pu = wpos(vUv + vec2(0.0, 0.0025));
@@ -801,7 +808,8 @@ void main(){
   // --- Depth of field: thin-lens circle of confusion ---
   float coc = clamp(abs(dist - uFocus) * uAperture / max(dist, 0.5), 0.0, 1.0);
   vec3 col = texture(uScene, vUv).rgb;
-  if (coc > 0.02) {
+  bool isSky = depth >= 0.99999;
+  if (coc > 0.02 && !isSky) {
     float radiusPx = coc * uMaxBlur;
     vec2 radUV = radiusPx / uViewport;
     vec3 acc = col;
@@ -822,8 +830,8 @@ void main(){
     col = acc / wsum;
   }
 
-  // --- Ray-marched volumetric height fog with sun scattering ---
-  {
+  // --- Ray-marched volumetric height fog with sun scattering (air pixels only) ---
+  if (!isSky) {
     float maxDist = min(dist, 160.0);
     float stepLen = maxDist / 5.0;
     float startT = fract(hash12(vUv * vec2(1024.0, 768.0))) * stepLen;
@@ -1270,7 +1278,7 @@ function buildTerrain(heights) {
       idxOffsets.push(start * 4);
       idxCounts.push(ebo.length - start);
     }
-    chunks.push({ center, radius, idxOffsets, idxCounts });
+    chunks.push({ center, radius, idxOffsets, idxCounts, x0, x1, z0, z1, minY, maxY, lod: 1 });
   }
   const vdata = new Float32Array(NV * VSTRIDE + extra.length);
   vdata.set(mainVerts, 0);
@@ -1304,7 +1312,31 @@ function sphereVisible(planes, c, r) {
   }
   return true;
 }
-let statDraws = 0, statTris = 0, lastDraws = 0, lastTris = 0;
+function arraysEqual16(a, b) {
+  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+// Conservative test: does the view frustum cross the water plane inside the water mesh bounds?
+function waterVisible(vp, wl, size) {
+  const inv = M4.invert(vp);
+  let minY = Infinity, maxY = -Infinity, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const x = (i & 1) ? 1 : -1, y = (i & 2) ? 1 : -1, z = (i & 4) ? 1 : -1;
+    const w = inv[3] * x + inv[7] * y + inv[11] * z + inv[15] || 1e-9;
+    const wx = (inv[0] * x + inv[4] * y + inv[8] * z + inv[12]) / w;
+    const wy = (inv[1] * x + inv[5] * y + inv[9] * z + inv[13]) / w;
+    const wz = (inv[2] * x + inv[6] * y + inv[10] * z + inv[14]) / w;
+    if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+    if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+    if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+  }
+  if (minY > wl || maxY < wl) return false;
+  const span = size * 7;
+  return !(maxX < -span || minX > span || maxZ < -span || minZ > span);
+}
+let statDraws = 0, statTris = 0, statCulled = 0, lastDraws = 0, lastTris = 0, lastCulled = 0;
+let occEnabled = !location.search.includes('noocc');
+let freezeAnim = false, freezeAnimSet = false, frozenTime = 0;
 
 function buildWater(size) {
   const n = 96;
@@ -1449,6 +1481,7 @@ let propGeos = null;
 let grassVAO = null;
 let grassCount = 0;
 let birdVAO = null, birdCount = 0, birdInstBuf = null;
+const birdTmp = new Float32Array(BOIDS_N * 8);
 function buildBirdMesh() {
   // Two triangle wings (local +z is forward).
   const verts = new Float32Array([
@@ -1653,6 +1686,118 @@ function groundAt(x, z) {
   return Math.max(h, world.info[1] - 0.35);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Visibility: terrain-horizon occlusion culling (conservative) + LOD hysteresis
+// ---------------------------------------------------------------------------------------------
+// A 64-bin angular horizon map is built from radial heightfield samples in distance rings.
+// A chunk/prop is only culled when the MINIMUM horizon over its whole azimuth span (plus a
+// safety margin) sits above its highest point, and only using occluders strictly closer than
+// its nearest edge. Anything uncertain stays visible.
+const HORIZON_AZ = 64;
+const HORIZON_DA = (Math.PI * 2) / HORIZON_AZ;
+const HORIZON_EDGES = [10, 22, 42, 72, 118, 185, 290, 440, 660];
+const HORIZON_RINGS = HORIZON_EDGES.length - 1;
+const HORIZON_ROC = new Float32Array(HORIZON_AZ);
+const HORIZON_ROS = new Float32Array(HORIZON_AZ);
+for (let i = 0; i < HORIZON_AZ; i++) {
+  const a = (i + 0.5) * HORIZON_DA;
+  HORIZON_ROC[i] = Math.cos(a); HORIZON_ROS[i] = Math.sin(a);
+}
+const horizonRing = new Float32Array(HORIZON_RINGS * HORIZON_AZ);
+const horizonNear = new Float32Array(HORIZON_EDGES.length * HORIZON_AZ);
+let horizonReady = false;
+
+function updateHorizon(eye) {
+  horizonReady = false;
+  const wl = world.info[1], half = world.info[0] * 0.5;
+  if (eye[1] < wl - 1) return;
+  horizonRing.fill(-1e9);
+  for (let r = 0; r < HORIZON_RINGS; r++) {
+    const d0 = HORIZON_EDGES[r], d1 = HORIZON_EDGES[r + 1];
+    for (let sI = 0; sI < 3; sI++) {
+      const dist = d0 + (d1 - d0) * (sI === 0 ? 0.22 : sI === 1 ? 0.5 : 0.78);
+      const base = r * HORIZON_AZ;
+      for (let az = 0; az < HORIZON_AZ; az++) {
+        const x = eye[0] + HORIZON_ROC[az] * dist;
+        const z = eye[2] + HORIZON_ROS[az] * dist;
+        if (x < -half || x > half || z < -half || z > half) continue;
+        const h = terrainAt(x, z);
+        if (h <= wl) continue;
+        const t = (h - eye[1]) / dist;
+        const k = base + az;
+        if (t > horizonRing[k]) horizonRing[k] = t;
+      }
+    }
+  }
+  // horizonNear[b][az] = max elevation from rings strictly closer than HORIZON_EDGES[b].
+  for (let b = 0; b < HORIZON_EDGES.length; b++) {
+    for (let az = 0; az < HORIZON_AZ; az++) {
+      let m = -1e9;
+      for (let r = 0; r < b; r++) {
+        const v = horizonRing[r * HORIZON_AZ + az];
+        if (v > m) m = v;
+      }
+      horizonNear[b * HORIZON_AZ + az] = m;
+    }
+  }
+  horizonReady = true;
+}
+function horizonBucket(d) {
+  for (let b = HORIZON_EDGES.length - 1; b >= 0; b--) if (d >= HORIZON_EDGES[b]) return b;
+  return -1;
+}
+function horizonMin(b, aMin, aMax) {
+  // One extra azimuth bin of slack on each side keeps the test conservative.
+  const i0 = Math.floor((aMin - HORIZON_DA) / HORIZON_DA);
+  const i1 = Math.ceil((aMax + HORIZON_DA) / HORIZON_DA);
+  if (i1 - i0 > HORIZON_AZ) return -1e9;
+  const row = b * HORIZON_AZ;
+  let m = Infinity;
+  for (let i = i0; i <= i1; i++) {
+    const idx = ((i % HORIZON_AZ) + HORIZON_AZ) % HORIZON_AZ;
+    const v = horizonNear[row + idx];
+    if (v < m) m = v;
+  }
+  return m;
+}
+function occludedChunk(ch, eye) {
+  if (!horizonReady) return false;
+  const dx = Math.max(ch.x0 - eye[0], 0, eye[0] - ch.x1);
+  const dz = Math.max(ch.z0 - eye[2], 0, eye[2] - ch.z1);
+  const dNear = Math.hypot(dx, dz);
+  const b = horizonBucket(dNear);
+  if (b <= 0) return false;
+  const tanTop = (ch.maxY - eye[1]) / Math.max(dNear, 0.5);
+  const cx = (ch.x0 + ch.x1) * 0.5 - eye[0], cz = (ch.z0 + ch.z1) * 0.5 - eye[2];
+  const a0 = Math.atan2(cz, cx);
+  let aMin = Infinity, aMax = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const px = (i & 1 ? ch.x1 : ch.x0) - eye[0], pz = (i & 2 ? ch.z1 : ch.z0) - eye[2];
+    let a = Math.atan2(pz, px) - a0;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    if (a < aMin) aMin = a; if (a > aMax) aMax = a;
+  }
+  if (aMax - aMin > Math.PI * 0.9) return false;
+  const hMin = horizonMin(b, a0 + aMin, a0 + aMax);
+  if (hMin < 0.03) return false; // only ridges rising above eye level occlude
+  return hMin * 0.92 - 0.02 > tanTop;
+}
+function occludedProp(x, topY, z, r, eye) {
+  if (!horizonReady) return false;
+  const dx = x - eye[0], dz = z - eye[2];
+  const d = Math.hypot(dx, dz);
+  const dNear = d - r;
+  const b = horizonBucket(dNear);
+  if (b <= 0) return false;
+  const tanTop = (topY - eye[1]) / Math.max(dNear, 0.5);
+  const a = Math.atan2(dz, dx);
+  const halfW = Math.atan2(r, Math.max(dNear, 0.5));
+  const hMin = horizonMin(b, a - halfW, a + halfW);
+  if (hMin < 0.03) return false;
+  return hMin * 0.92 - 0.02 > tanTop;
+}
+
 canvas.addEventListener('click', () => {
   if (cam.mode !== 'cine' && !pointerLocked) canvas.requestPointerLock?.();
 });
@@ -1723,6 +1868,7 @@ function updateCamera(dt) {
 // ---------------------------------------------------------------------------------------------
 let shadowVP = new Float32Array(16);
 let shadowFocus = [0, 0, 0];
+let shadowCached = false, lastShadowVP = null, lastShadowSun = null;
 const lightRight = [1, 0, 0], lightUp = [0, 1, 0];
 
 function computeShadow(camPos) {
@@ -1751,7 +1897,7 @@ function setAtmosphereUniforms(u) {
   if (u.uZenith) gl.uniform3fv(u.uZenith, zenith);
   if (u.uHorizon) gl.uniform3fv(u.uHorizon, horizon);
   if (u.uClouds) gl.uniform1f(u.uClouds, world.info[12]);
-  if (u.uTime) gl.uniform1f(u.uTime, performance.now() / 1000);
+  if (u.uTime) gl.uniform1f(u.uTime, shaderTime);
   if (u.uSkyAmb) gl.uniform3fv(u.uSkyAmb, skyAmb);
   if (u.uGroundAmb) gl.uniform3fv(u.uGroundAmb, groundAmb);
   if (u.uCamPos) gl.uniform3fv(u.uCamPos, cam.pos);
@@ -1770,8 +1916,9 @@ function matVec4(m, v) {
 }
 
 function render(time) {
+  shaderTime = time / 1000;
   if (timerExt && !gpuQuery && !gpuPending) { gpuQuery = gl.createQuery(); gl.beginQuery(timerExt.TIME_ELAPSED_EXT, gpuQuery); }
-  statDraws = 0; statTris = 0;
+  statDraws = 0; statTris = 0; statCulled = 0;
   const w = renderTargets.w, h = renderTargets.h;
   const aspect = w / h;
   const proj = M4.perspective(cam.fov, aspect, 0.3, 30000);
@@ -1786,6 +1933,8 @@ function render(time) {
   const tanHalf = Math.tan(cam.fov / 2);
 
   computeShadow(cam.pos);
+  const occMain = occEnabled && !location.search.includes('nocull');
+  if (occMain) updateHorizon(cam.pos);
 
   const drawSky = (f, r, u, asp, eye) => {
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
@@ -1805,7 +1954,7 @@ function render(time) {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
   };
 
-  const drawTerrain = (vp, eye, shadowPass, reflPass) => {
+  const drawTerrain = (vp, eye, shadowPass, reflPass, cullPlanes) => {
     gl.useProgram(shadowPass ? progDepthTerrain.p : progTerrain.p);
     if (shadowPass) {
       gl.uniformMatrix4fv(progDepthTerrain.u.uLightVP, false, vp);
@@ -1837,17 +1986,39 @@ function render(time) {
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
       gl.uniform1i(progTerrain.u.uCloudTex, 5);
     }
-    const planes = frustumPlanes(vp);
-    const gCounts = [[], [], []], gOffsets = [[], [], []];
+    const planes = cullPlanes || frustumPlanes(vp);
+    const mainView = !shadowPass && !reflPass;
+    const gCounts = [[], [], []], gOffsets = [[], [], []], gDist = [[], [], []];
     for (const ch of scene.terrain.chunks) {
       if (!location.search.includes('nocull') && !sphereVisible(planes, ch.center, ch.radius)) continue;
+      if (mainView && occMain && occludedChunk(ch, eye)) { statCulled++; continue; }
       const d = Math.hypot(ch.center[0] - eye[0], ch.center[2] - eye[2]);
-      let lod = d < 110 ? 0 : d < 390 ? 1 : 2;
+      let lod;
       if (shadowPass) lod = d < 75 ? 0 : d < 230 ? 1 : 2;
-      if (reflPass) lod = Math.min(2, lod + 1);
+      else if (reflPass) lod = Math.min(2, (d < 110 ? 0 : d < 390 ? 1 : 2) + 1);
+      else {
+        // Hysteresis bands stop LOD flicker when the camera hovers at a threshold.
+        const prev = ch.lod;
+        if (prev === 0) lod = d > 122 ? 1 : 0;
+        else if (prev === 2) lod = d < 360 ? 1 : 2;
+        else lod = d < 98 ? 0 : d > 412 ? 2 : 1;
+        ch.lod = lod;
+      }
       gCounts[lod].push(ch.idxCounts[lod]);
       gOffsets[lod].push(ch.idxOffsets[lod]);
+      gDist[lod].push(d);
       if (!shadowPass) statTris += ch.idxCounts[lod] / 3;
+    }
+    // Front-to-back within each LOD so early-Z rejects fragments hidden behind nearer terrain.
+    for (let lod = 0; lod < 3; lod++) {
+      const n = gCounts[lod].length;
+      if (n > 1) {
+        const order = gDist[lod].map((d, i) => i).sort((a, b) => gDist[lod][a] - gDist[lod][b]);
+        const c = gCounts[lod], o = gOffsets[lod];
+        const cs = new Array(n), os = new Array(n);
+        for (let i = 0; i < n; i++) { cs[i] = c[order[i]]; os[i] = o[order[i]]; }
+        gCounts[lod] = cs; gOffsets[lod] = os;
+      }
     }
     gl.bindVertexArray(scene.terrain.vao);
     for (let lod = 0; lod < 3; lod++) {
@@ -1865,8 +2036,9 @@ function render(time) {
     }
   };
 
-  const drawPropBuckets = (vp, eye, shadowPass, reflPass, maxDist) => {
-    const planes = frustumPlanes(vp);
+  const drawPropBuckets = (vp, eye, shadowPass, reflPass, maxDist, cullPlanes) => {
+    const planes = cullPlanes || frustumPlanes(vp);
+    const pxPerUnit = h / (2 * tanHalf);
     if (shadowPass) {
       gl.useProgram(progDepthProps.p);
       gl.uniformMatrix4fv(progDepthProps.u.uLightVP, false, vp);
@@ -1916,6 +2088,11 @@ function render(time) {
         if (!vis) continue;
         const d = Math.hypot(x - eye[0], z - eye[2]);
         if (maxDist > 0 && d > maxDist) continue;
+        // Sub-pixel props: if the instance's screen footprint is under ~0.35 px in every pass, skip it.
+        const dCam = Math.hypot(x - cam.pos[0], z - cam.pos[2]);
+        if (dCam > 1 && (r * pxPerUnit) / dCam < 0.35) continue;
+        // Horizon occlusion: trees/rocks hidden behind nearer ridges cost no vertex or fragment work.
+        if (!shadowPass && !reflPass && occMain && occludedProp(x, y + 10.5 * sc, z, r, eye)) { statCulled++; continue; }
         if (lo && d > 240) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
         else { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
       }
@@ -1939,16 +2116,29 @@ function render(time) {
   };
 
   // ---- 1. Shadow depth pass -------------------------------------------------------------
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
-  gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
-  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-  gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-  gl.colorMask(false, false, false, false);
-  gl.clear(gl.DEPTH_BUFFER_BIT);
-  drawTerrain(shadowVP, [shadowFocus[0], shadowFocus[1], shadowFocus[2]], true, false);
-  drawPropBuckets(shadowVP, shadowFocus, true, false, 0);
-  gl.colorMask(true, true, true, true);
-  gl.bindVertexArray(null);
+  // Static geometry + texel-snapped light matrix mean the map only changes when the light
+  // transform or sun direction changes; standing still (or below-horizon sun) skips the pass.
+  const sunUp = sunDir[1] > 0.01;
+  let shadowDirty = false;
+  if (sunUp) {
+    if (!shadowCached || !lastShadowSun || lastShadowSun[0] !== sunDir[0] || lastShadowSun[1] !== sunDir[1] || lastShadowSun[2] !== sunDir[2] || !arraysEqual16(shadowVP, lastShadowVP)) {
+      shadowDirty = true;
+    }
+  }
+  if (shadowDirty) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+    gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.colorMask(false, false, false, false);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    drawTerrain(shadowVP, [shadowFocus[0], shadowFocus[1], shadowFocus[2]], true, false);
+    // Shadow reach is the ±115 m light box around the focus; ignore casters outside it.
+    drawPropBuckets(shadowVP, shadowFocus, true, false, 170);
+    gl.colorMask(true, true, true, true);
+    gl.bindVertexArray(null);
+    lastShadowVP = shadowVP.slice(); lastShadowSun = sunDir.slice(); shadowCached = true;
+  }
 
   // ---- 1.5 Planar reflection pass (mirrored across the water plane, half res) -----------
   const wl = info[1];
@@ -1966,10 +2156,12 @@ function render(time) {
     const ru = V3.cross(rr, rf);
     drawSky(rf, rr, ru, renderTargets.qw / renderTargets.qh, reflEye);
     drawTerrain(reflVP, reflEye, false, true);
-    drawPropBuckets(reflVP, reflEye, false, true, 420);
+    drawPropBuckets(reflVP, reflEye, false, true, 220);
   };
 
-  if (!location.search.includes('noreflect')) drawReflection();
+  // Water + planar reflection only when the water plane is actually inside the view frustum.
+  const showWater = !location.search.includes('nowater') && waterVisible(viewProj, info[1], size);
+  if (showWater && !location.search.includes('noreflect')) drawReflection();
 
   // ---- 2. Scene pass --------------------------------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.sceneFBO);
@@ -1977,14 +2169,24 @@ function render(time) {
   gl.clearColor(0, 0, 0, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+  const mainPlanes = frustumPlanes(viewProj);
   drawSky(fwd, right, up, aspect, cam.pos);
-  drawTerrain(viewProj, cam.pos, false, false);
-  drawPropBuckets(viewProj, cam.pos, false, false, 0);
+  drawTerrain(viewProj, cam.pos, false, false, mainPlanes);
+  drawPropBuckets(viewProj, cam.pos, false, false, 0, mainPlanes);
 
-  // Live Blood flock: upload the 140-boid arena buffer straight to the GPU and draw instanced birds.
+  // Live Blood flock: compact frustum-visible boids from the WASM arena, skip the draw if none show.
   {
+    const src = f32view(boidsPtr, BOIDS_N * 8);
+    let nb = 0;
+    for (let i = 0; i < BOIDS_N; i++) {
+      const o = i * 8;
+      if (sphereVisible(mainPlanes, [src[o], src[o + 1], src[o + 2]], 7)) {
+        birdTmp.set(src.subarray(o, o + 8), nb * 8); nb++;
+      }
+    }
+    if (nb > 0) {
     gl.bindBuffer(gl.ARRAY_BUFFER, birdInstBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32view(boidsPtr, BOIDS_N * 8));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, birdTmp, 0, nb * 8);
     gl.useProgram(progBirds.p);
     setAtmosphereUniforms(progBirds.u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
@@ -1999,12 +2201,13 @@ function render(time) {
     gl.uniform1f(progBirds.u.uClouds, info[12]);
     gl.uniform1f(progBirds.u.uTime, time / 1000);
     gl.bindVertexArray(birdVAO);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, birdCount, BOIDS_N);
-    statDraws++; statTris += (birdCount / 3) * BOIDS_N;
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, birdCount, nb);
+    statDraws++; statTris += (birdCount / 3) * nb;
+    }
   }
 
   // Near-field grass field: wind-blown blades wrapped around the camera (skipped when far above ground).
-  if (!location.search.includes('nograss') && (cam.pos[1] - terrainAt(cam.pos[0], cam.pos[2])) < 14) {
+  if (!location.search.includes('nograss') && (cam.pos[1] - terrainAt(cam.pos[0], cam.pos[2])) < 14 && (cam.pitch - cam.fov * 0.5) < 0.12) {
     gl.useProgram(progGrass.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
     gl.uniform1i(progGrass.u.uHeightTex, 0);
@@ -2034,7 +2237,7 @@ function render(time) {
   }
 
   // Water (transparent pass last)
-  if (!location.search.includes('nowater')) {
+  if (showWater) {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -2192,6 +2395,7 @@ function rebuildScene(preset, seed) {
     water: buildWater(world.info[0]),
     props: buildInstanceVAOs(world.instances, world.count),
   };
+  shadowCached = false;
   if (!heightTex) heightTex = texture2D(GRID, GRID, gl.R32F, gl.RED, gl.FLOAT, gl.NEAREST);
   gl.bindTexture(gl.TEXTURE_2D, heightTex);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -2210,6 +2414,9 @@ function rebuildScene(preset, seed) {
     cam, get world() { return world; },
     heightAt: terrainAt,
     setTime: (h) => { sunTime = h; updateAtmosphere(); },
+    occlusion: (on) => { occEnabled = !!on; },
+    freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
+    stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
   };
 }
 
@@ -2264,18 +2471,43 @@ function wireHud() {
   document.getElementById('reseed').addEventListener('click', () => { seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
 }
 
-function resize() {
+function applyViewportSize(cw, ch, rw, rh) {
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  ensureTargets(rw, rh);
+}
+let pendingSize = null, resizeTimer = 0;
+function resize(immediate = false) {
   // Canvas backing store changes only with the window; adaptive quality scales the internal
   // render targets and the final FXAA pass upscales them. No compositor resize flashes.
   const base = Math.min(window.devicePixelRatio || 1, 1.75);
   const cw = Math.max(320, Math.floor(window.innerWidth * base));
   const ch = Math.max(200, Math.floor(window.innerHeight * base));
-  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
   const rw = Math.max(240, Math.floor(cw * resScale));
   const rh = Math.max(160, Math.floor(ch * resScale));
-  ensureTargets(rw, rh);
+  if (!renderTargets || immediate) {
+    clearTimeout(resizeTimer); resizeTimer = 0; pendingSize = null;
+    applyViewportSize(cw, ch, rw, rh);
+    return;
+  }
+  if (canvas.width === cw && canvas.height === ch) {
+    // Same canvas size: only an adaptive-quality step changed internal target size.
+    if (renderTargets.w !== rw || renderTargets.h !== rh) ensureTargets(rw, rh);
+    return;
+  }
+  // Window drag: let the CSS-stretched frame ride the drag, then reallocate once it settles.
+  if (!pendingSize || pendingSize.cw !== cw || pendingSize.ch !== ch) {
+    pendingSize = { cw, ch };
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0; pendingSize = null;
+      const b = Math.min(window.devicePixelRatio || 1, 1.75);
+      const nw = Math.max(320, Math.floor(window.innerWidth * b));
+      const nh = Math.max(200, Math.floor(window.innerHeight * b));
+      applyViewportSize(nw, nh, Math.max(240, Math.floor(nw * resScale)), Math.max(160, Math.floor(nh * resScale)));
+    }, 90);
+  }
 }
-window.addEventListener('resize', resize);
+window.addEventListener('resize', () => resize());
 
 let last = performance.now(), fpsAcc = 0, fpsN = 0, fps = 0;
 let simMs = 0;
@@ -2306,19 +2538,25 @@ function stepSim(fixedDt) {
   simMs = performance.now() - t0;
 }
 function frame(now) {
+  if (contextLost) { requestAnimationFrame(frame); return; }
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   resize();
-  simAcc += dt;
-  let steps = 0;
-  while (simAcc >= SIM_DT && steps < 4) { stepSim(SIM_DT); simAcc -= SIM_DT; steps++; }
-  if (simAcc > SIM_DT * 4) simAcc = 0;
-  updateCamera(dt);
+  if (freezeAnim) {
+    if (!freezeAnimSet) { frozenTime = now; freezeAnimSet = true; }
+  } else {
+    freezeAnimSet = false;
+    simAcc += dt;
+    let steps = 0;
+    while (simAcc >= SIM_DT && steps < 4) { stepSim(SIM_DT); simAcc -= SIM_DT; steps++; }
+    if (simAcc > SIM_DT * 4) simAcc = 0;
+    updateCamera(dt);
+  }
   if (timerExt && gpuPending && gl.getQueryParameter(gpuPending, gl.QUERY_RESULT_AVAILABLE)) {
     if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) gpuMs = gl.getQueryParameter(gpuPending, gl.QUERY_RESULT) / 1e6;
     gl.deleteQuery(gpuPending); gpuPending = null;
   }
-  render(now);
-  lastDraws = statDraws; lastTris = statTris;
+  render(freezeAnim ? frozenTime : now);
+  lastDraws = statDraws; lastTris = statTris; lastCulled = statCulled;
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.5) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
@@ -2332,7 +2570,7 @@ function frame(now) {
     }
     const gpuTxt = timerExt ? ` · gpu ${gpuMs.toFixed(1)} ms` : '';
     document.getElementById('stats').textContent =
-      `${Math.round(fps)} fps${gpuTxt} · ${Math.round(resScale * 100)}% res · ${(lastTris / 1000).toFixed(0)}k tris · ${lastDraws} draws\n` +
+      `${Math.round(fps)} fps${gpuTxt} · ${Math.round(resScale * 100)}% res · ${(lastTris / 1000).toFixed(0)}k tris · ${lastDraws} draws · ${lastCulled} culled\n` +
       `Blood tick ${simMs.toFixed(2)} ms · ${BOIDS_N} boids · ${world.count} props · ${GRID}² heightfield`;
   }
   requestAnimationFrame(frame);
