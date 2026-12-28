@@ -5,7 +5,7 @@ namespace bridge
 @export("vespera_preset_count")
 pub fn preset_count() -> u64 { world.preset_count().to_u64() }
 @export("vespera_grid_size")
-pub fn grid_size() -> u64 { 257u64 }
+pub fn grid_size() -> u64 { 513u64 }
 @export("vespera_height_at")
 pub fn height_at(x: f32, z: f32, seed: u64, preset_id: i64) -> f32 {
     let p = world.preset(preset_id, seed)
@@ -66,7 +66,7 @@ pub fn preset_info(preset_id: i64, mut out: [f32]) -> u64 {
 @export("vespera_world_generate")
 pub fn world_generate(seed: u64, preset_id: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64 {
     let p = world.preset(preset_id, seed)
-    let grid: u64 = 257u64
+    let grid: u64 = 513u64
     if heights.len() < grid * grid { return 0u64 }
     let half: f32 = p.size * 0.5
     for gx in 0..grid {

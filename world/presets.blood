@@ -109,20 +109,31 @@ pub fn preset(id: i64, seed: u64) -> Preset {
 
 /// The single source of truth for terrain shape. Deterministic and pure.
 pub fn height_at(p: Preset, x: f32, z: f32) -> f32 {
+    // Domain warp makes ridges and valleys wind organically instead of following the noise grid.
+    let wx: f32 = x + (fbm(x * 0.0055, z * 0.0055, p.seed ^ 0x77a1u64, 3u32, 2.0, 0.5) - 0.5) * 48.0
+    let wz: f32 = z + (fbm(x * 0.0055 + 13.7, z * 0.0055 - 7.9, p.seed ^ 0x3b2cu64, 3u32, 2.0, 0.5) - 0.5) * 48.0
+
     // Rolling continental floor.
-    let floor_n: f32 = fbm(x * 0.0024, z * 0.0024, p.seed, 4u32, 2.0, 0.5)
+    let floor_n: f32 = fbm(wx * 0.0024, wz * 0.0024, p.seed, 4u32, 2.0, 0.5)
     let h: f32 = (floor_n - 0.42) * p.base_amp * 2.4
 
     // Mountain mask: wide regions where peaks rise.
     let mask_n: f32 = fbm(x * 0.0012 + 17.3, z * 0.0012 - 9.1, p.seed ^ 0x9e3779b97f4a7c15u64, 3u32, 2.0, 0.5)
     let mask: f32 = smoothf((mask_n - 0.38) * 3.2)
-    let ridge: f32 = ridged(x * p.mountain_freq, z * p.mountain_freq, p.seed ^ 0x51ed270bu64, 5u32)
+    let ridge: f32 = ridged(wx * p.mountain_freq, wz * p.mountain_freq, p.seed ^ 0x51ed270bu64, 6u32)
     h = h + (ridge * 0.62 + ridge * ridge * 0.55) * p.mountain_amp * mask
 
+    // Craggy outcrops: sharp secondary rock ridges on the mountain flanks.
+    let crag: f32 = ridged(wx * 0.024 + 5.1, wz * 0.024 - 2.3, p.seed ^ 0x9a12u64, 4u32)
+    h = h + (crag - 0.38) * 7.5 * mask * mask
+    let crag2: f32 = ridged(x * 0.055, z * 0.055, p.seed ^ 0x4c71u64, 3u32)
+    h = h + (crag2 - 0.45) * 2.2 * mask
+
     // Medium detail and fine grain.
-    h = h + (fbm(x * 0.018, z * 0.018, p.seed ^ 0xa5a5u64, 3u32, 2.0, 0.5) - 0.5) * 4.6
+    h = h + (fbm(wx * 0.018, wz * 0.018, p.seed ^ 0xa5a5u64, 3u32, 2.0, 0.5) - 0.5) * 4.6
     h = h + (vnoise(x * 0.11, z * 0.11, p.seed ^ 0x7777u64) - 0.5) * 0.95
     h = h + (vnoise(x * 0.26, z * 0.26, p.seed ^ 0x3333u64) - 0.5) * 0.35
+    h = h + (vnoise(x * 0.62, z * 0.62, p.seed ^ 0x5555u64) - 0.5) * 0.14
 
     // Lakes: carve basins where a low-frequency noise dips.
     let lake_n: f32 = fbm(x * 0.0031 - 31.7, z * 0.0031 + 22.4, p.seed ^ 0x1a4bu64, 3u32, 2.0, 0.5)
