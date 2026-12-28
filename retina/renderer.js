@@ -282,13 +282,16 @@ uniform sampler2D uHeightTex, uDetail, uMeadowTex, uRockTex, uRoadTex;
 uniform vec3 uSkyAmb, uGroundAmb;
 uniform vec3 uGrass, uRock, uSand, uSnow, uWaterCol;
 uniform float uWaterLevel, uSnowLine, uRockSlope, uSize;
-uniform float uFogDensity, uFogHeight;
+uniform float uFogDensity, uFogHeight, uReflPass;
 ${GLSL_NOISE}
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
 ${GLSL_PBR}
 void main(){
+  // Planar reflection is rendered from a mirrored camera; clip anything below the water plane
+  // so submerged seabed geometry never mirrors into the sky/water reflection.
+  if (uReflPass > 0.5 && vPos.y < uWaterLevel + 0.02) discard;
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   float h = vSurfaceH;
@@ -803,7 +806,7 @@ in vec3 vPos;
 out vec4 o;
 uniform sampler2D uHeightTex, uShadow, uReflTex;
 uniform mat4 uReflVP;
-uniform float uSize, uWaterLevel, uFogDensity, uFogHeight;
+uniform float uSize, uWaterLevel, uFogDensity, uFogHeight, uReflOn;
 uniform vec3 uWaterCol, uCamPos, uSkyAmb;
 ${GLSL_NOISE}
 ${GLSL_SKY}
@@ -827,15 +830,23 @@ void main(){
   vec3 R = reflect(-V, N);
   R.y = max(R.y, 0.02);
   vec3 refl = skyColor(R);
-  // Planar reflection of the real scene (mirrored half-res pass), distorted by waves.
+  // Planar reflection of the real scene (mirrored quarter-res pass), rippled by the waves.
   vec4 rp = uReflVP * vec4(vPos.x, uWaterLevel, vPos.z, 1.0);
   vec2 ruv = rp.xy / max(abs(rp.w), 0.001) * 0.5 + 0.5;
-  float distort = 0.05 / (1.0 + dcam * 0.012);
-  vec2 suv = clamp(ruv + N.xz * distort, 0.002, 0.998);
+  // Wave distortion stretches vertically and stays visible at distance so silhouettes never read as hard slabs.
+  float distort = 1.0 / (1.0 + dcam * 0.0045);
+  vec2 ripple = vec2(N.x * 0.045, N.z * 0.085) * distort;
+  vec2 suv = clamp(ruv + ripple, 0.003, 0.997);
   float rvalid = step(0.0, rp.w) * smoothstep(0.0, 0.07, ruv.x) * smoothstep(1.0, 0.93, ruv.x)
                * smoothstep(0.0, 0.06, ruv.y) * smoothstep(1.0, 0.94, ruv.y);
-  vec3 sceneRefl = texture(uReflTex, suv).rgb;
-  refl = mix(refl, sceneRefl, rvalid * 0.88);
+  // Soft 3-tap vertical smear hides the quarter-res block edges of reflected geometry.
+  vec2 blurOff = vec2(0.0, 0.006 * distort);
+  vec3 sceneRefl = texture(uReflTex, suv).rgb * 0.5
+                 + texture(uReflTex, clamp(suv + blurOff, 0.003, 0.997)).rgb * 0.25
+                 + texture(uReflTex, clamp(suv - blurOff, 0.003, 0.997)).rgb * 0.25;
+  // Distant reflections melt toward the analytic sky reflection; near water keeps true planar detail.
+  float reflMix = rvalid * 0.86 * mix(0.35, 1.0, smoothstep(520.0, 70.0, dcam)) * uReflOn;
+  refl = mix(refl, sceneRefl, reflMix);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
 
   // Sun specular streak (GGX-ish tight lobe).
@@ -860,8 +871,9 @@ void main(){
   vec3 vdir = normalize(vPos - uCamPos);
   vec3 fogCol = skyColor(vdir);
   col = mix(col, fogCol, clamp(fog, 0.0, 0.96));
-  // Blend to opaque at the far rim so the ocean merges into the horizon.
-  float alpha = mix(0.94, 1.0, smoothstep(150.0, 600.0, dist));
+  // Depth-based clarity: clear shallows over the sand, fully opaque once deeper than ~0.85 m.
+  // Deep water never reveals the submerged terrain mesh, so its square rim cannot show through.
+  float alpha = mix(0.52, 1.0, smoothstep(0.0, 0.85, depth));
   o = vec4(col, alpha);
 }`;
 
@@ -1452,11 +1464,36 @@ function buildRoads(sites, info) {
       stamp(R, ax + (bx - ax) * t + nx * off, az + (bz - az) * t + nz * off, 2.35, 0.95, wl + 0.15);
     }
   };
+  // Route lanes through low ground: pick the bend with the lowest terrain cost (no cliff climbs).
+  const heightAtGrid = (x, z) => {
+    if (!world || !world.heights) return 0;
+    const gx = Math.max(0, Math.min(N - 1, Math.round(w2g(x))));
+    const gz = Math.max(0, Math.min(N - 1, Math.round(w2g(z))));
+    return world.heights[gx * N + gz];
+  };
+  const curveCost = (ax, az, bx, bz, bend, seed) => {
+    const len = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(14, Math.ceil(len / 6));
+    const nx = -(bz - az) / (len || 1), nz = (bx - ax) / (len || 1);
+    let cost = 0;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps, e = Math.sin(t * Math.PI);
+      const off = bend * e + Math.sin(t * Math.PI * 3 + seed) * 2.2 * e;
+      const h = heightAtGrid(ax + (bx - ax) * t + nx * off, az + (bz - az) * t + nz * off) - wl;
+      cost += Math.max(0, h) + (h < 0.2 ? 30 : 0) + (h > 48 ? 80 : 0);
+    }
+    return cost / steps;
+  };
   for (let i = 0; i < siteN; i++) {
     const j = (i + 1) % siteN;
     const ax = sites[i * 4], az = sites[i * 4 + 1], bx = sites[j * 4], bz = sites[j * 4 + 1];
-    const bend = (((i * 37 + 11) % 7) - 3) * 4.5 + 6.0;
-    curve(ax, az, bx, bz, bend, i * 1.7);
+    const seed = i * 1.7 + 0.4;
+    let bestBend = 0, bestCost = 1e18;
+    for (const cand of [-52, -34, -18, -6, 6, 18, 34, 52]) {
+      const c = curveCost(ax, az, bx, bz, cand, seed);
+      if (c < bestCost) { bestCost = c; bestBend = cand; }
+    }
+    curve(ax, az, bx, bz, bestBend, seed);
   }
   // Short lane from each site toward the nearest low ground / shore so villages open to the water.
   if (world && world.heights) {
@@ -1476,7 +1513,15 @@ function buildRoads(sites, info) {
           }
         }
       }
-      if (bestD < 1e8) curve(sx, sz, bestX, bestZ, ((i % 2) ? 1 : -1) * 5.5, i * 2.3 + 0.7);
+      if (bestD < 1e8) {
+        const seed = i * 2.3 + 0.7;
+        let bb = 0, bc = 1e18;
+        for (const cand of [-14, -5, 5, 14]) {
+          const c = curveCost(sx, sz, bestX, bestZ, cand, seed);
+          if (c < bc) { bc = c; bb = cand; }
+        }
+        curve(sx, sz, bestX, bestZ, bb, seed);
+      }
     }
   }
   const data = new Uint8Array(N * N * 4);
@@ -2564,6 +2609,7 @@ function render(time) {
       gl.uniform1f(progTerrain.u.uSize, size);
       gl.uniform1f(progTerrain.u.uFogDensity, info[10]);
       gl.uniform1f(progTerrain.u.uFogHeight, info[11]);
+      gl.uniform1f(progTerrain.u.uReflPass, reflPass ? 1.0 : 0.0);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex);
       gl.uniform1i(progTerrain.u.uShadow, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, heightTex);
@@ -2584,6 +2630,9 @@ function render(time) {
     const gCounts = [[], [], []], gOffsets = [[], [], []], gDist = [[], [], []];
     for (const ch of scene.terrain.chunks) {
       if (!location.search.includes('nocull') && !sphereVisible(planes, ch.center, ch.radius)) continue;
+      // Fully submerged seabed chunks are hidden by opaque deep water (and clipped from reflections).
+      if (ch.maxY < info[1] - 1.0) { statCulled++; continue; }
+      if (reflPass && ch.maxY < info[1] + 0.05) continue;
       if (mainView && occMain && occludedChunk(ch, eye)) { statCulled++; continue; }
       const d = Math.hypot(ch.center[0] - eye[0], ch.center[2] - eye[2]);
       let lod;
@@ -2775,7 +2824,8 @@ function render(time) {
 
   // Water + planar reflection only when the water plane is actually inside the view frustum.
   const showWater = !location.search.includes('nowater') && waterVisible(viewProj, info[1], size);
-  if (showWater && !location.search.includes('noreflect')) drawReflection();
+  const reflUsed = showWater && !location.search.includes('noreflect');
+  if (reflUsed) drawReflection();
 
   // ---- 2. Scene pass --------------------------------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.sceneFBO);
@@ -2869,7 +2919,9 @@ function render(time) {
   if (showWater) {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
+    // Water writes depth: AO, depth of field and volumetric fog then treat the water surface as the
+    // visible surface (no seabed AO patches or double fog), and nothing behind opaque water is shaded.
+    gl.depthMask(true);
     gl.useProgram(progWater.p);
     setAtmosphereUniforms(progWater.u);
     gl.uniformMatrix4fv(progWater.u.uViewProj, false, viewProj);
@@ -2879,6 +2931,7 @@ function render(time) {
     gl.uniform1f(progWater.u.uFogDensity, info[10]);
     gl.uniform1f(progWater.u.uFogHeight, info[11]);
     gl.uniform3fv(progWater.u.uWaterCol, info.slice(25, 28));
+    gl.uniform1f(progWater.u.uReflOn, reflUsed ? 1.0 : 0.0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, heightTex);
     gl.uniform1i(progWater.u.uHeightTex, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.reflTex);
