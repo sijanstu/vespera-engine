@@ -204,6 +204,9 @@ Why two cores:
   and their dotted glow were removed. Camera safety: the fly camera uses a collision sphere against oriented
   boxes/cylinders (sliding around walls/trunks or landing on roofs), walk/cinematic cameras clamp above terrain/water,
   and walk spawns are chosen clear of every collider.
+- **Camera intro**: first load uses a curated late-morning (10.4h) forest-village vista orbiting the Alpine Dawn main site
+  with a small breathing drift and crisp focus; any mode button, preset or reseed clears the landing flag and hands the
+  camera to the normal Cinematic/Walk/Fly controller.
 - **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull; walk/fly use tiny apertures so
   close-up walls and timber stay crisp), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom

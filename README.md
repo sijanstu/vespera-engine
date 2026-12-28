@@ -356,6 +356,7 @@ are independent and can run side by side during development.
 
 ### Controls
 - **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
+- **First open** — begins on a curated sunlit late-morning vista of the Alpine Dawn forest village (gentle drift); choosing Walk, Fly, Cinematic, a preset or New world hands over to that mode
 - **Cinematic** — automatic orbit camera with focus-pull DOF
 - **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`; `E` interact,
   `F` or left click attack, `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember)

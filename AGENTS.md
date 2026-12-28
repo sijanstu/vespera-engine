@@ -108,7 +108,11 @@ Renderer visibility stack (keep these when adding geometry):
   cached shadow pass). HUD is inside `.hud` and shown only when `body[data-mode="walk"]`; keep `?notex=1` working
   (gameplay materials are fully procedural). Slime scale/bob and herb geometry must stay small/natural (herbs ~0.3–0.4 m,
   not oversized blossom cards). Interaction priority: hall board overrides nearby well-ring herbs when within 3.85 m.
-- Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp.
+- Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp;
+  the first-open `landing` vista uses 0.05 / 1.8 focused on the village.
+- First-open landing: `landing = true` starts Alpine Dawn at `LANDING_HOUR = 10.4` with a terrain-anchored low vista
+  around site 0 (gentle drift) and crisp DOF; `setMode`, preset click and New world clear `landing`. `rebuildScene`
+  sets `sunTime = landing ? LANDING_HOUR : 7.2` **before** `updateAtmosphere()` — keep that order.
 - Safety: `resolveCamera` keeps fly/cine/walk cameras above terrain/water and out of building/tree/rock colliders;
   `pickWalkSpawn` picks a clear plaza spot; player collision is resolved in the fixed step and written back to WASM.
 - Lighting: `terrainHorizon` marches the heightmap toward the sun (4 steps, skips above ~21° sun elevation, early-out

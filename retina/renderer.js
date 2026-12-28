@@ -3525,6 +3525,10 @@ const cam = { pos: [0, 40, 120], yaw: 0, pitch: -0.15, fov: 58 * Math.PI / 180, 
 const keys = {};
 let pointerLocked = false;
 let cineT = 0;
+// First-open scenic landing (Alpine Dawn main village at late morning). Ends on any mode/preset/reseed interaction.
+let landing = true;
+let landingT = 0;
+const LANDING_HOUR = 10.4;
 
 function terrainAt(x, z) {
   return sampleHeight(world.heights, x, z, world.info[0]);
@@ -3731,6 +3735,25 @@ function updateCamera(dt) {
   const size = world.info[0];
   if (cam.mode === 'cine') {
     cineT += dt;
+    if (landing && world) {
+      // Curated low coastal-village vista with a gentle breathing drift for the first open.
+      landingT += dt;
+      const st = world.sites, sx = st[0], sz = st[1];
+      const t = landingT * 0.04;
+      const ang = 0.70 + Math.sin(t) * 0.12;
+      const rad = 78 + Math.sin(t * 0.7 + 1.2) * 3;
+      const cx = sx + Math.cos(ang) * rad, cz = sz + Math.sin(ang) * rad;
+      const siteH = terrainAt(sx, sz);
+      // Anchor altitude to the village terrace (not the drifting terrain under the camera) so the vista stays framed.
+      const y = Math.max(terrainAt(cx, cz) + 8, siteH + 16, world.info[1] + 24, 24) + Math.sin(t * 0.8) * 0.8;
+      cam.pos = [cx, y, cz];
+      const target = [sx, siteH + 6, sz];
+      const dir = V3.norm(V3.sub(target, cam.pos));
+      cam.yaw = Math.atan2(-dir[0], -dir[2]);
+      cam.pitch = Math.asin(Math.max(-1, Math.min(1, dir[1])));
+      resolveCamera(cam.pos, 0.8, false);
+      return;
+    }
     const t = cineT * 0.022;
     const pk = scene.peak;
     const radius = 400 + Math.sin(t * 0.5) * 55;
@@ -3790,7 +3813,7 @@ const lightRight = [1, 0, 0], lightUp = [0, 1, 0];
 
 function computeShadow(camPos) {
   // Focus the shadow frustum ahead of the camera, snapped to texels to stop shimmer.
-  const look = cam.mode === 'cine' ? scene.peak : null;
+  const look = cam.mode === 'cine' ? (landing ? { x: world.sites[0], z: world.sites[1] } : scene.peak) : null;
   let fx = cam.mode === 'cine' ? (cam.pos[0] * 0.3 + look.x * 0.7) : camPos[0] - Math.sin(cam.yaw) * 70;
   let fz = cam.mode === 'cine' ? (cam.pos[2] * 0.3 + look.z * 0.7) : camPos[2] - Math.cos(cam.yaw) * 70;
   fx = Math.max(-230, Math.min(230, fx));
@@ -4373,7 +4396,11 @@ function render(time) {
   gl.uniform1f(progComposite.u.uClouds, info[12]);
   // Depth of field: cinema mode keeps the subject sharp and melts the distance.
   let dofFocus, dofAperture, dofMaxBlur;
-  if (cam.mode === 'cine') {
+  if (cam.mode === 'cine' && landing) {
+    // Keep the first-open village vista crisp with only a hint of foreground/background softness.
+    dofFocus = Math.hypot(cam.pos[0] - world.sites[0], cam.pos[2] - world.sites[1]);
+    dofAperture = 0.05; dofMaxBlur = 1.8;
+  } else if (cam.mode === 'cine') {
     dofFocus = Math.hypot(target[0] - cam.pos[0], target[1] - cam.pos[1], target[2] - cam.pos[2]);
     dofAperture = 0.22; dofMaxBlur = 5.0;
   } else if (cam.mode === 'walk') {
@@ -4729,6 +4756,7 @@ document.addEventListener('mousedown', (e) => {
 // ---------------------------------------------------------------------------------------------
 function rebuildScene(preset, seed) {
   world = generateWorld(preset, seed);
+  sunTime = landing ? LANDING_HOUR : 7.2;
   updateAtmosphere();
   let peakH = -1e9, peakX = 0, peakZ = 0;
   for (let gx = 0; gx < GRID; gx++) for (let gz = 0; gz < GRID; gz++) {
@@ -4802,13 +4830,12 @@ function rebuildScene(preset, seed) {
   gl.generateMipmap(gl.TEXTURE_2D);
   // Start above the terrain at the scenic centre.
   cineT = 0;
+  landingT = 0;
   cam.mode = 'cine';
   cam.pos = [0, groundAt(0, 0) + 24, 120];
   document.body.dataset.mode = 'cine';
   document.querySelectorAll('#modes button').forEach((c) => c.classList.toggle('on', c.dataset.mode === 'cine'));
   // Reset lighting to the preset's own time of day.
-  const baseElev = world.info[4];
-  sunTime = 7.2;
   wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
   // Reset the Blood gameplay layer and gather interactables (wells, crates, hall board).
   wasm.vespera_game_init(gameStatePtr, GAME_STATE_WORDS);
@@ -4892,6 +4919,7 @@ function wireHud() {
     b.dataset.preset = String(i);
     if (i === preset) b.classList.add('on');
     b.addEventListener('click', () => {
+      landing = false;
       preset = i;
       seed = DEFAULT_SEEDS[i];
       [...presetsEl.children].forEach((c) => c.classList.toggle('on', Number(c.dataset.preset) === i));
@@ -4901,6 +4929,7 @@ function wireHud() {
   });
   const modesEl = document.getElementById('modes');
   const setMode = (m) => {
+    landing = false;
     cam.mode = m;
     document.body.dataset.mode = m;
     [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
@@ -4929,7 +4958,7 @@ function wireHud() {
   };
   [...modesEl.children].forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
-  document.getElementById('reseed').addEventListener('click', () => { seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
+  document.getElementById('reseed').addEventListener('click', () => { landing = false; seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
 }
 
 function applyViewportSize(cw, ch, rw, rh) {
@@ -5130,7 +5159,7 @@ async function start() {
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], fernTex, treeTex[0], treeTex[1], grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
   buildBirdMesh();
   resize();
-  rebuildScene(0, seed);
+  rebuildScene(preset, seed);
   wireHud();
   document.getElementById('loading').classList.add('hide');
   requestAnimationFrame(frame);
