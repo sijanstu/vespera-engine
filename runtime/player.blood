@@ -64,7 +64,6 @@ pub fn sun_for(preset_id: i64, seed: u64, hour: f32, mut out: [f32]) -> u64 {
 
 /// Slow deterministic wind vector for grass, foliage and the flock.
 pub fn wind_at(preset_id: i64, seed: u64, time_s: f32, mut out: [f32]) -> u64 {
-    let p = world.preset(preset_id, seed)
     let wx: f32 = std.f32.sin(time_s * 0.31 + 1.7) * 3.0 + std.f32.sin(time_s * 0.12) * 2.0
     let wz: f32 = std.f32.cos(time_s * 0.27 + 0.4) * 3.0 + std.f32.sin(time_s * 0.17) * 1.2
     out[0] = wx
