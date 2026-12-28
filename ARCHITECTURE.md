@@ -79,7 +79,9 @@ Why two cores:
   S-curve and saturation, vignette, film grain, then an FXAA 3.11 pass cleans adaptive-resolution edges.
 - **Terrain LOD**: the 512×512 heightfield is split into 16×16 chunks; three index slices per chunk (vertex stride 1/2/4)
   live in one element buffer bound to one VAO, selected by camera distance, with frustum-plane culling and downward
-  skirts on every chunk LOD to seal seams. Visible slices are submitted with `WEBGL_multi_draw` (≤3 draws per pass).
+  skirts on every chunk LOD to seal seams; skirt vertices carry the surface height attribute and normal of the top
+  edge so they never show a colour/splat seam from far away. Visible slices are submitted with `WEBGL_multi_draw`
+  (≤3 draws per pass). Near-field grass is skipped when the camera is more than 14 m above ground.
 - **Prop batching**: props are grouped per kind; each pass compacts frustum-visible instances (with far LOD cards past
   150 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
