@@ -36,7 +36,20 @@ Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physi
 the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1 ms/tick for
 140 boids on an M3. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum culling.
 
-Debug hook: `window.VESPERA = { cam, world, heightAt, setTime }`.
+Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats() }`.
+`occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame
+diffs, and the HUD reports `N culled` (chunks + props removed by frustum/horizon/sub-pixel tests) and draw calls.
+
+Renderer visibility stack (keep these when adding geometry):
+- Frustum-cull per pass (`sphereVisible`); the main view also runs conservative terrain-horizon occlusion culling
+  (`updateHorizon`/`occludedChunk`/`occludedProp`) — any new occluder system must stay conservative (never cull a
+  silhouette that could peek out).
+- Skip whole passes when they cannot contribute: water-plane frustum test skips reflection + water, texel-snapped
+  shadow map is cached and only re-rendered when light transform/sun changes, casters outside the shadow box drop.
+- Sub-pixel props (<0.35 px), off-frustum boids, high-altitude/above-horizon grass, and sky pixels in SSAO/DOF/fog
+  are skipped. Terrain chunks draw front-to-back inside each LOD for early-Z and hysteresis avoids LOD flicker.
+- Presentation: never disable browser vsync/frame pacing in launchers (tears/partial frames on macOS), avoid
+  `backdrop-filter` over the live canvas, and keep the canvas backing store fixed (FXAA upscales internal targets).
 
 
 ## Blood rules (learn these first)

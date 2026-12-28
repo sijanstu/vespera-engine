@@ -88,14 +88,29 @@ Why two cores:
   240 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
+- **Visibility & culling**: a conservative terrain-horizon occlusion test (64-bin angular horizon built from
+  radial heightfield rings; a chunk/prop is culled only when the minimum horizon across its whole azimuth span
+  clears its highest point with a safety margin, using occluders strictly closer than its near edge) removes
+  hidden terrain chunks and props — typical ridge views cull 400–600 items and ~50% of triangles with
+  pixel-identical output. Frustum culling per pass, sub-pixel prop culling (<0.35 px screen footprint), front-to-back
+  ordering inside each terrain LOD for early-Z, water-plane frustum testing that skips the planar-reflection pass
+  and water shading when water is out of view, texel-snapped shadow-map caching (the depth pass is skipped when the
+  light matrix and sun are unchanged, and casters beyond the shadow box are dropped), boid compaction to visible
+  instances, grass skipped when the camera is high or looking above the horizon, and sky-pixel early-outs in SSAO,
+  depth of field and volumetric fog.
 - **Stability & frame pacing**: world-cell-anchored grass randomness (no shimmer when walking), static volumetric
   dither (no fog flicker), seamless tileable cloud/pattern textures (wrapped lattice noise, no repeat seams),
-  adaptive resolution scales only the internal render targets (the canvas backing store stays fixed and FXAA
-  upscales, so no compositor resize tears), 1.5 s cooldown + hysteresis, 100% resolution by default with a 75%
-  floor only for genuinely slow GPUs, anisotropic filtering on ground textures, opt-in GPU timer (`?gpu=1`),
-  `?res=1` to pin full resolution.
-- **Performance**: 60–85 fps at 100% resolution on an M3 Pro Retina display (135k–181k triangles, 17–27 draw
-  calls); fixed 60 Hz Blood runtime with render interpolation keeps movement identical on 60 and 120 Hz displays.
+  LOD hysteresis bands on terrain chunks (no threshold flicker), one shared shader time per frame, WebGL
+  context-loss recovery, debounced resize during window drags (no per-frame target reallocation), adaptive
+  resolution scales only the internal render targets (the canvas backing store stays fixed and FXAA upscales, so
+  no compositor resize tears), 1.5 s cooldown + hysteresis, 100% resolution by default with a 75% floor only for
+  genuinely slow GPUs, anisotropic filtering on ground textures, opt-in GPU timer (`?gpu=1`), `?res=1` to pin full
+  resolution. The launcher keeps browser vsync/frame pacing on (forcing `--disable-gpu-vsync` /
+  `--disable-frame-rate-limit` on macOS shows partial composited frames), and the HUD avoids `backdrop-filter`
+  blur over the live canvas.
+- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro; cinematic ~10 ms GPU/frame,
+  ridge views 60k–100k triangles and 6–14 draw calls after culling; fixed 60 Hz Blood runtime with render
+  interpolation keeps movement identical on 60 and 120 Hz displays.
 
 ## Extending
 
