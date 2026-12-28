@@ -1,7 +1,7 @@
 BLOOD ?= blood
 RETINA_PORT ?= 5181
 
-.PHONY: check test lint world serve run-studio all
+.PHONY: check test lint world serve desktop run-studio all
 
 all: check test lint world
 
@@ -21,6 +21,11 @@ world:
 serve: world
 	@echo "VESPERA Realms: http://localhost:$(RETINA_PORT)/index.html"
 	@cd retina && python3 -m http.server $(RETINA_PORT)
+
+# Full-performance desktop window (Chrome/Brave app mode, uncapped frame rate).
+desktop: world
+	@(cd retina && python3 -m http.server $(RETINA_PORT) >/dev/null 2>&1 &) ; sleep 1
+	@sh scripts/desktop.sh "http://localhost:$(RETINA_PORT)/index.html"
 
 run-studio:
 	$(BLOOD) run studio.main
