@@ -66,7 +66,7 @@ Why two cores:
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
   mapping (stronger near the camera), wet riverbank darkening, snow glints, slope cavity AO, PBR sun + hemisphere
   ambient. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
-  sites via curved splines and shore lanes) blends packed dirt, cobblestone and packed-snow lanes into the terrain
+  sites via terrain-cost-routed splines and shore lanes) blends packed dirt, cobblestone and packed-snow lanes into the terrain
   splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
 - **Vegetation**: conifers are slim bark trunks plus seven tiers of crossed needle-bough cards; broadleaf trees use
   crossed leaf-cluster sprays with green-to-autumn variation; bushes have their own card clusters. Beyond the near
@@ -89,9 +89,13 @@ Why two cores:
 - **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
   spiral-rotated noise) blurred and multiplied into the composite for grounded contact shading.
 - **Water**: animated multi-wave normals, Fresnel sky reflection, GGX sun glint, heightmap-driven depth colour,
-  shoreline foam, fog blend to horizon, spans the horizon.
+  shoreline foam, fog blend to horizon, spans the horizon. Opacity is depth-based (clear shallows under ~0.85 m,
+  fully opaque deep water) and water writes depth, so submerged terrain never shows through opaque ocean and the
+  composite's SSAO/DOF/volumetric fog treat the water surface as the visible surface.
 - **Planar reflections**: the scene is re-rendered from a camera mirrored across the water plane into a quarter-res
-  target; water samples it projectively, distorted by the wave normal, fading to analytic sky reflection at the edges.
+  target; underwater geometry is clipped from that pass, the water samples it with a soft 3-tap vertical smear and
+  stronger distance-scaled wave ripple, melts toward analytic sky reflection with distance, and falls back to the
+  analytic sky when no reflection pass ran (no stale-texture reads).
 - **Materials**: 512² tileable pattern maps (meadow with clumps/soil/strands; fractured rock with cracks and
   strata; packed as albedo pattern + normal + occlusion) are sampled at two world scales on terrain and rocks,
   combined with a procedural detail normal map, triplanar-style rock mapping and wet-shoreline handling.
@@ -117,7 +121,8 @@ Why two cores:
   beyond 420–460 m or inside the reflection pass beyond 150 m are skipped.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
-- **Visibility & culling**: a conservative terrain-horizon occlusion test (64-bin angular horizon built from
+- **Visibility & culling**: fully submerged seabed chunks (>1 m deep) are skipped in every pass, and lanes are
+  routed between settlements by a terrain-cost search so roads follow low ground. A conservative terrain-horizon occlusion test (64-bin angular horizon built from
   radial heightfield rings; a chunk/prop is culled only when the minimum horizon across its whole azimuth span
   clears its highest point with a safety margin, using occluders strictly closer than its near edge) removes
   hidden terrain chunks and props — typical ridge views cull 400–600 items and ~50% of triangles with
