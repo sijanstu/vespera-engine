@@ -64,7 +64,8 @@ Why two cores:
 - **Detail shading**: a tileable procedural detail map (normal + height, generated once on the CPU) is sampled at two
   scales on terrain and props to break up flat faces; cloud shadows project the sky's cloud noise onto the ground.
 - **Post**: half-res bright pass, separable Gaussian bloom chain (2 levels), radial sun-shaft march toward the sun's
-  screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade, vignette, film grain.
+  screen position, ACES filmic tonemap, cool-shadow / warm-highlight grade, vignette, film grain, then an
+  FXAA 3.11 pass cleans edges left soft by adaptive resolution.
 - **Performance**: ~250k triangles at 60-90 fps on an M3 Pro in-browser; adaptive resolution keeps a 60 fps floor and
   scales toward 120 fps on high-refresh displays; world regeneration ≈ 16 ms in Blood WASM.
 

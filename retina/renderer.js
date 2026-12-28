@@ -472,14 +472,14 @@ void main(){
   // Sun specular streak (GGX-ish tight lobe).
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(N, H), 0.0);
-  float spec = pow(ndh, 900.0) * 16.0 + pow(ndh, 180.0) * 0.18;
+  float spec = pow(ndh, 1200.0) * 26.0 + pow(ndh, 420.0) * 0.05 + pow(ndh, 90.0) * 0.012;
 
   vec3 shallow = uWaterCol * 1.35 + vec3(0.02, 0.075, 0.07);
   vec3 deep = uWaterCol * 0.35 + vec3(0.008, 0.028, 0.038);
   vec3 body = mix(shallow, deep, smoothstep(0.0, 4.0, depth));
   body *= mix(0.5, 1.0, max(uSunDir.y, 0.0)) * (uSunColor * 0.42 + uSkyAmb * 0.55);
 
-  vec3 col = mix(body, refl, fres) + uSunColor * spec * smoothstep(0.0, 0.15, uSunDir.y);
+  vec3 col = mix(body, refl, fres) + uSunColor * spec * smoothstep(0.0, 0.15, uSunDir.y) * clamp(0.25 + 2.2 * fres, 0.25, 1.0);
   // Shore foam.
   float foamLine = 1.0 - smoothstep(0.0, 0.16, depth);
   float foam = foamLine * smoothstep(0.62, 0.95, vnoise(vPos.xz * 1.6 + uTime * 0.4)) * 0.28;
@@ -560,6 +560,36 @@ void main(){
   o = vec4(col, 1.0);
 }`;
 
+const FS_FXAA = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 o;
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main(){
+  vec3 rgbM = texture(uTex, vUv).rgb;
+  float lM = luma(rgbM);
+  float lNW = luma(texture(uTex, vUv + uTexel * vec2(-1.0, -1.0)).rgb);
+  float lNE = luma(texture(uTex, vUv + uTexel * vec2( 1.0, -1.0)).rgb);
+  float lSW = luma(texture(uTex, vUv + uTexel * vec2(-1.0,  1.0)).rgb);
+  float lSE = luma(texture(uTex, vUv + uTexel * vec2( 1.0,  1.0)).rgb);
+  float lS = luma(texture(uTex, vUv + uTexel * vec2( 0.0,  1.0)).rgb);
+  float lN = luma(texture(uTex, vUv + uTexel * vec2( 0.0, -1.0)).rgb);
+  float lE = luma(texture(uTex, vUv + uTexel * vec2( 1.0,  0.0)).rgb);
+  float lW = luma(texture(uTex, vUv + uTexel * vec2(-1.0,  0.0)).rgb);
+  float lMin = min(lM, min(min(lS, lN), min(lE, lW)));
+  float lMax = max(lM, max(max(lS, lN), max(lE, lW)));
+  if (lMax - lMin < 0.04) { o = vec4(rgbM, 1.0); return; }
+  vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+  float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+  float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+  dir = clamp(dir * rcpMin, -8.0, 8.0) * uTexel;
+  vec3 rgbA = 0.5 * (texture(uTex, vUv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(uTex, vUv + dir * (2.0 / 3.0 - 0.5)).rgb);
+  vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(uTex, vUv + dir * -0.5).rgb + texture(uTex, vUv + dir * 0.5).rgb);
+  float lB = luma(rgbB);
+  o = vec4((lB < lMin || lB > lMax) ? rgbA : rgbB, 1.0);
+}`;
+
 // ---------------------------------------------------------------------------------------------
 // Programs
 // ---------------------------------------------------------------------------------------------
@@ -572,6 +602,7 @@ const progWater = program(VS_WATER, FS_WATER);
 const progBright = program(VS_FULL, FS_BRIGHT);
 const progBlur = program(VS_FULL, FS_BLUR);
 const progComposite = program(VS_FULL, FS_COMPOSITE);
+const progFxaa = program(VS_FULL, FS_FXAA);
 
 const emptyVAO = gl.createVertexArray();
 
@@ -868,6 +899,7 @@ function ensureTargets(w, h) {
     gl.deleteTexture(renderTargets.bloomA); gl.deleteTexture(renderTargets.bloomB);
     gl.deleteTexture(renderTargets.bloom2A); gl.deleteTexture(renderTargets.bloom2B);
     gl.deleteTexture(renderTargets.reflTex); gl.deleteTexture(renderTargets.reflDepth);
+    gl.deleteTexture(renderTargets.ldrTex); gl.deleteFramebuffer(renderTargets.ldrFBO);
     gl.deleteFramebuffer(renderTargets.reflFBO);
     gl.deleteFramebuffer(renderTargets.sceneFBO); gl.deleteFramebuffer(renderTargets.brightFBO);
     gl.deleteFramebuffer(renderTargets.blurAFBO); gl.deleteFramebuffer(renderTargets.blurBFBO);
@@ -880,6 +912,8 @@ function ensureTargets(w, h) {
   const reflTex = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const reflDepth = texture2D(hw, hh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const reflFBO = framebuffer(reflTex, reflDepth);
+  const ldrTex = texture2D(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  const ldrFBO = framebuffer(ldrTex, null);
   const qw = Math.max(1, w >> 2), qh = Math.max(1, h >> 2);
   const bloomA = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
   const bloomB = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
@@ -890,7 +924,7 @@ function ensureTargets(w, h) {
   const blurBFBO = framebuffer(bloomB, null);
   const blur2AFBO = framebuffer(bloom2A, null);
   const blur2BFBO = framebuffer(bloom2B, null);
-  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, reflTex, reflDepth, reflFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
+  renderTargets = { w, h, hw, hh, qw, qh, sceneColor, sceneDepth, sceneFBO, reflTex, reflDepth, reflFBO, ldrTex, ldrFBO, bloomA, bloomB, bloom2A, bloom2B, brightFBO, blurAFBO, blurBFBO, blur2AFBO, blur2BFBO };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1264,7 +1298,7 @@ function render(time) {
     sunVis = edge * smoothstep(0.0, 0.3, sunDir[1]) * (1.0 - info[12] * 0.5);
     sunSx = sx; sunSy = sy;
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.ldrFBO);
   gl.viewport(0, 0, w, h);
   gl.useProgram(progComposite.p);
   gl.uniform2f(progComposite.u.uSunPos, sunSx, sunSy);
@@ -1277,6 +1311,15 @@ function render(time) {
   gl.uniform1f(progComposite.u.uExposure, exposure * 0.9);
   gl.uniform1f(progComposite.u.uTime, time / 1000);
   gl.uniform1f(progComposite.u.uSunVis, sunVis);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // ---- 5. FXAA to screen -----------------------------------------------------------------
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(progFxaa.p);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.ldrTex);
+  gl.uniform1i(progFxaa.u.uTex, 0);
+  gl.uniform2f(progFxaa.u.uTexel, 1 / w, 1 / h);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
 }
