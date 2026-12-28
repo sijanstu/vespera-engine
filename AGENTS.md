@@ -18,8 +18,13 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
 - `vespera_grid_size() -> u64` (513)
 - `vespera_preset_count() -> u64` (4: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin)
 - `vespera_world_generate(seed: u64, preset: i64, mut heights: [f32], mut inst: [f32], max_inst: u64) -> u64`
-  — writes 257² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
-  (`kind`: 0 conifer, 1 bush, 2 rock, 3 boulder, 4 grass). JS passes u64/i64 as BigInt, slice as `(ptr, len)`.
+  — writes 513² heights and `count × 8` f32 instance words `(x, y, z, scale, rotY, kind, variation, pad)`
+  (`kind`: 0 conifer, 1 broadleaf, 2 rock, 3 boulder, 4 grass tuft, 7 house, 8 hall, 9 watchtower, 10 well,
+  11 fence, 12 lantern, 13 crates, 14 lighthouse, 15 bush; 5/6 are renderer-only far tree LODs). JS passes
+  u64/i64 as BigInt, slice as `(ptr, len)`.
+- `vespera_sites(preset: i64, seed: u64, mut out: [f32]) -> u64` — writes 3 settlement records
+  `(x, z, pad_height, pad_radius)` chosen on terrain-graded gentle lowland; the renderer builds roads/cobbles
+  and walk colliders from them. `height_at` includes carved rivers and flattened pads.
 - `vespera_height_at(x: f32, z: f32, seed: u64, preset: i64) -> f32`
 - `vespera_preset_info(preset: i64, mut out: [f32]) -> u64` — 35 floats: size, water, snowLine, rockSlope,
   sunElev, sunAzim, sunIntensity, sunRGB, fogDensity, fogHeight, clouds, grassRGB, rockRGB, sandRGB, snowRGB,
@@ -33,8 +38,10 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
 - `vespera_wind(preset, seed, time_s: f32, mut out: [f32]) -> u64` — wind x/z.
 
 Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind); `retina` only uploads
-the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1 ms/tick for
-140 boids on an M3. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum culling.
+the live WASM buffers to the GPU (instanced birds, player camera) and paints. Runtime cost is ~0.1–0.5 ms/tick
+for 140 boids on an M3 (preset site search included). Sun follows a full solar arc (elevation + rotating azimuth)
+across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum
++ horizon culling; props use per-kind far LODs, draw distances, sub-pixel culling and shadow-caster flags.
 
 Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats() }`.
 `occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame

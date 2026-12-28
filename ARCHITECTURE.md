@@ -7,7 +7,7 @@
 │  math → ecs → sim → physics → particles → render   (deterministic organs, property-tested) │
 │                                                                                            │
 │  world:  f32 noise → terrain heightfield → splat rules → deterministic scatter → presets   │
-│  bridge: @export vespera_world_generate / vespera_height_at / vespera_preset_info          │
+│  bridge: @export vespera_world_generate / vespera_height_at / vespera_preset_info / sites  │
 └───────────────────────────────────────────┬────────────────────────────────────────────────┘
                                             │ typed buffers in WASM linear memory
 ┌───────────────────────────────────────────▼────────────────────────────────────────────────┐
@@ -39,14 +39,23 @@ Why two cores:
 
 1. **Preset** (`world/presets.blood`): size, island factor, base/mountain amplitudes and frequencies, lake carve,
    water/snow lines, slope threshold, sun elevation/azimuth/intensity/colour, fog density/height, cloud cover,
-   five material colours + tree colour, scatter densities.
+   five material colours + tree colour, scatter densities, river parameters and three terrain-graded settlement
+   sites (chosen once per seed on gentle lowland ground with a deterministic candidate search and best-candidate
+   reserve; stored in the preset as `sx/sz/sh`).
 2. **Height** `height_at(p, x, z)`: rolling fbm floor + ridged mountain mask + medium/fine detail + lake carve +
-   island/rim falloff to ocean.
-3. **Scatter** (`world/scatter.blood`): deterministic SplitMix streams per category (conifer/bush, rock/boulder,
-   grass tuft) filtered by height, slope and biome rules; each instance is 8 f32 words: x, y, z, scale, rotY, kind,
-   variation, pad.
-4. **Bridge** (`bridge/api.blood`): writes the 257×257 heightfield and instance buffer into JS-owned memory
-   (bounds-checked Blood slices), returns the instance count; preset info written as 35 f32 words.
+   island/rim falloff to ocean + **carved meandering river channels** (lowland/valley floors cut below the water
+   plane so the global water surface fills a winding river) + **flattened village pads** blended over 20 m so
+   buildings sit level on a graded terrace.
+3. **Scatter** (`world/scatter.blood`): settlements first (main village, hamlet, outpost: houses, longhouse/hall,
+   well, lantern posts, fence runs, crates, and a watchtower or coastal lighthouse), then deterministic SplitMix
+   streams for trees/bushes (biome-weighted: desert favours broadleaf, temperate/alpine favour conifers), rocks and
+   hillside grass tufts, all excluded from village pads and road corridors; each instance is 8 f32 words:
+   x, y, z, scale, rotY, kind, variation, pad. Kinds: 0 conifer, 1 broadleaf, 2 rock, 3 boulder, 4 grass tuft,
+   5/6 far tree LODs (runtime-only), 7 house, 8 hall, 9 watchtower, 10 well, 11 fence, 12 lantern, 13 crates,
+   14 lighthouse, 15 bush.
+4. **Bridge** (`bridge/api.blood`): writes the 513² heightfield and instance buffer into JS-owned memory
+   (bounds-checked Blood slices), returns the instance count; preset info written as 35 f32 words; `vespera_sites`
+   returns the three `(x, z, pad_height, pad_radius)` site records.
 
 ## Retina renderer (WebGL2)
 
@@ -55,13 +64,26 @@ Why two cores:
   and water reflections so terrain/sea blend seamlessly into the horizon.
 - **Terrain**: 512×512 grid mesh from a 513² Blood heightfield with domain-warped ridged crags, splat by
   height/slope/noise into grass / stratified rock / sand / snow, soil patches, three-scale detail normal/albedo
-  mapping (stronger near the camera), wet shoreline darkening, slope cavity AO, PBR sun + hemisphere ambient.
-- **Vegetation**: conifer and broadleaf trees are alpha-tested foliage cards using canvas-generated drooping-bough
-  needle textures and clumped leaf textures with backlit translucency, wind sway and leafy shadows; near-field grass is a 19,600-instance shader
-  field of curved, tapered four-row blades with wind bending, wrapped around the camera, sampling the heightmap,
-  shadow map and cloud shadows.
-- **Props**: GPU-instanced conifers, broadleaf bushes, faceted rocks/boulders, wind-swept grass tufts; per-instance
-  rotation/scale/variation, snow settling on upward faces above the snow line.
+  mapping (stronger near the camera), wet riverbank darkening, snow glints, slope cavity AO, PBR sun + hemisphere
+  ambient. A 513² road/plaza mask (R = dirt lanes with pebbles, G = village cobble, generated in JS from the Blood
+  sites via curved splines and shore lanes) blends packed dirt, cobblestone and packed-snow lanes into the terrain
+  splat; the heightmap texture is uploaded transposed so GPU ground queries match `terrainAt` exactly.
+- **Vegetation**: conifers are slim bark trunks plus seven tiers of crossed needle-bough cards; broadleaf trees use
+  crossed leaf-cluster sprays with green-to-autumn variation; bushes have their own card clusters. Beyond the near
+  LOD (~200 m) trees switch to **three crossed silhouette-card impostors** with canvas-painted conifer/broadleaf
+  silhouettes (6 tris, alpha-tested). Foliage is backlit/translucent, sways in wind (main + shadow passes) and takes
+  a winter dusting.
+- **Grass**: a two-ring shader field wraps the camera — a dense 96² near ring of 5-row curved blades with wildflower
+  heads (white/butter/lilac) and a cheaper 88² far ring of single-quad blades — with world-cell randomness, wind
+  waves, road/plaza suppression, water/snow-line exclusion and a near-lens fade so blades never fill the screen.
+  Scattered hillside grass clumps (kind 4, crossed alpha cards) fill mid/far slopes within 150 m.
+- **Villages & landmarks**: timber-frame cottages and thatched longhouses built from procedural geometry (stone
+  plinths, plaster infill, timber posts/beams, gabled tile/thatch roofs with overhang, ridge beam, chimney, framed
+  doors and shuttered-style windows) plus wells, fence runs, street lanterns, crate/barrel stacks, a stone
+  watchtower and a coastal lighthouse. Materials are fully procedural in the prop shader (brick/plaster/timber/
+  shingle/thatch/door planks/iron/lit glass) with PBR lighting, snow caps on roofs and foliage in winter worlds,
+  desert adobe tinting for Dune Sea, and warm emissive windows/lanterns that bloom as the sun drops. Walk mode
+  collides with building footprints. Each building has a far LOD (box + gable roof, ~20 tris) past ~135 m.
 - **Shadows**: 2048² directional depth map snapped to texels with a rotated 10-tap Vogel-disk PCF (smooth
   penumbra, no blocker-search shimmer); grass uses a single-tap shadow test.
 - **Ambient occlusion**: half-res depth-reconstructed **SSAO** (8-sample hemisphere, world-space radius,
@@ -74,6 +96,9 @@ Why two cores:
   strata; packed as albedo pattern + normal + occlusion) are sampled at two world scales on terrain and rocks,
   combined with a procedural detail normal map, triplanar-style rock mapping and wet-shoreline handling.
   Cloud shadows project the sky's cloud noise onto the ground.
+- **Sun & time**: Blood's `sun_for` drives a full **solar arc** across the time slider (4h–21h): low warm dawn,
+  high noon, low dusk with rotating azimuth (east to west), driving lighting, sky, shadows, water glint and the
+  dusk lamp/window glow.
 - **Post**: depth-of-field bokeh from the depth buffer (5-tap, cinematic focus pull), 5-step ray-marched
   volumetric height fog with Henyey-Greenstein sun scattering, half-res bright pass + separable Gaussian bloom
   chain, 5-tap radial sun-shaft march toward the sun's screen position, ACES filmic tonemap, cool-shadow /
@@ -84,8 +109,12 @@ Why two cores:
   skirts on every chunk LOD to seal seams; skirt vertices carry the surface height attribute and normal of the top
   edge so they never show a colour/splat seam from far away. Visible slices are submitted with `WEBGL_multi_draw`
   (≤3 draws per pass). Near-field grass is skipped when the camera is more than 14 m above ground.
-- **Prop batching**: props are grouped per kind; each pass compacts frustum-visible instances (with far LOD cards past
-  240 m) into dynamic instance buffers, so all vegetation/rocks cost about six instanced draws per pass.
+- **Prop batching & LODs**: props are grouped per kind with per-kind metadata (cull centre/radius, top height,
+  far-LOD mesh + switch distance, hard draw distance, shadow-caster flag). Each pass compacts only visible
+  instances into dynamic instance buffers: trees switch to silhouette cards past ~200 m, buildings to box/gable
+  far LODs past ~135 m (tower 220 m, lighthouse 250 m), bushes past 95 m, small props (well 130 m, fence 115 m,
+  lantern 165 m, crates 115 m, grass tufts 150 m) are dropped entirely past their kind distance, and buildings
+  beyond 420–460 m or inside the reflection pass beyond 150 m are skipped.
 - **Live Blood runtime**: each frame calls into WASM for the boid flock (140 birds streamed to an instanced GPU buffer),
   player physics (Walk mode camera), sun elevation/azimuth and wind. The runtime tick is ~0.1 ms on an M3 Pro.
 - **Visibility & culling**: a conservative terrain-horizon occlusion test (64-bin angular horizon built from
@@ -108,9 +137,10 @@ Why two cores:
   resolution. The launcher keeps browser vsync/frame pacing on (forcing `--disable-gpu-vsync` /
   `--disable-frame-rate-limit` on macOS shows partial composited frames), and the HUD avoids `backdrop-filter`
   blur over the live canvas.
-- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro; cinematic ~10 ms GPU/frame,
-  ridge views 60k–100k triangles and 6–14 draw calls after culling; fixed 60 Hz Blood runtime with render
-  interpolation keeps movement identical on 60 and 120 Hz displays.
+- **Performance**: 60–120 fps at 100% resolution (1622×1889 Retina) on an M3 Pro — 120 fps in the cinematic orbit
+  (98k tris, 16 draws, 502 culled), 60 fps in village views (115k tris, 27 draws), walk 60 fps, all four presets
+  60 fps at 100%; ridge views ~6–14 draws. Blood runtime tick 0.1–0.5 ms (0.04–0.12 ms in the WASM benchmark) with
+  fixed 60 Hz stepping and render interpolation identical on 60/120 Hz displays.
 
 ## Extending
 
