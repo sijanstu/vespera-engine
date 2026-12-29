@@ -236,6 +236,39 @@ because it is original, zero-file, 70k tris total and already animated with Bloo
 flair, the safer route is to keep creating original flashy Wardrobe and role costumes with the techniques already in
 place: strong silhouettes, layered materials, emissive rune inlays, contrast palettes and animation flourishes.
 
+### Meshy.ai PUBG tag + AI-generated character audit (Dec 2026)
+
+The live `https://www.meshy.ai/tags/pubg` page is behind Cloudflare for our tooling; reviewed the archived
+2026-10-09 snapshot plus Meshy's current help-centre policies.
+
+- **What the tag page lists:** 15 community models, headed by *PUBG Soldier*, *PUBG-Inspired Tactical Kurta Character
+  Sheet*, *Stealth Operative*, *Taktiksel Zırhlı Operatör*, *Pink Winged Helmet*, *PUBG Customization Screen*,
+  *Gentleman in Period Attire*, *Yellow Camo Shark Hoodie*, *Colorful Shark Hoodie Outfit* and several *Q-version PUBG*
+  male/female characters. Exports are listed as STL/3MF/FBX/GLB/OBJ/USDZ; the page labels the collection “License: Free
+  for Commercial Use”.
+- **Meshy's actual licence rules (help.meshy.ai, Dec 2026):**
+  - Community-published **3D models are shared under CC0**; the images used to make them are CC BY-NC 4.0.
+  - Models generated on the **Free plan are CC BY 4.0** (commercial use allowed with “Model created with Meshy – CC BY
+    4.0 License” credit). Paid/private outputs are owned by the creator; API output belongs to the caller.
+  - **The copyright checklist explicitly forbids** generating assets based on copyrighted characters, logos, branded
+    designs or fan art, even when the tool allows it. IP filtering is **off by default**; uploading unlicensed references
+    gives no rights to the result. The licence you get from Meshy never overrides third-party IP.
+- **Verdict:** PUBG-named/tagged Meshy models (helmet + shirt + tie “PUBG Soldier”, “PUBG Customization Screen”, Q-version
+  PUBG characters) carry the same Krafton IP/trademark risk as the Sketchfab collection — do not ship them. Generic
+  original community models (e.g. *Stealth Operative*, *Tactical Operator*, *Gentleman in Period Attire*) may be usable
+  under CC0 **after** checking each model page, asset lineage, likeness/brand marks and mesh/rig quality. They are real
+  textured meshes, but AI output is usually a static A/T-pose mesh with uneven topology, so auto-rig + animation and
+  polygon/texture cleanup are required.
+- **Agreed direction:** stop trying to recreate hero characters from primitive geometry — the procedural blocky look is
+  below the visual bar for realistic characters. Use actual textured, skinned GLB characters (Meshy originals generated
+  from non-infringing prompts, generic CC0 community models, Quaternius CC0, or CC-BY rigged models) behind an optional
+  glTF-skinning pack. The existing procedural cast stays as the zero-file/offline fallback; the pack will be loaded only
+  when present and disabled by `?nomodels=1`.
+- **Pipeline needed for any Meshy/GLB character:** generate/export `.glb` (auto-rig + animation clips), verify the model
+  page licence/prompt, keep credit records, downscale textures to 1K albedo + 512 packed normal/roughness/AO, keep
+  ≤ 4 MB compressed per pack, add a raw-WebGL2 glTF 2.0 skinning loader (joints, weights, inverse bind matrices,
+  animation samplers/channels, shadow/depth skinning), LOD to billboard past 60–80 m and test in the 60 Hz engine.
+
 ### Character-related extras
 
 - **First-person presence:** gloved hand + wooden club/sickle view-model bobbing with steps, swing arc synced to the
