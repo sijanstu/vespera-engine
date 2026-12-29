@@ -99,28 +99,40 @@ Why two cores:
 - **Renderer integration**: `makeGameplayBucket` creates five dynamic prop buckets appended to `scene.props`:
   kind 29 herb cards (material 31: procedural serrated leaves + tiny pale blossoms), kind 30 slime blobs
   (material 32: glossy moss body + ember-eye vertices marked by `uv.x = 1`, hit-flash in `iParams.z`/`vAux`, bob and
-  squash in `VS_PROPS`), kind 31 villagers (material 33: merged humanoid geometry, role palettes in `FS_PROPS`,
-  vertex-shader limb swing around local pivots), kind 32 ichor droplets (material 34: glossy crimson beads) and
-  kind 33 ground stains (material 35: wet dark irregular puddles). `syncGameplayProps()` rewrites compact instance
+  squash in `VS_PROPS`), kind 31 villagers (material 33: one merged sculpted humanoid carrying all six role costumes
+  via a `uv.y` mask plus natural role palettes in `FS_PROPS`; hierarchical thigh/shin, upper-arm/forearm, head, cloak
+  and hem poses in `VS_PROPS`, including walking gait, greeting wave and talk gestures), kind 32 ichor droplets
+  (material 34: glossy crimson beads) and kind 33 ground stains (material 35: wet dark irregular puddles). `syncGameplayProps()` rewrites compact instance
   arrays each frame from Blood state (no WASM allocation, no shadow-cache invalidation since all five buckets have
   `shadow: false`). `stepSim` runs `vespera_game_step`, `vespera_npc_step`, `vespera_fx_step` and `pumpGameEvents()`
   in the fixed 60 Hz tick, gates movement while dead and respawns the player on the plaza spawn when Blood returns the
   respawn event. HUD updates are throttled to ~11 Hz; interaction/crosshair updates run per frame. `?notex=1` only
   disables the Poly Haven arrays — gameplay props are procedural and work identically.
-- **Villagers, dialogue & audio** (`npc/`, `fx/`, `audio/`): 18 villagers (12 words each: position, yaw, role, variant,
-  site, clock, state, line id, talk timer, talk count) orbit plaza anchors, stop for a live player within 3.5 m and
-  hold a 4.6 s speech state after `vespera_npc_talk`. Blood returns `line_id + 1`; `retina/npc_data.js` maps the 48
+- **Villagers, dialogue & audio** (`npc/`, `fx/`, `audio/`): 18 villagers (16 words each: position, yaw, role, variant,
+  site, clock, state, line id, talk timer, talk count, gesture, gesture timer, greet cooldown, reserved) orbit plaza
+  anchors, stop for a live player within 3.5 m, back out to 2.6 m personal space, trigger a timed greeting wave and
+  hold a 4.6 s speech state (two-handed talk gesture) after `vespera_npc_talk`. Blood returns `line_id + 1`; `retina/npc_data.js` maps the 48
   ids to localized strings and `audio/audio.blood` renders six formant voice archetypes. `fx/` holds 160 × 10-word
   slots: melee snapshots detect real damage/kill and call `vespera_fx_burst` (8 hit droplets or 20 kill droplets + 3
   puddles); `fx.step` integrates gravity, terrain/water impact and ageing into stains. Audio: 26 cues, 3 seamless 8 s
   loops (wind, modal pad, night/mire) and voice barks rendered to 48 kHz PCM in Blood; `retina/audio.js` builds a
   Web Audio graph with sfx/ambience/music/voice buses, spatial panning, distance low-pass, cached `AudioBuffer`s,
   scene-aware loop gains, persisted settings and `?noaudio=1` hard disable.
-- **HUD**: DOM/CSS overlay inside `.hud` in the shared Blood design system: quest card, vitality bar, 3 item slots,
-  crosshair target/combat rings, prompt, toast, hit marker, SVG slash sweep, hurt vignette, death card, subtitle strip,
-  and a Sound & accessibility panel (five volume sliders, subtitles, mute; `M` toggles mute). `layoutHud()` writes the
-  measured bar height to `--bar-h` so overlays stay clear when the control bar wraps on mobile. Shown only in Walk mode
-  for gameplay HUD (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **HUD, Wardrobe & game-feel**: DOM/CSS overlay inside `.hud` in the shared Blood design system: quest card,
+  vitality bar, 3 item slots, crosshair target/combat rings, prompt, toast, hit marker, SVG slash sweep, hurt vignette,
+  death card, subtitle strip, a Sound & accessibility panel (five sliders, subtitles, mute; `M`), and a **Wardrobe**
+  panel with four original first-person outfit + blade skins (Wayfarer, Ember Warden, Frostwatch, Gilded Hall;
+  `localStorage` key `vespera.wardrobe.v1`; `body[data-skin]` tints the slash trail). World overlays: villager
+  nameplates, damaged/near slime health bars, pooled floating damage/heal/loot text and a kill flash. `layoutHud()`
+  writes the measured bar height to `--bar-h` whenever the hint or wrap changes, so overlays clear the control bar on
+  mobile. Gameplay HUD shows only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **First-person viewmodel & contact shadows**: `buildViewmodelMesh()` is a single static merged VAO (beveled blade,
+  guard, gloved fingers, forearm sleeve, emissive rune) drawn once after FXAA in Walk mode through `progViewmodel`,
+  animated by swing timer state word 5, walk bob and aspect-compensated horizontal offset (`uHoriz`). It bypasses FBO
+  depth/post-processing and needs no per-frame uploads. Contact shadows are one instanced quad batch (`progContact`,
+  up to 56 quads for nearby villagers/slimes) drawn after props with alpha blending and `depthMask(false)`, so dynamic
+  characters are grounded without invalidating the cached static shadow map. Overlay updates run at ~12.5 Hz, only
+  touch visible elements, use transforms/opacity, cull by distance and screen bounds, and cache the projection basis.
 
 ## Retina renderer (WebGL2)
 

@@ -26,9 +26,22 @@ The first three phases of this plan now ship in the engine (51 Blood tests, 0 li
   3.5 m, timed speech state, per-NPC talk count and context-aware line selection (herbs → slime hunt → well turn-in →
   chain complete), 48 original lines localized in `retina/npc_data.js`. `E` near a villager talks, plays a formant
   bark and shows a subtitle strip; subtitles can be turned off in settings.
-- **`retina` procedural humanoids.** Original low-poly merged geometry (tunic, mantle, belt, cloak, hair cap, eyes,
-  articulated limbs) in a dynamic instanced bucket; vertex-shader limb swing around local pivots; role-specific PBR
-  palettes in the prop shader; zero external models, no glTF loader or skeleton dependency. Works with `?notex=1`.
+- **`retina` procedural humanoids (upgraded).** One merged sculpted mesh carries every role costume (Elder robe/stole/
+  wide hat/beard/staff, Herbalist apron/straw hat/satchel, Smith leather apron/bracers/shoulder pad/hammer/moustache,
+  Wayfarer open hood/scarf/pack/bedroll, Child cap/neckerchief/pack, Villager headscarf/apron/basket) with two palettes
+  per role. A `uv.y` mask collapses unworn outfits in VS_PROPS, so all 18 villagers remain one instanced draw call.
+  The hierarchical procedural rig throws thighs/shins, upper arms/forearms, head nod/tilt, torso bob, cloak and hem
+  secondary motion, with a walking gait, a timed greeting wave and two-handed talk gestures driven by new `npc/` state
+  (16 words: gesture, gesture timer, greet cooldown). Greeting villagers back out to a 2.6 m personal bubble.
+  FS_PROPS adds natural skin/fabric/leather/hair/eye/metal shading, high-frequency fabric bump and a soft skin rim.
+- **First-person arm, blade skins & Wardrobe.** A single static merged VAO (glove with fingers, forearm sleeve, beveled
+  diamond-section blade, guard/pommel, emissive rune inlay) renders after FXAA, animated by breath/walk bob and the
+  0.42 s swing arc. The Wardrobe panel offers four original outfit + blade skins (Wayfarer, Ember Warden, Frostwatch,
+  Gilded Hall), persisted in `localStorage`; the HUD slash trail follows the skin.
+- **Illusion-of-realism overlays & grounding.** Dynamic contact shadows for nearby villagers/slimes use one instanced
+  alpha quad batch (no shadow-map invalidation). Projected DOM overlays add villager nameplates, slime health bars,
+  floating damage/heal/loot numbers and a kill flash, throttled to ~12.5 Hz with pooled transform-only elements and a
+  cached camera basis. Zero external models, no glTF loader or skeleton dependency; `?notex=1` still works.
 - **`fx/` — deterministic ichor splatter.** Melee hits launch 8 droplets and cleanses launch 20 droplets + 3 puddles;
   droplets integrate at 60 Hz with gravity, terrain/water impact and settle into stains that shrink out after ~6–11 s.
   Rendered as two dynamic prop buckets (glossy crimson beads and wet dark pools).
@@ -137,8 +150,9 @@ formant preset, colour cue and 4–8 short lines.
 
 ## 3. Characters
 
-**Implemented today:** Option A below — 18 procedural villagers, flat Blood buffers, vertex-shader limb animation
-and contextual dialogue (plus first-person sword swing feedback, though not yet a visible hand/weapon view-model).
+**Implemented today:** Option A below — 18 procedural villagers, flat Blood buffers, role costumes, a hierarchical
+procedural rig (gait, wave and talk gestures, cloak/hem sway), contextual dialogue, and a first-person arm + blade
+viewmodel with four Wardrobe skins, plus contact shadows and game-feel DOM overlays.
 The next level is Option B; there is still **no glTF loader or skeleton/skinning** in the repo.
 
 ### Option A — procedural characters (fastest, fits the current engine)
@@ -225,7 +239,7 @@ path.
 4. **Next — CC0 sound pack:** Kenney UI/impact + CC0 Freesound ambience layers per realm/time; lazy manifest loader,
    WebM/M4A; credited files; keep the Blood synth as the offline fallback.
 5. **Next — recorded/TTS voices & richer dialogue:** optional Piper/Kokoro generated or human-recorded lines with
-   license log, branching quest dialogue, NPC schedules by time of day and a first-person hand/weapon view-model.
+   license log, branching quest dialogue and NPC schedules by time of day (the first-person hand/weapon viewmodel now ships).
 6. **Next — optional skeletal glTF pack:** minimal skinning loader + Quaternius CC0 characters/animations,
    shadow-pass skinning, `?nomodels=1` fallback, size/LOD budget.
 7. **Polish / launch content:** more music beds, weather, accessibility audit, short voiced trailer, performance

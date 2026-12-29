@@ -29,8 +29,9 @@
 Blood (a deterministic systems language) and compiled to WebAssembly; its renderer is a raw
 WebGL2 pipeline with no third-party 3D libraries. The Blood side grows worlds, carves rivers, grades village pads,
 scatters forests and settlements, runs physics/flocking/sun/wind and a full gameplay layer (interaction, inventory,
-bounty quests, slime melee combat), 18 plaza villagers with contextual dialogue, deterministic ichor splatter and
-Blood-synthesised audio at a fixed 60 Hz, and streams typed buffers straight to the GPU. The GPU side
+bounty quests, slime melee combat), 18 costumed plaza villagers with procedural rigs, gestures and contextual
+dialogue, deterministic ichor splatter and Blood-synthesised audio at a fixed 60 Hz, and streams typed buffers straight
+to the GPU. The GPU side
 paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog, cinematic post-processing and
 an engineered visibility stack. Even the landing page and guides site are generated with Blood itself:
 `site/app/main.blood` renders the landing page through `anomalyco/blood-web`, with a custom WebGL2 blood-ink fluid
@@ -249,9 +250,22 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   bar at any width. Everything is DOM/CSS over the canvas (no `backdrop-filter`) and keyboard-first, with deterministic
   `gameplay`, `audio`, `npc` and `fx` test suites covering quests, inventory caps, enemy AI, damage, death/respawn,
   PCM synthesis determinism, dialogue context/timers and droplet integration.
-- **Villagers & dialogue**: 18 original low-poly humanoids (merged geometry with vertex-shader limb swing, role-specific
-  palettes, instanced dynamic prop bucket, no shadow-cache invalidation) live around the three plazas. Each has a
-  contextual 48-line script across four bounty stages, timed speech bubbles, subtitles and formant voice barks.
+- **Villagers, costumes & rig**: 18 original humanoids live around the three plazas — Elder (robe, stole, wide hat, long
+  beard, staff), Herbalist (cream apron, straw hat, herb satchel), Smith (heavy leather apron, bracers, shoulder pad,
+  belted hammer, moustache), Wayfarer (open hood, wrapped scarf, travel pack + bedroll), Child (round cap, neckerchief,
+  tiny pack) and Villager (headscarf, half apron, wicker basket), each with two palette variants. One merged mesh carries
+  every costume (masked per role in the vertex shader) and a hierarchical procedural rig: thighs/shins, upper arms/
+  forearms, head nod/tilt, torso bob/breathing, cloak and tunic/robe hem secondary sway, walking gait, a timed greeting
+  wave and two-handed talk gestures selected by `npc/` state. Natural skin/fabric/leather/hair/metal shading plus a soft
+  skin rim keeps them alive in sun and shade. Each has a contextual 48-line script across four bounty stages, timed
+  subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble when you approach.
+- **First-person arm + blade skins**: a single static merged viewmodel (glove with finger ridges, forearm sleeve, beveled
+  diamond-section blade, guard, pommel, emissive rune inlay) drawn once after post-processing. It follows walk bob,
+  breathing and the 0.42 s swing arc; the **Wardrobe** swaps sleeve/leather/metal/rune palettes and the HUD slash tint.
+- **Illusion-of-realism game feel**: dynamic contact shadows ground nearby villagers and slimes with one instanced quad
+  batch (no shadow-map invalidation); projected DOM overlays add villager nameplates, damaged/nearby slime health bars,
+  floating damage/heal/loot numbers and a kill flash — throttled to ~12.5 Hz with pooled elements, transform-only
+  updates, distance/off-screen culling and a cached camera basis.
 - **Ichor splatter FX**: melee hits launch 8 Blood droplets; cleanses launch 20 droplets plus three immediate ground
   puddles. Droplets arc under gravity, settle into stains where they land and fade cleanly; hit streaks and puddles are
   rendered as instanced crimson props (materials 34/35).
@@ -392,6 +406,8 @@ are independent and can run side by side during development.
 - **Sound** — press `M` to mute; the **Sound** button opens master/effects/ambience/music/voice sliders, subtitle toggle
   and mute. All effects, loop beds and villager voice barks are synthesised in Blood; sound unlocks on the first click
   or key press and settings persist in `localStorage`
+- **Wardrobe** — open **Wardrobe** to equip one of four original outfit + blade skins (Wayfarer, Ember Warden,
+  Frostwatch, Gilded Hall) for the first-person arm and sword; selection persists and tints the slash trail
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
@@ -458,7 +474,9 @@ netcode — the dual-core split is designed so each can be added without touchin
 - [ ] Cascaded sun shadows + screen-space global illumination / reflections for buildings
 - [x] Procedural audio cues, seamless ambience/music loops, formant voice barks and subtitle settings (zero files)
 - [x] Deterministic villagers, contextual dialogue, trail/attention states and ichor splatter FX
-- [ ] Rigged skeletal character pack + optional glTF skinning loader
+- [x] Role costumes, hierarchical procedural rig, wave/talk gestures, contact shadows, nameplates/health bars/floating text
+- [x] First-person arm + blade viewmodel with four original Wardrobe outfit/blade skins
+- [ ] Optional rigged skeletal glTF character pack / recorded voice pack
 - [x] PBR material maps for terrain and buildings + heightfield horizon sun shadows
 - [x] Proximity-aware scatter, bent-normal leaf cards, lush grass tufts, fern atlas and feathered bird wings
 - [x] Forest/plains clustering, Misty Mire swamp realm, understory props, world-fixed grass and feathered birds

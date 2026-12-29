@@ -61,8 +61,10 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
   up to 160 slots. `kind` 0 = sword hit (8 droplets), 1 = kill/cleanse (20 droplets + 3 puddles); droplets become
   ground stains on terrain impact.
 - `vespera_npc_init(preset, seed, mut out, max_n) -> u64`, `vespera_npc_step(preset, seed, mut npcs, n, dt, px, pz, player_alive: u64) -> u64`,
-  `vespera_npc_talk(index, quest_stage, mut npcs, n) -> u64` — 18 villagers, 12 words each `(x, y, z, yaw, role, variant,
-  site, clock, state, line_id, talk_timer, talk_count)`. `talk` returns `line_id + 1` (line = `role * 8 + slot`).
+  `vespera_npc_talk(index, quest_stage, mut npcs, n) -> u64` — 18 villagers, 16 words each `(x, y, z, yaw, role, variant,
+  site, clock, state, line_id, talk_timer, talk_count, gesture, gesture_timer, greet_cooldown, reserved)`. `state` 0 talk /
+  1 stroll / 2 attentive; `gesture` 0 none / 1 greet wave / 2 talk. Near players trigger one 1.6 s wave (7 s cooldown) and
+  villagers back out to 2.6 m personal space. `talk` returns `line_id + 1` (line = `role * 8 + slot`).
 
 Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` runs check → WASM build →
 test + lint in parallel (never run concurrent Blood builds: its incremental cache is single-owner), and
@@ -79,9 +81,9 @@ arc (elevation + rotating azimuth) across the 4h–21h slider. Terrain renders a
 and shadow-caster flags.
 
 Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats(), sun(), player(),
-teleport(x, z, yaw?), boids(), game(), audio() }`; `game()` returns `{ state, enemies, nodes, npcs, fx, target }`
-(copies) and `audio()` returns the Web Audio engine debug state (context, active voices, cached buffers, loop state,
-settings, scene).
+teleport(x, z, yaw?), boids(), game(), audio(), wardrobe(), setSkin(i) }`; `game()` returns `{ state, enemies, nodes,
+npcs, fx, target }` (copies), `audio()` returns the Web Audio engine debug state and `wardrobe()` / `setSkin(i)` expose
+the selected first-person outfit/blade skin (0 Wayfarer, 1 Ember Warden, 2 Frostwatch, 3 Gilded Hall).
 `occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame
 diffs, and the HUD reports `N culled` (chunks + props removed by frustum/horizon/sub-pixel tests) and draw calls.
 
@@ -127,19 +129,30 @@ Renderer visibility stack (keep these when adding geometry):
   not oversized blossom cards). Interaction priority: hall board overrides nearby well-ring herbs when within 3.85 m;
   villagers share the nearest-target prompt within 3 m (label `Talk to <role>`).
 - Villagers / droplets / stains are dynamic buckets kinds 31/32/33 with materials 33/34/35 and `shadow:false`.
-  Material 33 encodes `(part + 10 * limb)` in `aUv.x`; VS_PROPS swings limbs around local pivots before yaw rotation
-  and passes the part code in `vAux`; FS_PROPS selects a role palette from `vVar = role * 2 + variant`. Do not let
-  these material ids enter the foliage `leaf` branch. Stains use `vUv` radial coords; droplets are origin-centred beads.
-  Ichor FX is launched only from Blood (`fx.burst`) when a melee snapshot detects real enemy damage/kill; never mutate
-  `fxPtr` from JS.
+  Material 33 encodes `(part + 10 * limb)` in `aUv.x` and the costume mask in `aUv.y`; limbs are 0 torso, 1/2 thighs,
+  3/4 upper arms, 5 head, 6/7 forearms, 8/9 shins+boots, 10 cloak, 11 tunic/robe hem. VS_PROPS hides mismatched costumes,
+  poses the hierarchical rig before yaw rotation, and passes the part code in `vAux`; `vVar` packs
+  `role + 8*variant + 16*gesture + 64*state + 0.45*gestureAmount` (decode with `floor(vVar+0.5)` and the fractional
+  part). FS_PROPS selects role palettes from `role = mod(floor(vVar+0.5), 8)` and `variant` and adds a skin rim. Do not
+  let materials 32–35 enter the foliage `leaf` branch (it stops at 31.5). Stains use `vUv` radial coords; droplets are
+  origin-centred beads. Ichor FX comes only from Blood `fx.burst`; never mutate `fxPtr` from JS.
+- Viewmodel & contact shadows: `buildViewmodelMesh()` is one static merged VAO drawn after FXAA in Walk mode
+  (`progViewmodel`), with part ids 0 sleeve, 1 glove, 2 blade, 3 guard, 4 rune, 5 trim; `uHoriz` shrinks the horizontal
+  offset on narrow screens. Contact shadows use one instanced quad batch (`progContact`, `CONTACT_MAX 56`) drawn after
+  props with alpha blend + depthMask(false), fed by `contactTmp` in `syncGameplayProps`; never re-render the cached
+  shadow map for dynamic characters. HUD overlays (`nameplates`, `mob-bars`, `float-layer`, `kill-flash`) are pooled,
+  throttled to ~12.5 Hz by `refreshOverlays()`, transform-only, and projected through a cached camera basis.
 - Audio: `retina/audio.js` is an ES module created after WASM init (`AudioEngine`, Web Audio gain buses sfx/ambience/
   music/voice + compressor, `StereoPanner` spatialisation, `localStorage` settings). One-shots and voice barks are
   rendered on demand via `vespera_audio_*` and cached as `AudioBuffer`s; ambience loops render once on first gesture
   (3 × 8 s PCM, ~64 ms) and are crossfaded to the preset/night scene via `audio.setScene`. Blood only appends cue ids
   to gameplay state words 22..30; `pumpGameEvents()` drains them. Keep `?noaudio=1` silent (no AudioContext) and never
   let audio block the fixed 60 Hz tick. Sound settings live in `play.html` (`#settingsPanel`, `#settingsBtn`, sliders
-  `setMaster/setSfx/setAmbience/setMusic/setVoice`, `setSubtitles`, `setMuted`); `M` toggles mute, `Escape` closes.
-  HUD bottom overlays use CSS `--bar-h` set by `layoutHud()` so they stay clear of the wrapping control bar.
+  `setMaster/setSfx/setAmbience/setMusic/setVoice`, `setSubtitles`, `setMuted`); the Wardrobe panel (`#wardrobePanel`,
+  `#wardrobeBtn`, `.skin-card[data-skin]`, `localStorage` key `vespera.wardrobe.v1`) switches the first-person
+  outfit/blade skin and `body[data-skin]` slash tint; panels are mutually exclusive, `M` toggles mute, `Escape` closes
+  both. HUD bottom overlays use CSS `--bar-h` from `layoutHud()` (called on resize, fonts, and setMode hint changes) so
+  they stay clear of the wrapping control bar.
 - Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp;
   the first-open `landing` vista uses 0.05 / 1.8 focused on the village.
 - First-open landing: `landing = true` starts Alpine Dawn at `LANDING_HOUR = 10.4` with a terrain-anchored low vista
