@@ -2,7 +2,7 @@ import UIKit
 import WebKit
 import AVFoundation
 
-final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private let schemeHandler = WebSchemeHandler()
 
@@ -18,6 +18,21 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.websiteDataStore = .default()
+        config.userContentController.add(self, name: "log")
+        let hook = """
+        (function(){
+          const send = (lvl, args) => {
+            try { window.webkit.messageHandlers.log.postMessage(lvl + ': ' + Array.prototype.map.call(args, a => { try { return typeof a === 'object' ? JSON.stringify(a) : String(a); } catch(e){ return String(a); } }).join(' ')); } catch(e){}
+          };
+          const ol = console.log, ow = console.warn, oe = console.error;
+          console.log = function(){ send('LOG', arguments); ol.apply(console, arguments); };
+          console.warn = function(){ send('WARN', arguments); ow.apply(console, arguments); };
+          console.error = function(){ send('ERR', arguments); oe.apply(console, arguments); };
+          window.addEventListener('error', (e) => send('WINDOW', [e.message, e.filename, e.lineno]));
+          window.addEventListener('unhandledrejection', (e) => send('REJECT', [String(e.reason)]));
+        })();
+        """
+        config.userContentController.addUserScript(WKUserScript(source: hook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -34,6 +49,25 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
         if let url = URL(string: "app://local/play.html") {
             webView.load(URLRequest(url: url))
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        NSLog("VESPERA_JS %@", String(describing: message.body))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let auto = ProcessInfo.processInfo.arguments.contains("--autostart")
+        DispatchQueue.main.asyncAfter(deadline: .now() + (auto ? 2.5 : 5.0)) { [weak self] in
+            guard let self = self else { return }
+            if auto {
+                self.webView.evaluateJavaScript("document.getElementById('playBtn') && document.getElementById('playBtn').click();")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (auto ? 2.2 : 0.0)) { [weak self] in
+                self?.webView.evaluateJavaScript("(function(){ try { const m = window.VESPERA && VESPERA.models ? VESPERA.models() : null; const g = window.VESPERA && VESPERA.game ? VESPERA.game() : null; const c = document.getElementById('gl'); return JSON.stringify({ models: document.body.dataset.models, hasVespera: !!window.VESPERA, loaded: m && m.loaded, rows: m && m.rows ? m.rows.length : 0, modelRows: m && m.rows ? m.rows.map(r => r.model + ':' + r.clip + ':' + (r.player ? 'P' : 'E')) : [], files: m && m.files ? m.files.length : 0, clips: m && m.clips ? m.clips.length : 0, enemyAlive: g ? g.state[12] : -1, enemyPos: g && g.enemies ? g.enemies.slice(0, 3).map(v => Math.round(v * 10) / 10) : [], glErr: c && c.getContext('webgl2') ? c.getContext('webgl2').getError() : -9, mode: document.body.dataset.mode, txt: document.getElementById('loadingText').textContent }); } catch(e){ return 'diagfail ' + e; } })()") { res, err in
+                    NSLog("VESPERA_DIAG %@ %@", String(describing: res), String(describing: err))
+                }
+            }
         }
     }
 
@@ -89,7 +123,10 @@ final class WebSchemeHandler: NSObject, WKURLSchemeHandler {
         let fileURL = root.appendingPathComponent(rel)
         guard let data = try? Data(contentsOf: fileURL) else { fail(urlSchemeTask, code: 404); return }
         let mime = Self.mime(for: fileURL.pathExtension.lowercased())
-        let response = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil)
+        // A real HTTP 200 response keeps fetch() happy (res.ok, res.status, arrayBuffer/json parsing).
+        let headers = ["Content-Type": mime, "Content-Length": String(data.count), "Cache-Control": "no-store"]
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+            ?? URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
         urlSchemeTask.didReceive(response)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
