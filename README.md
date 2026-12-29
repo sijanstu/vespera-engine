@@ -12,12 +12,16 @@
 [![Assets](https://img.shields.io/badge/textures-CC0%20Poly%20Haven-f59e0b?style=for-the-badge)](#assets--credits)
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
+[![Live demo](https://img.shields.io/badge/live%20demo-vespera.sijanbhandari.com.np-ff8f5a?style=for-the-badge)](https://vespera.sijanbhandari.com.np/)
+[![Guides](https://img.shields.io/badge/guides-7%20in--depth-79b8ff?style=for-the-badge)](https://vespera.sijanbhandari.com.np/guides/)
 
 <img src="docs/media/hero-island-sun.gif" alt="VESPERA Realms — an island at sunset: the sun crosses the sky and sinks toward the ocean behind the forested peak while its glint trails across the water" width="100%" />
 
 *Animated live capture — Coastal Isles at sunset: the sun crosses the sky and sinks toward the water, its glitter path following across the sea. 100% resolution. [HD MP4](docs/media/hero-island-sun.mp4) · [poster](docs/media/hero-island-sun.webp).*
 
 </div>
+
+<p align="center"><strong><a href="https://vespera.sijanbhandari.com.np/play.html">▶ Play in your browser</a></strong> &nbsp;·&nbsp; <a href="https://vespera.sijanbhandari.com.np/">Landing page</a> &nbsp;·&nbsp; <a href="https://vespera.sijanbhandari.com.np/guides/">Guides</a> &nbsp;·&nbsp; <a href="https://github.com/sijanstu/vespera-engine">Source</a></p>
 
 ---
 
@@ -27,7 +31,9 @@ WebGL2 pipeline with no third-party 3D libraries. The Blood side grows worlds, c
 scatters forests and settlements, runs physics/flocking/sun/wind and a full gameplay layer (interaction, inventory,
 bounty quests, slime melee combat) at a fixed 60 Hz, and streams typed buffers straight to the GPU. The GPU side
 paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog, cinematic post-processing and
-an engineered visibility stack.
+an engineered visibility stack. Even the landing page and guides site are generated with Blood itself:
+`site/app/main.blood` renders the landing page through `anomalyco/blood-web`, with a custom WebGL2 blood-ink fluid
+hero and Tier 1 client ops.
 
 **Geometry, worlds and details are generated procedurally** — every tree, house, roof, chimney, cloud, drop of water,
 snowflake and star is built by code at startup. A **CC0 PBR texture pack** from
@@ -320,6 +326,7 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for internals and **[AGENTS.md](AGENT
 | `runtime` | Blood | Live 60 Hz flocking, player physics, solar arc, wind |
 | `gameplay` | Blood | Interaction, 3-slot inventory, bounty quests, bramble-slime combat, HUD state |
 | `bridge` | Blood | WASM exports for world + runtime + gameplay |
+| `site` | Blood | Landing page rendered by Blood via `anomalyco/blood-web` (views, Tier 1 ops, WebGL2 fluid hero) |
 | `retina` | WebGL2 / JS | GPU backend: terrain, props, water, sky, FX, post, HUD, gameplay UI |
 | `studio` | Blood | Native `pkg/ui` host + vector showcase scene |
 
@@ -337,7 +344,8 @@ blood build bridge --target wasm32-unknown-unknown --emit cdylib -o retina/world
 
 # 3. Play — or simply run `make desktop` for a vsynced Chrome/Brave app window
 cd retina && python3 -m http.server 5181
-# open http://localhost:5181/index.html
+# open http://localhost:5181/            (Blood-built landing page)
+# open http://localhost:5181/play.html   (live engine)
 ```
 
 ```sh
@@ -345,6 +353,7 @@ make desktop   # dedicated GPU app window; opens straight into a village-ready w
 make dev-check # check → build WASM → test + lint in parallel (Blood cache stays single-owner)
 make check test lint world   # sequential alternative
 make textures PH_SRC=/path/to/polyhaven-jpgs   # parallel 1024² albedo + packed mat pack (uses every core)
+make site         # rebuild the landing page with Blood itself (site/app on blood-web)
 make run-studio   # native Blood pkg/ui vector showcase
 ```
 

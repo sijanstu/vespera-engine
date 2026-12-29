@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick start — Vespera Engine Guides</title>
+<meta name="description" content="From zero to a running Blood-powered WebGL2 world in a few minutes — or skip setup and play the live build right now.">
+<link rel="canonical" href="https://vespera.sijanbhandari.com.np/guides/quick-start.html">
+<meta name="theme-color" content="#06090f">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Quick start — Vespera Engine Guides">
+<meta property="og:description" content="From zero to a running Blood-powered WebGL2 world in a few minutes — or skip setup and play the live build right now.">
+<meta property="og:url" content="https://vespera.sijanbhandari.com.np/guides/quick-start.html">
+<meta property="og:image" content="https://vespera.sijanbhandari.com.np/media/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <div class="nav-inner">
+    <a class="brand" href="../index.html" aria-label="Vespera Engine home"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0a0f18"/><rect x=".75" y=".75" width="30.5" height="30.5" rx="7.25" fill="none" stroke="#a3beeb" stroke-opacity=".22"/><circle cx="16" cy="13.4" r="6.2" fill="#ff8f5a"/><path d="M5 18.2h22M8 22h16M11.5 25h9" stroke="#e9effb" stroke-width="1.6" stroke-linecap="round" stroke-opacity=".9"/></svg><span class="brand-text">VESPERA<small>ENGINE</small></span></a>
+    <nav class="nav-links" aria-label="Primary"><a href="../index.html#worlds">Worlds</a><a href="../index.html#engine">Engine</a><a href="../index.html#gameplay">Gameplay</a><a href="../index.html#performance">Performance</a><a href="index.html">Guides</a></nav>
+    <div class="nav-actions">
+      <a class="nav-gh" href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="btn btn-primary btn-small" href="../play.html">Play live</a>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Open menu" aria-expanded="false"><span></span></button>
+  </div>
+</header>
+<main id="main">
+  <section class="guide-hero">
+    <div class="wrap">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">Home</a><span>/</span><a href="index.html">Guides</a><span>/</span><span>Quick start</span></nav>
+      <p class="eyebrow" style="margin-top:18px">Start here</p>
+      <h1>Quick start</h1>
+      <p class="lede">From zero to a running Blood-powered WebGL2 world in a few minutes — or skip setup and play the live build right now.</p>
+      <div class="guide-meta"><span><b>Vespera Engine</b> guide</span><span>Updated December 2026</span><span><b>MIT</b> code · <b>CC0</b> assets</span></div>
+    </div>
+  </section>
+  <div class="wrap guide-shell">
+    <aside class="guide-side" aria-label="Guide navigation"><div class="side-group"><h5>All guides</h5><a class="side-link active" href="quick-start.html">Quick start</a><a class="side-link" href="gameplay.html">Gameplay</a><a class="side-link" href="worlds.html">Worlds</a><a class="side-link" href="architecture.html">Architecture</a><a class="side-link" href="rendering.html">Rendering</a><a class="side-link" href="assets.html">Assets & credits</a><a class="side-link" href="contributing.html">Contributing</a></div><div class="side-group"><h5>On this page</h5><a class="side-link" href="#browser">Play in the browser</a><a class="side-link" href="#controls">Controls</a><a class="side-link" href="#local">Run it locally</a><a class="side-link" href="#verify">Build, test and lint</a><a class="side-link" href="#flags">Debug flags & console</a><a class="side-link" href="#troubleshooting">Troubleshooting</a></div><div class="side-note">Want to see it in motion first? <a href="../play.html">Open the live demo</a> — no install needed. For coding agents, point them at <a href="../llms.txt">llms.txt</a> and <code>AGENTS.md</code>.</div></aside>
+    <article class="prose">
+<p>This guide takes you from zero to a running Blood-powered WebGL2 world. If you only want to look around, skip the setup and jump straight into the live build.</p>
+<h2 id="browser">Play in the browser</h2>
+<p>Open <a href="../play.html">the live demo</a>. The page downloads the compiled <code>world.wasm</code> brain, the 17-layer CC0 texture pack (~7.5 MB) and the renderer, then grows the first world in WASM. No account, no installer and no extensions are required — just a browser with WebGL2 (current Chrome, Brave, Firefox and Safari all work).</p>
+<p>The first open lands on a curated late-morning vista of the Alpine Dawn forest village. Click <strong>Walk</strong> to drop into the plaza and start the bounty loop, <strong>Fly</strong> for a free camera, or <strong>Cinematic</strong> for the classic orbit. Any mode, preset or <strong>New world</strong> hands the camera over to that mode.</p>
+<h2 id="controls">Controls</h2>
+<div class="table-wrap"><table><thead><tr><th>Mode / key</th><th>What it does</th></tr></thead><tbody><tr><td><strong>Walk</strong></td><td>First-person controller; spawns in the main village plaza and enables the gameplay HUD.</td></tr><tr><td>Click canvas</td><td>Captures the mouse (pointer lock). <code>Esc</code> releases it.</td></tr><tr><td><code>WASD</code> · <code>Shift</code> · <code>Space</code></td><td>Move · sprint · jump.</td></tr><tr><td><code>E</code></td><td>Interact with the nearest herb, supply crate, well or hall bounty board.</td></tr><tr><td><code>F</code> or left click</td><td>Melee swing (0.42 s cooldown).</td></tr><tr><td><code>R</code></td><td>Use the selected bag item (Herb or Tonic).</td></tr><tr><td><code>1</code>–<code>3</code> · <code>Q</code> · wheel</td><td>Select Herb / Tonic / Ember slot.</td></tr><tr><td><strong>Fly</strong></td><td>Free camera: <code>WASD</code> + <code>Space</code>/<code>Ctrl</code>, <code>Shift</code> boosts, slides off buildings instead of clipping.</td></tr><tr><td><strong>Time</strong> slider</td><td>4h–21h solar arc: elevation and azimuth are computed by Blood every tick.</td></tr><tr><td><strong>New world</strong></td><td>Reseeds terrain, settlements, roads, forests and gameplay nodes.</td></tr></tbody></table></div>
+<h2 id="local">Run it locally</h2>
+<p>You need two things: this repository and the <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood compiler</a> (pinned to <strong>0.0.25</strong> in CI). WebAssembly builds also need <code>clang</code> and <code>lld</code>/<code>wasm-ld</code>. On macOS: <code>brew install llvm lld</code>; on Ubuntu 24.04: <code>sudo apt-get install clang lld</code>. Install Blood from its GitHub releases or its official installer, then:</p>
+<div class="codeblock"><div class="code-head"><span>terminal</span><button class="copy" type="button" data-copy="self">Copy</button></div><pre><code>export PATH=&quot;/opt/homebrew/opt/lld/bin:$HOME/.blood/bin:$PATH&quot;   # adjust to your install
+git clone https://github.com/sijanstu/vespera-engine.git
+cd vespera-engine
+make world                      # builds bridge -&gt; retina/world.wasm
+cd retina &amp;&amp; python3 -m http.server 5181
+# open http://localhost:5181/        (landing page)
+# open http://localhost:5181/play.html (live engine)</code></pre></div>
+<p><code>retina/world.wasm</code> is a build artifact and is intentionally not committed. The GitHub Pages workflow installs the pinned Linux Blood archive, verifies its SHA-256, fetches the locked packages and builds it on every push.</p>
+<h2 id="verify">Build, test and lint</h2>
+<div class="codeblock"><div class="code-head"><span>terminal</span><button class="copy" type="button" data-copy="self">Copy</button></div><pre><code>make dev-check     # check -&gt; build WASM -&gt; test + lint (parallel, ~40 tests)
+make check test lint world   # sequential alternative
+make textures PH_SRC=/path/to/polyhaven-1k-jpgs   # rebuild the CC0 texture pack</code></pre></div>
+<p>Blood's incremental cache is single-owner: never start two Blood builds at once. That is why <code>make dev-check</code> builds the WASM first and only then runs <code>test</code> and <code>lint</code> in parallel. On this Mac <code>JOBS</code> defaults to every logical core for independent jobs such as texture encoding.</p>
+<h2 id="flags">Debug flags &amp; console</h2>
+<div class="table-wrap"><table><thead><tr><th>Flag</th><th>Effect</th></tr></thead><tbody><tr><td><code>?res=1</code></td><td>Pin internal resolution at 100% (disables adaptive scaling).</td></tr><tr><td><code>?gpu=1</code></td><td>Enable the <code>EXT_disjoint_timer_query_webgl2</code> GPU timer.</td></tr><tr><td><code>?noocc</code> / <code>?nocull</code></td><td>Disable horizon occlusion / all culling for A/B inspection.</td></tr><tr><td><code>?nowater</code> / <code>?noreflect</code></td><td>Skip water or planar reflections.</td></tr><tr><td><code>?nograss</code> / <code>?noao</code> / <code>?notex</code></td><td>Skip grass, SSAO, or the CC0 texture pack (procedural fallback).</td></tr><tr><td><code>?nofoes</code></td><td>Hide slime visuals for clean landscape shots; gameplay rules still run.</td></tr></tbody></table></div>
+<p>The console hook is <code>window.VESPERA = { cam, world, heightAt, setTime, occlusion, freeze, stats, sun, player, teleport, boids, game }</code>. <code>freeze(true)</code> pauses simulation and shader time for identical A/B frames; <code>game()</code> returns copies of the 32-word gameplay state, 15 enemies, 24 nodes and the current interaction target.</p>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<div class="callout"><b>Blank canvas or shader error?</b> Confirm WebGL2 is available in your browser and hardware acceleration is on. <b>Texture warning?</b> A missing texture pack falls back to procedural materials automatically; add <code>?notex=1</code> to force the fallback. <b>WASM 404?</b> Run <code>make world</code> so <code>retina/world.wasm</code> exists next to <code>play.html</code>. <b>Low FPS?</b> Measure with one foreground tab at <code>?res=1&amp;gpu=1</code> — background browsers share the GPU.</div>
+<div class="guide-pager"><span></span><a class="pager-link next" href="gameplay.html"><span>Next →</span><b>Gameplay</b></a></div></article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="../index.html" aria-label="Vespera Engine home"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0a0f18"/><rect x=".75" y=".75" width="30.5" height="30.5" rx="7.25" fill="none" stroke="#a3beeb" stroke-opacity=".22"/><circle cx="16" cy="13.4" r="6.2" fill="#ff8f5a"/><path d="M5 18.2h22M8 22h16M11.5 25h9" stroke="#e9effb" stroke-width="1.6" stroke-linecap="round" stroke-opacity=".9"/></svg><span class="brand-text">VESPERA<small>ENGINE</small></span></a>
+        <p>A dual-core game engine: Blood compiled to WebAssembly for deterministic worlds and gameplay, painted by a raw WebGL2 PBR renderer. MIT licensed, CC0 assets, original IP.</p>
+      </div>
+      <div class="footer-col"><h4>Explore</h4>
+        <a href="../play.html">Play live</a><a href="../index.html#worlds">Worlds</a><a href="../index.html#engine">Engine</a><a href="../index.html#performance">Performance</a><a href="../index.html#gameplay">Gameplay</a>
+      </div>
+      <div class="footer-col"><h4>Guides</h4>
+        <a href="quick-start.html">Quick start</a><a href="gameplay.html">Gameplay</a><a href="worlds.html">Worlds</a><a href="architecture.html">Architecture</a><a href="rendering.html">Rendering</a><a href="assets.html">Assets</a><a href="contributing.html">Contributing</a>
+      </div>
+      <div class="footer-col"><h4>Project</h4>
+        <a href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub repository ↗</a>
+        <a href="../changelog.html">Changelog</a>
+        <a href="https://github.com/sijanstu/vespera-engine/blob/main/docs/ASSETS.md" target="_blank" rel="noopener">Asset sources &amp; credits ↗</a>
+        <a href="https://github.com/sijanstu/vespera-engine/blob/main/LICENSE" target="_blank" rel="noopener">MIT license ↗</a>
+        <a href="../llms.txt">llms.txt · for agents</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span data-year>2026</span> Vespera Engine contributors · built with Blood and WebGL2.</span>
+      <span>Independent project, not affiliated with other projects using the Vespera name.</span>
+    </div>
+  </div>
+</footer>
+<script src="../site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Worlds — Vespera Engine Guides</title>
+<meta name="description" content="Five procedural realms, generated from one deterministic seed — terrain, rivers, forests, settlements, roads and mood.">
+<link rel="canonical" href="https://vespera.sijanbhandari.com.np/guides/worlds.html">
+<meta name="theme-color" content="#06090f">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Worlds — Vespera Engine Guides">
+<meta property="og:description" content="Five procedural realms, generated from one deterministic seed — terrain, rivers, forests, settlements, roads and mood.">
+<meta property="og:url" content="https://vespera.sijanbhandari.com.np/guides/worlds.html">
+<meta property="og:image" content="https://vespera.sijanbhandari.com.np/media/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <div class="nav-inner">
+    <a class="brand" href="../index.html" aria-label="Vespera Engine home"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0a0f18"/><rect x=".75" y=".75" width="30.5" height="30.5" rx="7.25" fill="none" stroke="#a3beeb" stroke-opacity=".22"/><circle cx="16" cy="13.4" r="6.2" fill="#ff8f5a"/><path d="M5 18.2h22M8 22h16M11.5 25h9" stroke="#e9effb" stroke-width="1.6" stroke-linecap="round" stroke-opacity=".9"/></svg><span class="brand-text">VESPERA<small>ENGINE</small></span></a>
+    <nav class="nav-links" aria-label="Primary"><a href="../index.html#worlds">Worlds</a><a href="../index.html#engine">Engine</a><a href="../index.html#gameplay">Gameplay</a><a href="../index.html#performance">Performance</a><a href="index.html">Guides</a></nav>
+    <div class="nav-actions">
+      <a class="nav-gh" href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub ↗</a>
+      <a class="btn btn-primary btn-small" href="../play.html">Play live</a>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Open menu" aria-expanded="false"><span></span></button>
+  </div>
+</header>
+<main id="main">
+  <section class="guide-hero">
+    <div class="wrap">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="../index.html">Home</a><span>/</span><a href="index.html">Guides</a><span>/</span><span>Worlds</span></nav>
+      <p class="eyebrow" style="margin-top:18px">Procedural worlds</p>
+      <h1>Worlds</h1>
+      <p class="lede">Five procedural realms, generated from one deterministic seed — terrain, rivers, forests, settlements, roads and mood.</p>
+      <div class="guide-meta"><span><b>Vespera Engine</b> guide</span><span>Updated December 2026</span><span><b>MIT</b> code · <b>CC0</b> assets</span></div>
+    </div>
+  </section>
+  <div class="wrap guide-shell">
+    <aside class="guide-side" aria-label="Guide navigation"><div class="side-group"><h5>All guides</h5><a class="side-link" href="quick-start.html">Quick start</a><a class="side-link" href="gameplay.html">Gameplay</a><a class="side-link active" href="worlds.html">Worlds</a><a class="side-link" href="architecture.html">Architecture</a><a class="side-link" href="rendering.html">Rendering</a><a class="side-link" href="assets.html">Assets & credits</a><a class="side-link" href="contributing.html">Contributing</a></div><div class="side-group"><h5>On this page</h5><a class="side-link" href="#presets">The five presets</a><a class="side-link" href="#terrain">Terrain from one seed</a><a class="side-link" href="#scatter">Scatter & ecology</a><a class="side-link" href="#settlements">Settlements & landmarks</a><a class="side-link" href="#sun">Sun, weather moods and fog</a></div><div class="side-note">Want to see it in motion first? <a href="../play.html">Open the live demo</a> — no install needed. For coding agents, point them at <a href="../llms.txt">llms.txt</a> and <code>AGENTS.md</code>.</div></aside>
+    <article class="prose">
+<p>Every realm is data plus one deterministic seed. There are no map files to ship: Blood evaluates the terrain height, grades three settlement pads, carves rivers and scatters every tree, rock, house and flower. Pressing <strong>New world</strong> explores a new seed for the current preset.</p>
+<h2 id="presets">The five presets</h2>
+<div class="table-wrap"><table><thead><tr><th>Preset</th><th>Mood & light</th><th>Terrain & landmarks</th><th>Forest / ground</th></tr></thead><tbody><tr><td><strong>Alpine Dawn</strong><br><code>id 0 · seed 42</code></td><td>Golden hour over a mountain valley and lake; warm low sun.</td><td>High ridges, snow line 122 m, lake carving, rivers, main village + hamlet + watchtower outpost.</td><td>Dense conifers and broadleaf, lush tussocks and wildflower grass, ferns and fallen logs.</td></tr><tr><td><strong>Dune Sea</strong><br><code>id 1 · seed 3</code></td><td>Hard warm desert sun, clear dry air.</td><td>Wind-carved sand and sandstone; no river channel; adobe-tinted buildings.</td><td>Sparse olive/broadleaf and dry grass, dunes use Aerial Beach 01 sand ripples.</td></tr><tr><td><strong>Coastal Isles</strong><br><code>id 2 · seed 1</code></td><td>Bright coastal daylight and the animated island-sunset hero.</td><td>Full island falloff, ocean horizon, beaches, carved river, lighthouse outpost.</td><td>Dense pine forest, broadleaf, lush grass; watch for slimes near the lighthouse.</td></tr><tr><td><strong>Snow Basin</strong><br><code>id 3 · seed 1337</code></td><td>Cold low winter sun and crisp blue shadows.</td><td>High snowy ridges, snow line 42 m, frozen lake, dense conifer forest.</td><td>Conifers dusted white; grass/ferns skipped; roofs and stone caps catch snow.</td></tr><tr><td><strong>Misty Mire</strong><br><code>id 4 · seed 2718</code></td><td>Cool, lighter low-lying mist.</td><td>Flooded lowland marsh with pools and hummocks, villages on raised ground.</td><td>Swamp willows, dead snags, fern clumps, rotted logs, cattails, lily pads, dark water.</td></tr></tbody></table></div>
+<h2 id="terrain">Terrain from one seed</h2>
+<p><code>world/presets.blood</code> describes each realm as data: size, island falloff, base/mountain amplitudes, lake carve, water level, snow line, rock slope, sun parameters, fog, colours, scatter densities, marsh strength, river shape and three graded settlement sites.</p>
+<ul>
+  <li><strong>Heightfield:</strong> rolling fractal floor plus ridged mountain mask, medium/fine detail, lake carve, island/rim falloff and flattened village pads blended over 20 m.</li>
+  <li><strong>Rivers:</strong> meandering channels cut below the water plane so the single water surface fills them; roads and shore lanes follow low ground.</li>
+  <li><strong>Sites:</strong> three gentle lowland sites per seed are chosen by a deterministic candidate search with a reserve. <code>vespera_sites</code> returns <code>(x, z, pad_height, pad_radius)</code> to the renderer, which paints terrain-aware roads and cobbled plazas.</li>
+  <li><strong>Seeds:</strong> each preset starts with its own default seed, then <strong>New world</strong> advances it with a fixed LCG. Every seed produces the same world on every machine.</li>
+</ul>
+<h2 id="scatter">Scatter &amp; ecology</h2>
+<p>Scatter runs in deterministic SplitMix streams after settlements: wells, lanterns, houses, fences, crates and a landmark first, then forests, snags, ferns, logs, rocks, grass and realm-specific dressing. Probability fields shape dense woods alternating with open meadows.</p>
+<p><strong>Proximity-aware placement</strong> checks every candidate tree against earlier trunks with a squared-distance budget that scales with both sizes, so canopies and roots no longer grow through each other. Snags, ferns, logs and rocks apply their own proximity tests in the same chain. Vegetation stays clear of village pads, roads and plazas via the road-mask filter; ferns and grass are skipped in Snow Basin.</p>
+<div class="table-wrap"><table><thead><tr><th>Kind range</th><th>What gets scattered</th></tr></thead><tbody><tr><td>7–14</td><td>House, hall, watchtower, well, fence run, lantern post, crate stack, lighthouse.</td></tr><tr><td>0–4, 15</td><td>Conifer, broadleaf, small/large rock, sparse hillside grass clump, bush.</td></tr><tr><td>20–28</td><td>Dead snag, swamp willow, reeds/cattails, lily pads, ferns, fallen log, lush world-fixed grass tussock.</td></tr></tbody></table></div>
+<h2 id="settlements">Settlements &amp; landmarks</h2>
+<p>The main village has a cobbled plaza, lantern posts, a well, crates, a hall and six timber-frame houses. The hamlet has three houses and the outpost has a single house plus either a stone watchtower or — on coastal islands — a coastal lighthouse. The renderer builds oriented-box and cylinder colliders from these instances, so walkers cannot clip into houses, fences, trunks, rocks or lamps, and the fly camera lands on roofs instead of passing through walls.</p>
+<div class="callout info">The landing vista opens around the Alpine Dawn main village at 10.4h. Use the <strong>Time</strong> slider to move the sun through a full 4h–21h arc, then try <strong>Misty Mire</strong> at dusk for glowing windows and lantern light.</div>
+<h2 id="sun">Sun, weather moods and fog</h2>
+<p>Blood owns the celestial clock: <code>vespera_sun(preset, seed, hour)</code> returns elevation and azimuth, sweeping the sun across the sky with real azimuth rotation. The renderer uses those values for the sky gradient, sun disk/corona, direct lighting, cloud shadows, water glints and lamp glow. Fog is sampled from <code>skyFog()</code> (no sun disk) so distant mountains never show a false sun spot; cloud sampling uses integer azimuth scales (2×, 5×) to keep the equirectangular wrap seamless.</p>
+<div class="guide-pager"><a class="pager-link prev" href="gameplay.html"><span>← Previous</span><b>Gameplay</b></a><a class="pager-link next" href="architecture.html"><span>Next →</span><b>Architecture</b></a></div></article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="../index.html" aria-label="Vespera Engine home"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0a0f18"/><rect x=".75" y=".75" width="30.5" height="30.5" rx="7.25" fill="none" stroke="#a3beeb" stroke-opacity=".22"/><circle cx="16" cy="13.4" r="6.2" fill="#ff8f5a"/><path d="M5 18.2h22M8 22h16M11.5 25h9" stroke="#e9effb" stroke-width="1.6" stroke-linecap="round" stroke-opacity=".9"/></svg><span class="brand-text">VESPERA<small>ENGINE</small></span></a>
+        <p>A dual-core game engine: Blood compiled to WebAssembly for deterministic worlds and gameplay, painted by a raw WebGL2 PBR renderer. MIT licensed, CC0 assets, original IP.</p>
+      </div>
+      <div class="footer-col"><h4>Explore</h4>
+        <a href="../play.html">Play live</a><a href="../index.html#worlds">Worlds</a><a href="../index.html#engine">Engine</a><a href="../index.html#performance">Performance</a><a href="../index.html#gameplay">Gameplay</a>
+      </div>
+      <div class="footer-col"><h4>Guides</h4>
+        <a href="quick-start.html">Quick start</a><a href="gameplay.html">Gameplay</a><a href="worlds.html">Worlds</a><a href="architecture.html">Architecture</a><a href="rendering.html">Rendering</a><a href="assets.html">Assets</a><a href="contributing.html">Contributing</a>
+      </div>
+      <div class="footer-col"><h4>Project</h4>
+        <a href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub repository ↗</a>
+        <a href="../changelog.html">Changelog</a>
+        <a href="https://github.com/sijanstu/vespera-engine/blob/main/docs/ASSETS.md" target="_blank" rel="noopener">Asset sources &amp; credits ↗</a>
+        <a href="https://github.com/sijanstu/vespera-engine/blob/main/LICENSE" target="_blank" rel="noopener">MIT license ↗</a>
+        <a href="../llms.txt">llms.txt · for agents</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span data-year>2026</span> Vespera Engine contributors · built with Blood and WebGL2.</span>
+      <span>Independent project, not affiliated with other projects using the Vespera name.</span>
+    </div>
+  </div>
+</footer>
+<script src="../site.js" defer></script>
+</body>
+</html>

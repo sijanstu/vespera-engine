@@ -40,6 +40,8 @@ jobs:
         run: blood pkg fetch
       - name: Build Blood simulation to WebAssembly
         run: make world
+      - name: Build Blood landing page (site/app on blood-web)
+        run: make site
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Upload Pages artifact

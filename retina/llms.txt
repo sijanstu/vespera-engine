@@ -1,0 +1,44 @@
+# Vespera Engine
+
+> A dual-core game engine: Blood compiled to WebAssembly for deterministic simulation, world generation and gameplay; a raw WebGL2 PBR renderer paints it in the browser. MIT licensed, CC0 assets, original IP.
+
+## Links
+
+- Live demo: https://vespera.sijanbhandari.com.np/play.html
+- Landing page: https://vespera.sijanbhandari.com.np/
+- Guides hub: https://vespera.sijanbhandari.com.np/guides/
+- Source: https://github.com/sijanstu/vespera-engine
+- Changelog: https://vespera.sijanbhandari.com.np/changelog.html
+- Architecture: https://vespera.sijanbhandari.com.np/guides/architecture.html
+- Rendering: https://vespera.sijanbhandari.com.np/guides/rendering.html
+- Gameplay: https://vespera.sijanbhandari.com.np/guides/gameplay.html
+- Worlds: https://vespera.sijanbhandari.com.np/guides/worlds.html
+- Assets & licenses: https://vespera.sijanbhandari.com.np/guides/assets.html
+- Contributing: https://vespera.sijanbhandari.com.np/guides/contributing.html
+- Repo agent rules: https://github.com/sijanstu/vespera-engine/blob/main/AGENTS.md
+- Detailed architecture notes: https://github.com/sijanstu/vespera-engine/blob/main/ARCHITECTURE.md
+
+## What it is
+
+- Five procedural realms generated in Blood from a seed: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty Mire.
+- Simulation and gameplay run at a fixed 60 Hz in WASM: terrain/rivers/sites/scatter, 140-bird flocking, player physics, solar arc, wind, 24 herb nodes, 15 bramble slimes, bounties, inventory and melee combat.
+- Renderer is raw WebGL2 with no 3D libraries: PBR materials, 2048² shadows + heightfield horizon shadows, planar water reflections, volumetric fog, SSAO, bloom, ACES, DOF, FXAA, conservative horizon occlusion culling.
+- 17 CC0 Poly Haven texture sets (34 WebPs, ~7.5 MB) shipped as two TEXTURE_2D_ARRAYS; `?notex=1` falls back to procedural materials.
+- 40 automated Blood tests, 0 lint findings. `make dev-check` runs check -> WASM build -> test + lint.
+- Optional debug flags: `?res=1`, `?gpu=1`, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes`.
+
+## Working with the code
+
+Read `AGENTS.md` before editing. Keep simulation/gameplay truth in Blood packages and presentation in `retina/`. Blood compiler version is pinned to 0.0.25. Never race concurrent Blood builds (single-owner incremental cache). Do not commit `retina/world.wasm`; run `make world` or use the Pages workflow. Rebuild the texture pack with `make textures PH_SRC=/path/to/polyhaven-1k-jpgs`.
+
+## Local run
+
+    git clone https://github.com/sijanstu/vespera-engine.git
+    cd vespera-engine
+    make dev-check
+    make serve
+    # open http://localhost:5181/ (landing) or /play.html (live engine)
+
+## Licenses
+
+Code and procedural assets: MIT. Poly Haven textures, HDRIs and models: CC0 1.0. Paid libraries (GameTextures, Textures.com) are reference-only and not redistributed.

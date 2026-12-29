@@ -259,6 +259,19 @@ Why two cores:
   Misty Mire midday/dusk/walk 60+ fps (109k / 109k / 42k tris). All five presets hold 60+ fps at 100%. Quick readings
   swing with background GPU load from other browser windows; measure with one foreground tab and `?res=1&gpu=1`.
 
+## Website (Blood-built landing)
+
+- `site/` is a separate nested Blood workspace: `.blood-web/pkg/web` + `web_build` (pinned `anomalyco/blood-web` commit,
+  fetched by `site/build.sh`), and `site/app` (`vespera_site.main`). The native build binary renders the landing page's
+  document/view with Blood helpers and `web_build.Site`, writing `retina/index.html` and content-hashed
+  `retina/assets/site.<hash>.css` + `fluid.<hash>.js` while leaving guides, media and `play.html` in place.
+- Tier 1 declarative Blood client ops (`client_tab`/`client_tab_panel`, `client_copy`) power the terminal/code tabs and
+  copy buttons with `blood-dom.js` (no WASM island on the landing). The hero blood-ink fluid is a standalone raw
+  WebGL2 stable-fluids module (`retina/fluid.js`: advection, vorticity confinement, 16-iteration Jacobi pressure,
+  crimson/ember dye, pointer splats, offscreen pause) loaded through `Head.module_script`.
+- `make site` rebuilds; `.github/workflows/pages.yml` builds both `world.wasm` and the Blood site before uploading
+  `retina/` to GitHub Pages. Guides/changelog remain static HTML for low-friction editing, sharing `site.css`.
+
 ## Extending
 
 - **New world**: add a `Preset` branch in `world/presets.blood` (plus entry in the `k` modulo and `preset_count`) and

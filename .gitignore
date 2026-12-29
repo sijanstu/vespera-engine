@@ -27,3 +27,7 @@ Thumbs.db
 
 # Node (if a future tool adds JS tooling)
 node_modules/
+
+# Blood-built landing page toolchain and build output
+site/.blood-web/
+site/target/

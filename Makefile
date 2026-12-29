@@ -3,7 +3,7 @@ RETINA_PORT ?= 5181
 # Local Apple-silicon box: use every logical core for independent checks, tests and texture jobs.
 JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 
-.PHONY: check test lint world serve desktop run-studio all dev-check textures
+.PHONY: check test lint world serve desktop run-studio all dev-check textures site
 
 all: check test lint world
 
@@ -41,3 +41,7 @@ desktop: world
 
 run-studio:
 	$(BLOOD) run studio.main
+
+# Build the landing page with Blood itself (site/app, via pinned anomalyco/blood-web).
+site:
+	BLOOD_BIN="$(BLOOD)" sh site/build.sh

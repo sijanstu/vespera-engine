@@ -1,0 +1,12 @@
+/// Vespera Engine landing page — built with Blood via anomalyco/blood-web.
+Package {
+    name: "vespera_site"
+    src: "."
+    entry: "vespera_site.main"
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+}

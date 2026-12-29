@@ -1,0 +1,598 @@
+/// Vespera Engine landing page — rendered into static HTML by Blood itself.
+/// Built on anomalyco/blood-web (SSR view builder + Site emitter + declarative Tier 1 client ops:
+/// tabs, copy buttons and the tiny blood-dom runtime). The hero WebGL2 blood-ink canvas is a
+/// standalone ES module registered through Head.module_script, just like a custom exhibit.
+namespace vespera_site
+
+priv fn raw(mut v: web.View<web.NoMsg>, html: str) {
+    v.raw_html(web.SafeHtml.raw_trusted(html.clone()))
+}
+
+priv fn brand_mark(mut v: web.View<web.NoMsg>) {
+    v.svg("0 0 32 32") { v =>
+        v.attr("class", "brand-mark")
+        v.aria_hidden()
+        v.svg_rect { v => v.attr("width", "32"); v.attr("height", "32"); v.attr("rx", "8"); v.attr("fill", "#0a0f18") }
+        v.svg_rect { v => v.attr("x", ".75"); v.attr("y", ".75"); v.attr("width", "30.5"); v.attr("height", "30.5"); v.attr("rx", "7.25"); v.attr("fill", "none"); v.attr("stroke", "#a3beeb"); v.attr("stroke-opacity", ".22") }
+        v.svg_circle { v => v.attr("cx", "16"); v.attr("cy", "13.4"); v.attr("r", "6.2"); v.attr("fill", "#ff8f5a") }
+        v.svg_path_with("M5 18.2h22M8 22h16M11.5 25h9", { v =>
+            v.attr("fill", "none"); v.attr("stroke", "#e9effb"); v.attr("stroke-width", "1.6")
+            v.attr("stroke-linecap", "round"); v.attr("stroke-opacity", ".9")
+        })
+    }
+}
+
+priv fn wordmark(mut v: web.View<web.NoMsg>) {
+    brand_mark(mut v)
+    v.span { v =>
+        v.class("brand-text")
+        v.text("VESPERA")
+        v.small { v => v.text("ENGINE") }
+    }
+}
+
+priv fn draw_nav(mut v: web.View<web.NoMsg>) {
+    v.header { v =>
+        v.class("site-nav")
+        v.div { v =>
+            v.class("nav-inner")
+            v.a("/", { v => v.class("brand"); v.aria_label("Vespera Engine home"); wordmark(mut v) })
+            v.nav { v =>
+                v.class("nav-links")
+                v.aria_label("Primary")
+                v.a("/#worlds", { v => v.text("Worlds") })
+                v.a("/#engine", { v => v.text("Engine") })
+                v.a("/#gameplay", { v => v.text("Gameplay") })
+                v.a("/#performance", { v => v.text("Performance") })
+                v.a("/guides/index.html", { v => v.text("Guides") })
+            }
+            v.div { v =>
+                v.class("nav-actions")
+                v.a("https://github.com/sijanstu/vespera-engine", { v => v.class("nav-gh"); v.target_blank(); v.text("GitHub ↗") })
+                v.a("/play.html", { v => v.class("btn btn-primary btn-small"); v.text("Play live") })
+            }
+            v.details { v =>
+                v.class("mobile-menu")
+                v.summary { v => v.aria_label("Open menu"); v.span { v => v.class("hamb") } }
+                v.nav { v =>
+                    v.class("nav-mobile-links")
+                    v.aria_label("Mobile")
+                    v.a("/#worlds", { v => v.text("Worlds") })
+                    v.a("/#engine", { v => v.text("Engine") })
+                    v.a("/#gameplay", { v => v.text("Gameplay") })
+                    v.a("/#performance", { v => v.text("Performance") })
+                    v.a("/guides/index.html", { v => v.text("Guides") })
+                    v.a("https://github.com/sijanstu/vespera-engine", { v => v.text("GitHub ↗") })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_footer(mut v: web.View<web.NoMsg>) {
+    v.footer { v =>
+        v.class("site-footer")
+        v.div { v =>
+            v.class("wrap")
+            v.div { v =>
+                v.class("footer-grid")
+                v.div { v =>
+                    v.class("footer-brand")
+                    v.a("/", { v => v.class("brand"); v.aria_label("Vespera Engine home"); wordmark(mut v) })
+                    v.p { v => v.text("A dual-core game engine: Blood compiled to WebAssembly for deterministic worlds and gameplay, painted by a raw WebGL2 PBR renderer. MIT licensed, CC0 assets, original IP.") }
+                }
+                v.div { v =>
+                    v.class("footer-col")
+                    v.h4 { v => v.text("Explore") }
+                    v.a("/play.html", { v => v.text("Play live") })
+                    v.a("/#worlds", { v => v.text("Worlds") })
+                    v.a("/#engine", { v => v.text("Engine") })
+                    v.a("/#performance", { v => v.text("Performance") })
+                    v.a("/#gameplay", { v => v.text("Gameplay") })
+                }
+                v.div { v =>
+                    v.class("footer-col")
+                    v.h4 { v => v.text("Guides") }
+                    v.a("/guides/quick-start.html", { v => v.text("Quick start") })
+                    v.a("/guides/gameplay.html", { v => v.text("Gameplay") })
+                    v.a("/guides/worlds.html", { v => v.text("Worlds") })
+                    v.a("/guides/architecture.html", { v => v.text("Architecture") })
+                    v.a("/guides/rendering.html", { v => v.text("Rendering") })
+                    v.a("/guides/assets.html", { v => v.text("Assets") })
+                    v.a("/guides/contributing.html", { v => v.text("Contributing") })
+                }
+                v.div { v =>
+                    v.class("footer-col")
+                    v.h4 { v => v.text("Project") }
+                    v.a("https://github.com/sijanstu/vespera-engine", { v => v.target_blank(); v.text("GitHub repository ↗") })
+                    v.a("/changelog.html", { v => v.text("Changelog") })
+                    v.a("https://github.com/sijanstu/vespera-engine/blob/main/docs/ASSETS.md", { v => v.target_blank(); v.text("Asset sources & credits ↗") })
+                    v.a("https://github.com/sijanstu/vespera-engine/blob/main/LICENSE", { v => v.target_blank(); v.text("MIT license ↗") })
+                    v.a("/llms.txt", { v => v.text("llms.txt · for agents") })
+                }
+            }
+            v.div { v =>
+                v.class("footer-bottom")
+                v.span { v => v.text("© 2026 Vespera Engine contributors · built with Blood and WebGL2.") }
+                v.span { v => v.text("Independent project, not affiliated with other projects using the Vespera name.") }
+            }
+        }
+    }
+}
+
+priv fn term_line(prompt: str, command: str, mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("term-line")
+        v.span { v => v.class("prompt"); raw(mut v, prompt) }
+        v.code { v => v.text(command) }
+        v.button { v =>
+            v.type_attr("button")
+            v.class("term-copy")
+            v.client_copy(command, "Copied")
+            v.text("Copy")
+        }
+    }
+}
+
+priv fn codeblock(label: str, code: str, mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("codeblock")
+        v.div { v =>
+            v.class("code-head")
+            v.span { v => v.text(label) }
+            v.button { v => v.type_attr("button"); v.class("copy"); v.client_copy(code, "Copied"); v.text("Copy") }
+        }
+        v.pre { v => v.code { v => v.text(code) } }
+    }
+}
+
+priv fn feature(span_cls: str, kicker: str, title: str, body: str, extra: str, mut v: web.View<web.NoMsg>) {
+    v.article { v =>
+        v.class("fcard $span_cls")
+        v.span { v => v.class("k"); v.text(kicker) }
+        v.h3 { v => v.text(title) }
+        raw(mut v, body)
+        if !extra.is_empty() { raw(mut v, extra) }
+    }
+}
+
+priv fn world_card(img: str, alt: str, kicker: str, title: str, body: str, mut v: web.View<web.NoMsg>) {
+    v.a("/play.html", { v =>
+        v.class("world")
+        v.img("/media/$img", alt, { v => v.attr("loading", "lazy") })
+        v.div { v =>
+            v.class("world-body")
+            v.small { v => v.text(kicker) }
+            v.h3 { v => v.text(title) }
+            v.p { v => v.text(body) }
+        }
+    })
+}
+
+priv fn guide_card(href: str, num: str, title: str, body: str, more: str, mut v: web.View<web.NoMsg>) {
+    v.a(href, { v =>
+        v.class("gcard")
+        v.span { v => v.class("num"); v.text(num) }
+        v.h3 { v => v.text(title) }
+        v.p { v => v.text(body) }
+        v.span { v => v.class("more"); v.text(more) }
+    })
+}
+
+priv fn perf_row(name: str, sub: str, width: str, fps: str, mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("perf-row")
+        v.div { v =>
+            v.class("perf-name")
+            v.text(name)
+            v.small { v => v.text(sub) }
+        }
+        v.div { v => v.class("perf-bar"); v.el("i", { v => v.attr("style", "--w:$width") }) }
+        v.div { v => v.class("perf-fps"); v.text(fps) }
+    }
+}
+
+priv fn home_page(css_url: str, fluid_url: str) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    v.main_el { v =>
+        v.attr("id", "main")
+        draw_nav(mut v)
+
+        // ── Hero with raw WebGL2 blood-ink fluid canvas ────────────────────────────────
+        v.section { v =>
+            v.class("hero")
+            v.canvas { v => v.attr("id", "bloodFluid"); v.class("fluid-canvas"); v.aria_hidden() }
+            v.div { v =>
+                v.class("wrap hero-grid")
+                v.div { v =>
+                    v.class("hero-copy")
+                    v.div { v =>
+                        v.class("hero-spec")
+                        v.span { v => v.text("Blood → WebAssembly") }
+                        v.el("i", { v => v.text("/") })
+                        v.span { v => v.text("Raw WebGL2") }
+                        v.el("i", { v => v.text("/") })
+                        v.span { v => v.text("No 3D libraries") }
+                    }
+                    v.h1 { v =>
+                        v.text("The world grows in ")
+                        v.em { v => v.text("Blood") }
+                        v.text(". The light lives in ")
+                        v.em { v => v.text("WebGL2") }
+                        v.text(".")
+                    }
+                    v.p { v =>
+                        v.class("hero-lede")
+                        v.text("A dual-core game engine that runs entirely in your browser. ")
+                        v.strong { v => v.text("Blood") }
+                        v.text(" grows terrain and forests, drives physics and flocks, and runs bounties and slime combat as deterministic WASM. A hand-built ")
+                        v.strong { v => v.text("WebGL2") }
+                        v.text(" renderer paints it with PBR materials, shadows, reflections and volumetric fog.")
+                    }
+                    v.div { v =>
+                        v.class("term")
+                        v.div { v =>
+                            v.class("term-tabs")
+                            v.role("tablist")
+                            v.aria_label("Quick start")
+                            v.button { v => v.type_attr("button"); v.class("term-tab"); v.client_tab("term", "agent", true); v.text("Agent") }
+                            v.button { v => v.type_attr("button"); v.class("term-tab"); v.client_tab("term", "terminal", false); v.text("Terminal") }
+                        }
+                        v.div { v =>
+                            v.class("term-panel")
+                            v.client_tab_panel("term", "agent", true)
+                            term_line("&#36;", "Read AGENTS.md and llms.txt. Run make dev-check, keep simulation in Blood and presentation in retina.", mut v)
+                        }
+                        v.div { v =>
+                            v.class("term-panel")
+                            v.client_tab_panel("term", "terminal", false)
+                            term_line("&#36;", "git clone https://github.com/sijanstu/vespera-engine.git", mut v)
+                            term_line("&#36;", "cd vespera-engine && make dev-check && make serve", mut v)
+                        }
+                    }
+                    v.div { v =>
+                        v.class("hero-actions")
+                        v.a("/play.html", { v => v.class("btn btn-primary"); v.text("Play live demo "); v.span { v => v.class("arrow"); v.text("↗") } })
+                        v.a("/guides/quick-start.html", { v => v.class("btn"); v.text("Read the guides") })
+                        v.a("https://github.com/sijanstu/vespera-engine", { v => v.class("btn btn-ghost"); v.target_blank(); v.text("Star on GitHub "); v.span { v => v.class("arrow"); v.text("↗") } })
+                    }
+                    v.div { v =>
+                        v.class("hero-meta")
+                        v.span { v => v.text("5 procedural realms") }
+                        v.span { v => v.text("40 tests passing") }
+                        v.span { v => v.text("0 runtime dependencies") }
+                        v.span { v => v.text("17 CC0 PBR sets") }
+                    }
+                }
+                v.div { v =>
+                    v.class("hero-media")
+                    v.div { v =>
+                        v.class("media-frame")
+                        v.span { v => v.class("media-label"); v.span { v => v.class("live-dot") }; v.text("LIVE IN BROWSER · 100% RES") }
+                        v.video { v =>
+                            v.bool_attr("autoplay", true)
+                            v.bool_attr("muted", true)
+                            v.bool_attr("loop", true)
+                            v.bool_attr("playsinline", true)
+                            v.attr("preload", "metadata")
+                            v.attr("poster", "/media/hero-island-sun.webp")
+                            v.aria_label("Coastal Isles at sunset: the sun crosses the sky and sinks toward the ocean while its glint trails across the water")
+                            v.source { v => v.attr("src", "/media/hero-island-sun.mp4"); v.attr("type", "video/mp4") }
+                        }
+                        v.a("/play.html", { v => v.class("play-overlay"); v.aria_label("Play Vespera Engine live in your browser"); v.span { v => v.class("play-btn"); v.text("▶ Play in your browser") } })
+                    }
+                    v.div { v =>
+                        v.class("media-caption")
+                        v.el("b", { v => v.text("Coastal Isles · sunset over the water") })
+                        v.span { v => v.text("120 fps ceiling · raw WebGL2 · Blood WASM") }
+                    }
+                }
+            }
+        }
+
+        // ── Stat strip ────────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("stat-strip")
+            v.aria_label("At a glance")
+            v.div { v =>
+                v.class("wrap stat-grid")
+                v.div { v => v.class("stat"); v.el("b", { v => v.text("5") }); v.span { v => v.text("procedural worlds · one seed each") } }
+                v.div { v => v.class("stat"); v.el("b", { v => v.text("40") }); v.span { v => v.text("automated Blood tests · 0 lint") } }
+                v.div { v => v.class("stat"); v.el("b", { v => v.text("0") }); v.span { v => v.text("3D or physics libraries") } }
+                v.div { v => v.class("stat"); v.el("b", { v => v.text("60–120") }); v.span { v => v.text("fps at 100% Retina on M3 Pro") } }
+            }
+        }
+
+        // ── Architecture / feature columns ────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "engine")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("section-head")
+                    v.div { v => v.p { v => v.class("eyebrow"); v.text("The architecture") }; v.h2 { v => v.text("Two cores, one loop.") } }
+                    v.p { v => v.class("lead"); v.text("Unlike engines that ship a huge runtime, Vespera is small enough to read in an afternoon. "); v.strong { v => v.text("Blood is the brain") }; v.text(" — world generation, simulation, gameplay truth. "); v.strong { v => v.text("WebGL2 is the retina") }; v.text(" — every buffer, shader and pass is written from scratch. "); v.a("/guides/architecture.html", { v => v.text("Read the architecture guide →") }) }
+                }
+                v.div { v =>
+                    v.class("feature-grid")
+                    feature("span-6", "Blood is the simulation", "Deterministic truth, compiled to WASM.", "<p>Terrain and rivers, settlement sites, forest scatter, roads, player physics, 140-bird flocks, sun and wind, herbs, bounties and bramble-slime combat all run in <strong>fixed 60 Hz Blood</strong>. Typed buffers live in WASM linear memory and are bounds-checked at the boundary.</p>", "<div class=\"pipe\"><span>Blood packages</span><i>→</i><span>world.wasm</span><i>→</i><span>typed f32 buffers</span><i>→</i><span>GPU + HUD</span></div>", mut v)
+                    feature("span-6", "Raw WebGL2 renderer", "No Three.js. No Babylon. Just the GPU.", "<p>A hand-built PBR pipeline: cascaded-style near shadows plus a <strong>heightfield horizon marcher</strong>, planar water reflections with GGX glints, volumetric height fog, half-res SSAO, soft-capped bloom, ACES tonemap, DOF and FXAA — with an engineered visibility stack to keep frames cheap.</p>", "<div class=\"pipe\"><span>shadow</span><i>→</i><span>reflection</span><i>→</i><span>HDR scene</span><i>→</i><span>SSAO</span><i>→</i><span>bloom</span><i>→</i><span>FXAA</span></div>", mut v)
+                    feature("span-4", "Worlds from a seed", "Five realms, zero world files.", "<p>Alpine valleys, dune seas, coastal islands, snow basins and flooded Misty Mire are generated from one deterministic seed: heightfields, carved rivers, graded plazas, clustered forests, roads, villages and landmarks.</p>", "", mut v)
+                    feature("span-4", "CC0 surface detail", "Photographic PBR, palette-matched.", "<p><strong>17 CC0 Poly Haven sets</strong> ship as two WebGL2 texture arrays — 1K albedo plus packed 512 normal/roughness/AO (~7.5 MB). Albedo is luminance-matched into each realm palette; <span class=\"code\">?notex=1</span> falls back to fully procedural materials.</p>", "", mut v)
+                    feature("span-4", "A real gameplay loop", "Playable, not a demo reel.", "<p>First-person walk mode with bounties, 3-slot inventory, wells, supply crates, 15 bramble slimes, melee hit feedback, death/respawn and a full HUD — all rules in Blood, zero renderer-side simulation.</p>", "", mut v)
+                    feature("span-6", "Engineered frame time", "Fast by construction.", "<p>Per-kind far LODs, sub-pixel prop culling, 64-bin horizon occlusion, cached shadow/horizon maps, boid compaction, adaptive internal render targets and world-fixed grass. All five presets hold <strong>60+ fps at 100% resolution</strong>; the cinematic orbit reaches 120 fps.</p>", "", mut v)
+                    feature("span-6", "Agent-ready repository", "Docs a human or agent can build on.", "<p><span class=\"code\">AGENTS.md</span>, <span class=\"code\">ARCHITECTURE.md</span>, <span class=\"code\">llms.txt</span> and seven guides describe the ABI, Blood rules, renderer caches and asset pipeline. <span class=\"code\">make dev-check</span> runs the full check, build, test and lint gate.</p>", "", mut v)
+                }
+            }
+        }
+
+        // ── Under the hood (Blood Ops tabs + code) ───────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "under-the-hood")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("section-head")
+                    v.div { v => v.p { v => v.class("eyebrow"); v.text("Under the hood") }; v.h2 { v => v.text("Small code. Loud pixels.") } }
+                    v.p { v => v.class("lead"); v.text("The split is strict: Blood owns simulation truth, retina only uploads live buffers and paints. That keeps gameplay deterministic and testable while the renderer stays free to chase the frame. "); v.a("/guides/architecture.html", { v => v.text("Explore the source map →") }) }
+                }
+                v.div { v =>
+                    v.class("showcase")
+                    v.div { v =>
+                        v.class("code-card")
+                        v.div { v =>
+                            v.class("code-tabs")
+                            v.role("tablist")
+                            v.aria_label("Code examples")
+                            v.button { v => v.type_attr("button"); v.class("code-tab"); v.client_tab("under", "sim", true); v.text("Simulation") }
+                            v.button { v => v.type_attr("button"); v.class("code-tab"); v.client_tab("under", "gpu", false); v.text("Rendering") }
+                            v.button { v => v.type_attr("button"); v.class("code-tab"); v.client_tab("under", "play", false); v.text("Gameplay") }
+                        }
+                        v.div { v =>
+                            v.class("code-body")
+                            v.client_tab_panel("under", "sim", true)
+                            codeblock("bridge + world — compiled to retina/world.wasm", "// world/presets.blood — one seed defines terrain, roads, villages and scatter\nlet p = world.preset(preset_id, seed)\nlet count = world.scatter_into(p, mut inst, max_inst)\n\n// bridge/api.blood — typed slices crossing into JS linear memory\n@export(\"vespera_world_generate\")\npub fn world_generate(seed: u64, preset_id: i64, mut heights: [f32],\n                      mut inst: [f32], max_inst: u64) -> u64", mut v)
+                        }
+                        v.div { v =>
+                            v.class("code-body")
+                            v.client_tab_panel("under", "gpu", false)
+                            codeblock("retina/renderer.js — a hand-built pass graph", "// every frame: no engine, no scene graph, no abstractions\nshadow depth (2048², texel-snapped, cached)\n  → planar reflection (clipped, half res)\n  → HDR scene: sky · terrain · 17-layer PBR props · boids · FX · water\n  → half-res SSAO\n  → bloom chain (soft capped)\n  → ACES composite: DOF · volumetric fog · sun shafts · grade\n  → FXAA → canvas", mut v)
+                        }
+                        v.div { v =>
+                            v.class("code-body")
+                            v.client_tab_panel("under", "play", false)
+                            codeblock("gameplay/gameplay.blood — fixed 60 Hz, deterministic", "// state, nodes and enemies are flat f32 buffers shared with the HUD/props\nlet ev: i64 = gameplay.step(preset, seed, mut state, mut enemies,\n                            n, dt, px, pz)\n// 1 = damaged, 2 = died, 4 = respawned\nif (ev & 2i64) != 0i64 { /* death card + respawn timer */ }\n\n// melee cone: 3 m reach, 0.42 s cooldown, 34 damage\ngameplay.attack(mut state, mut enemies, n, px, pz, yaw)", mut v)
+                        }
+                    }
+                    v.aside { v =>
+                        v.class("research-card")
+                        v.p { v => v.class("eyebrow"); v.text("What runs each tick") }
+                        v.h3 { v => v.text("One fixed loop, every frame.") }
+                        v.p { v => v.text("At 60 Hz the renderer calls a handful of WASM entry points with live slices and paints the result. The same inputs produce the same world, the same flock and the same fight.") }
+                        v.ul { v =>
+                            v.class("checks")
+                            v.li { v => raw(mut v, "<strong>Worldgen:</strong> 513² heightfield, carved rivers, three settlement sites, ~1,400 lush grass tussocks, up to 5,200 props.") }
+                            v.li { v => raw(mut v, "<strong>Runtime:</strong> 140-bird three-species flocking, player physics, solar arc, wind.") }
+                            v.li { v => raw(mut v, "<strong>Gameplay:</strong> 24 herb nodes, 15 slimes, interaction, inventory, 3 bounty stages and melee combat.") }
+                            v.li { v => raw(mut v, "<strong>Typed ABI:</strong> BigInt indices and bounds-checked slices — no shared mutable state outside WASM.") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Worlds ────────────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "worlds")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("section-head")
+                    v.div { v => v.p { v => v.class("eyebrow"); v.text("Five realms") }; v.h2 { v => v.text("Every seed is a new place.") } }
+                    v.p { v => v.class("lead"); v.text("Terrain, rivers, roads, forest density, village placement and weather mood all come from Blood. Pick a preset, drag the sun across a full solar arc, or press "); v.strong { v => v.text("New world") }; v.text(" for a fresh seed. "); v.a("/guides/worlds.html", { v => v.text("Read the worlds guide →") }) }
+                }
+                v.div { v =>
+                    v.class("worlds-grid")
+                    world_card("alpine-village.webp", "Alpine Dawn village at midday: limewash cottages, stone plinths, timber frames and pine-lined meadows", "Preset 01 · seed 42", "Alpine Dawn", "Golden-hour mountain valley, layered forests, snow-capped ridges and cobbled plaza villages.", mut v)
+                    world_card("coastal-lighthouse.webp", "Coastal Isles outpost with a stone lighthouse on a green island with the open sea behind", "Preset 03 · seed 1", "Coastal Isles", "An island realm with bright beaches, dense pine forest and an animated island-sunset hero.", mut v)
+                    world_card("dune-village.webp", "Dune Sea hamlet with adobe walls, terracotta roofs, sunlit sand and birds overhead", "Preset 02 · seed 3", "Dune Sea", "Wind-carved sand, sandstone ridges, hard warm light and adobe-tinted hamlets.", mut v)
+                    world_card("snow-village.webp", "Snow Basin village with snow-capped roofs, frosted pines and birds in a cloud-dotted sky", "Preset 04 · seed 1337", "Snow Basin", "Frozen ridges, frosted conifers, snow-dusted roofs and cool low winter sun.", mut v)
+                    world_card("misty-mire.webp", "Misty Mire swamp pool with dark water, reflections, lily pads, cattails and buttressed swamp trees", "Preset 05 · seed 2718", "Misty Mire", "Flooded lowlands, peat-dark pools, swamp willows, reeds and cool low mist.", mut v)
+                    world_card("misty-mire-dusk.webp", "Misty Mire village at dusk with glowing windows, soft mist and mossy swamp trees", "Nightfall · lamps on", "Dusk & lamps", "Windows glow behind linen curtains and the nearest lanterns cast real point light onto plaster, timber and cobbles.", mut v)
+                }
+            }
+        }
+
+        // ── Performance ───────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "performance")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("section-head")
+                    v.div { v => v.p { v => v.class("eyebrow"); v.text("Performance engineering") }; v.h2 { v => v.text("60–120 fps, honestly measured.") } }
+                    v.p { v => v.class("lead"); v.text("The renderer culls aggressively but conservatively, reuses shadow and horizon caches, and never hides behind a black box. Numbers below are single-tab readings on an M3 Pro at 1622×1889 (100% resolution).") }
+                }
+                v.div { v =>
+                    v.class("perf-layout")
+                    v.div { v =>
+                        v.class("perf-copy")
+                        v.div { v => v.class("perf-big"); v.el("b", { v => v.text("120") }); v.span { v => raw(mut v, "fps ceiling<br>cinematic orbit") } }
+                        v.h3 { v => v.text("Fast on a laptop, no excuses.") }
+                        v.p { v => v.text("Frame time is protected by design, not by dialling the resolution down. If a genuinely slow GPU appears, the internal targets step from 100% to a 75% floor while the canvas stays fixed and FXAA upscales.") }
+                        v.ul { v =>
+                            v.class("checks")
+                            v.li { v => raw(mut v, "<strong>Horizon occlusion:</strong> 64-bin angular map culls chunks and props hidden by ridges.") }
+                            v.li { v => raw(mut v, "<strong>Cached passes:</strong> shadow focus snaps to 8 m cells; horizon map rebuilds only after real movement.") }
+                            v.li { v => raw(mut v, "<strong>Cheap details:</strong> per-kind LODs, sub-pixel culling, boid compaction, world-fixed grass.") }
+                        }
+                    }
+                    v.div { v =>
+                        v.class("perf-panel")
+                        v.div { v => v.class("perf-panel-head"); v.span { v => v.text("Measured views · M3 Pro · single tab") }; v.span { v => v.text("fps") } }
+                        v.div { v =>
+                            v.class("perf-rows")
+                            perf_row("Cinematic orbit", "Alpine Dawn · 80k tris · 16 draws", "100%", "120", mut v)
+                            perf_row("Alpine village", "midday · 114k tris · 31 draws", "74%", "89", mut v)
+                            perf_row("Alpine village", "dusk + lamps · vsync capped", "50%", "60+", mut v)
+                            perf_row("Misty Mire", "midday · 109k tris · 47 draws", "50%", "60+", mut v)
+                            perf_row("First-person walk", "Misty Mire · 42k tris · 35 draws", "50%", "60+", mut v)
+                        }
+                    }
+                }
+                v.p { v => v.class("perf-note"); raw(mut v, "60 fps entries are vsync-capped on a 120 Hz display. All five presets hold 60+ fps at 100% resolution. Background GPU load from other browser windows can skew quick readings — measure with one foreground tab and <code>?res=1&amp;gpu=1</code>. The full table and caveats live in the <a class=\"text-link\" href=\"/guides/rendering.html#performance\">rendering guide</a>.") }
+            }
+        }
+
+        // ── Gameplay ──────────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "gameplay")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("split")
+                    v.div { v => v.class("split-media"); v.img("/media/gameplay-village.webp", "Walk-mode HUD showing a village bounty, vitality bar, item slots and an interaction prompt at a marsh herb clump beside the well", { v => v.attr("loading", "lazy") }) }
+                    v.div { v =>
+                        v.class("split-copy")
+                        v.p { v => v.class("eyebrow"); v.text("Gameplay prototype") }
+                        v.h3 { v => v.text("A small loop that feels like a game.") }
+                        v.p { v => v.text("Click "); v.strong { v => v.text("Walk") }; v.text(" and the camera drops into the village plaza. Gather marsh herbs around the well, search the supply crate, then head out to face the bramble slimes that roam the forest edge.") }
+                        v.ul { v =>
+                            v.class("checks")
+                            v.li { v => raw(mut v, "<strong>Bounty chain:</strong> gather 3 herbs → cleanse 3 slimes → draw from the well. Post a new loop at the hall board.") }
+                            v.li { v => raw(mut v, "<strong>Inventory:</strong> Marsh Herb (+12 vitality), Tonic (+45), Wisp Ember loot — max stacks and full bag feedback.") }
+                            v.li { v => raw(mut v, "<strong>Combat:</strong> two melee swings fell a 60 HP slime; slimes chase, leash, hit for 7 damage and respawn in 24 s.") }
+                            v.li { v => raw(mut v, "<strong>Full HUD:</strong> quest card, vitals, item slots, crosshair states, prompt, toasts, hit marker, slash sweep, hurt vignette and death overlay.") }
+                        }
+                        v.div { v =>
+                            v.class("key-row")
+                            v.span { v => v.class("kbd"); v.el("b", { v => v.text("WASD") }); v.text(" move") }
+                            v.span { v => v.class("kbd"); v.el("b", { v => v.text("E") }); v.text(" interact") }
+                            v.span { v => v.class("kbd"); v.el("b", { v => v.text("F") }); v.text(" / click attack") }
+                            v.span { v => v.class("kbd"); v.el("b", { v => v.text("R") }); v.text(" use item") }
+                            v.span { v => v.class("kbd"); v.el("b", { v => v.text("1–3") }); v.text(" / Q slots") }
+                        }
+                        v.p { v => v.attr("style", "margin-top:18px"); v.a("/guides/gameplay.html", { v => v.class("text-link"); v.text("How the gameplay layer works →") }) }
+                    }
+                }
+            }
+        }
+
+        // ── Guides ────────────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.attr("id", "guides")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("section-head")
+                    v.div { v => v.p { v => v.class("eyebrow"); v.text("Guides") }; v.h2 { v => v.text("Learn it. Build on it.") } }
+                    v.p { v => v.class("lead"); v.text("Seven no-nonsense guides cover running, playing, world generation, the Blood ABI, the WebGL2 pipeline, the CC0 asset pack and contributing. Written for humans and coding agents alike.") }
+                }
+                v.div { v =>
+                    v.class("guide-grid")
+                    guide_card("/guides/quick-start.html", "01", "Quick start", "Play in the browser, run locally, build the WASM brain, controls and debug flags.", "Read guide", mut v)
+                    guide_card("/guides/gameplay.html", "02", "Gameplay", "Bounties, inventory, slime combat, HUD states and the deterministic 60 Hz loop.", "Read guide", mut v)
+                    guide_card("/guides/worlds.html", "03", "Worlds", "The five presets, terrain pipeline, scatter rules, settlements and the solar arc.", "Read guide", mut v)
+                    guide_card("/guides/architecture.html", "04", "Architecture", "Dual-core split, Blood packages, WASM ABI, state layouts and how to extend it.", "Read guide", mut v)
+                    guide_card("/guides/rendering.html", "05", "Rendering", "PBR materials, shadows, water, sky, foliage, post-processing and visibility engineering.", "Read guide", mut v)
+                    guide_card("/guides/assets.html", "06", "Assets", "The 17-set CC0 Poly Haven pack, packing pipeline, HDRI picks and licensing.", "Read guide", mut v)
+                    guide_card("/guides/contributing.html", "07", "Contributing", "Dev workflow, Blood rules, renderer constraints, tests and the PR checklist.", "Read guide", mut v)
+                    guide_card("/guides/index.html", "↗", "All guides", "Pick a learning path: player, builder, engine tinkerer or contributor.", "Guide hub", mut v)
+                }
+            }
+        }
+
+        // ── CTA ───────────────────────────────────────────────────────────────────────
+        v.section { v =>
+            v.class("section")
+            v.div { v =>
+                v.class("wrap")
+                v.div { v =>
+                    v.class("cta-card")
+                    v.img("/media/play-landing.webp", "", { v => v.class("cta-bg"); v.aria_hidden(); v.attr("loading", "lazy") })
+                    v.div { v =>
+                        v.class("cta-inner")
+                        v.p { v => v.class("eyebrow"); v.text("Open the world") }
+                        v.h2 { v => v.text("No install. No download. Just a tab.") }
+                        v.p { v => v.text("The live build compiles Blood to WASM and renders every tree, beam and wave in your browser. Start with the sunlit landing vista, then press Walk to pick up the first bounty.") }
+                        v.div { v =>
+                            v.class("cta-actions")
+                            v.a("/play.html", { v => v.class("btn btn-primary"); v.text("Launch Vespera "); v.span { v => v.class("arrow"); v.text("↗") } })
+                            v.a("https://github.com/sijanstu/vespera-engine", { v => v.class("btn"); v.target_blank(); v.text("Source on GitHub") })
+                        }
+                    }
+                }
+            }
+        }
+        draw_footer(mut v)
+    }
+
+    let h = web.Head.new("Vespera Engine — Blood + WebGL2 game engine")
+    h.description = "A dual-core game engine: Blood compiled to WebAssembly grows the world and runs gameplay, while a raw WebGL2 renderer paints five procedural realms in your browser at 60–120 fps."
+    h.canonical = "https://vespera.sijanbhandari.com.np/"
+    h.theme_color = "#06090f"
+    h.color_scheme = "dark"
+    h.view_transitions = false
+    h.favicon_svg("/favicon.svg")
+    h.llms_txt("/llms.txt")
+    h.stylesheet(css_url)
+    h.module_script(fluid_url)
+    h.og = web.OgMeta {
+        title: "Vespera Engine — Blood brain. WebGL2 retina.",
+        description: "Deterministic Blood/WASM simulation + raw WebGL2 PBR renderer. Five procedural worlds, playable in your browser. No Three.js.",
+        site_name: "Vespera Engine",
+        url: "https://vespera.sijanbhandari.com.np/",
+        image: "https://vespera.sijanbhandari.com.np/media/og-card.jpg",
+        image_type: "image/jpeg",
+        image_width: "1200",
+        image_height: "630",
+        image_alt: "Vespera Engine — Blood brain. WebGL2 retina.",
+    }
+    h.twitter = web.TwitterMeta {
+        card: "summary_large_image",
+        title: "Vespera Engine — Blood brain. WebGL2 retina.",
+        description: "A dual-core game engine: deterministic Blood/WASM simulation + raw WebGL2 PBR renderer. Five procedural worlds, playable now.",
+        image: "https://vespera.sijanbhandari.com.np/media/og-card.jpg",
+    }
+    h.add_json_ld("{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Vespera Engine\",\"applicationCategory\":\"DeveloperApplication\",\"operatingSystem\":\"Web browser\",\"license\":\"https://opensource.org/licenses/MIT\",\"url\":\"https://vespera.sijanbhandari.com.np/\",\"codeRepository\":\"https://github.com/sijanstu/vespera-engine\",\"description\":\"A dual-core game engine: Blood compiled to WebAssembly for deterministic simulation and a raw WebGL2 PBR renderer.\",\"offers\":{\"@type\":\"Offer\",\"price\":\"0\",\"priceCurrency\":\"USD\"}}")
+    web.Document.from_view(move h, v)
+}
+
+priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let out_dir = if args.len() > 0u64 { args[0].clone() } else { "../retina" }
+    let site = web_build.Site.new(out_dir)
+    site.origin = "https://vespera.sijanbhandari.com.np"
+    site.base_path = ""
+    site.public_dir = ""
+    site.runtime_file = ".blood-web/js/blood-dom.min.js"
+    site.emit_sitemap = false
+    site.emit_robots = false
+    site.emit_cf_headers = false
+    site.emit_manifest = false
+
+    let css_url = site.add_asset("site.css", "../retina/site.css")?
+    let fluid_url = site.add_asset("fluid.js", "../retina/fluid.js")?
+    site.add_page("/", home_page(css_url, fluid_url))
+    let rep = site.build()?
+    std.sys.Stdio.write_out(rep.format_table())?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try { run_build()? } catch {
+            e => {
+                std.sys.Stdio.eprintln("vespera site build failed: $e")
+                false
+            }
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}
