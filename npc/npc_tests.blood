@@ -1,0 +1,83 @@
+namespace npc.tests
+
+fn fresh() -> Vec<f32> { Vec.filled<f32>(npc.MAX_NPCS * npc.NPC_WORDS, 0.0) }
+
+test "villagers spawn deterministically around all three plazas with six roles" {
+    let a = fresh()
+    let b = fresh()
+    assert npc.init(0i64, 42u64, mut a, npc.MAX_NPCS) == npc.MAX_NPCS
+    assert npc.init(0i64, 42u64, mut b, npc.MAX_NPCS) == npc.MAX_NPCS
+    for i in 0..npc.MAX_NPCS * npc.NPC_WORDS { assert a[i] == b[i] }
+    let p = world.preset(0i64, 42u64)
+    let seen = Vec.filled<f32>(6u64, 0.0)
+    for i in 0..npc.MAX_NPCS {
+        let o: u64 = i * npc.NPC_WORDS
+        let site: u64 = a[o + 6u64].to_u64()
+        let role: u64 = a[o + 4u64].to_u64()
+        let st: world.Site = world.site_at(p, site)
+        let d: f32 = std.f32.hypot(a[o] - st.x, a[o + 2u64] - st.z)
+        assert d > 2.6 && d < 5.6 // clear of the well, inside the house ring
+        assert a[o + 1u64] >= world.height_at(p, a[o], a[o + 2u64]) - 0.01
+        assert role < 6u64
+        seen[role] = seen[role] + 1.0
+    }
+    for r in 0..6u64 { assert seen[r] >= 2.0 }
+    let small = Vec.filled<f32>(4u64, 0.0)
+    assert npc.init(0i64, 42u64, mut small, 3u64) == 0u64
+}
+
+test "strolling villagers stay near home, stop for the player and turn to face them" {
+    let n = fresh()
+    let count: u64 = npc.init(0i64, 42u64, mut n, npc.MAX_NPCS)
+    let p = world.preset(0i64, 42u64)
+    let st: world.Site = world.site_at(p, 0u64)
+    // One minute of strolling with the player far away.
+    for _ in 0..3600u64 {
+        npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, 200.0, 200.0, true)
+    }
+    for i in 0..6u64 {
+        let o: u64 = i * npc.NPC_WORDS
+        assert n[o + 8u64] == 1.0
+        let d: f32 = std.f32.hypot(n[o] - st.x, n[o + 2u64] - st.z)
+        assert d > 2.7 && d < 5.6
+    }
+    // Walk up to villager 0: they stop and face the player.
+    let px: f32 = n[0u64] + 1.6
+    let pz: f32 = n[2u64] - 0.4
+    npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, px, pz, true)
+    assert n[8u64] == 2.0
+    let dx: f32 = px - n[0u64]
+    let dz: f32 = pz - n[2u64]
+    let want: f32 = std.f32.atan2(-dx, dz)
+    assert std.f32.abs(std.f32.atan2(std.f32.sin(n[3u64] - want), std.f32.cos(n[3u64] - want))) < 0.02
+    // Dead players do not attract a crowd.
+    npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, px, pz, false)
+    assert n[8u64] == 1.0
+}
+
+test "talk picks context-aware lines, increments counts and holds a timed speech state" {
+    let n = fresh()
+    let count: u64 = npc.init(0i64, 42u64, mut n, npc.MAX_NPCS)
+    // Slot 0 villager is the Elder; quest stage 0 yields lines 0/1, stage 1 lines 2/3, etc.
+    let r1: u64 = npc.talk(0u64, 0i64, mut n, count)
+    assert r1 == 1u64 // line 0 + 1
+    assert n[9u64] == 0.0 && n[8u64] == 0.0 && n[10u64] == npc.TALK_SECONDS
+    let r2: u64 = npc.talk(0u64, 0i64, mut n, count)
+    assert r2 == 2u64 // second line 1 + 1
+    let r3: u64 = npc.talk(0u64, 1i64, mut n, count)
+    assert r3 == 3u64 // line 2 + 1
+    let r4: u64 = npc.talk(0u64, 2i64, mut n, count)
+    assert r4 == 6u64 // line 5 + 1 (second line in the well pair)
+    let r5: u64 = npc.talk(0u64, 3i64, mut n, count)
+    assert r5 == 7u64 // line 6 + 1
+    assert n[11u64] == 5.0
+    // Herbalist (role 1) uses lines 8..15.
+    let h: u64 = npc.talk(1u64, 0i64, mut n, count)
+    assert h == 9u64 && n[1u64 * npc.NPC_WORDS + 9u64] == 8.0
+    assert npc.talk(99u64, 0i64, mut n, count) == 0u64
+    // Timer counts down; strolling resumes when the player is far away.
+    for _ in 0..300u64 {
+        npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, 200.0, 200.0, true)
+    }
+    assert n[10u64] == 0.0 && n[8u64] == 1.0
+}

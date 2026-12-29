@@ -1,4 +1,6 @@
 import { loadTexturePack } from './assets.js';
+import { AudioEngine, CUE } from './audio.js';
+import { NPC_ROLE_NAMES, NPC_LINES } from './npc_data.js';
 
 // VESPERA // DUALITY — GPU retina.
 // The Blood WASM brain generates terrain heights, scatter instances and environment
@@ -624,17 +626,43 @@ out vec3 vLeafN, vLocal, vLocalN;
 void main(){
   float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
-  vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
-  vec3 ln = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
-  // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
   float m = aMat;
+  // Villagers (material 33): swing legs/arms around their local pivots before the yaw transform.
+  vec3 np = aPos;
+  vec3 nn = aNormal;
+  float npcPart = 0.0;
+  if (m > 32.5 && m < 33.5) {
+    float code = aUv.x;
+    float limb = floor(code / 10.0 + 0.001);
+    npcPart = code - limb * 10.0;
+    float ph = iParams.z;
+    float sw = sin(ph);
+    if (limb > 0.5 && limb < 2.5) {
+      float ang = (limb < 1.5 ? sw : -sw) * 0.52;
+      float ca = cos(ang), sa = sin(ang);
+      float ry = np.y - 0.82;
+      np = vec3(np.x, 0.82 + ry * ca - np.z * sa, ry * sa + np.z * ca);
+      nn = vec3(nn.x, nn.y * ca - nn.z * sa, nn.y * sa + nn.z * ca);
+    } else if (limb > 2.5 && limb < 4.5) {
+      float ang = (limb < 3.5 ? -sw : sw) * 0.42;
+      float ca = cos(ang), sa = sin(ang);
+      float ry = np.y - 1.38;
+      np = vec3(np.x + sign(np.x) * 0.012 * abs(ry), 1.38 + ry * ca - np.z * sa, ry * sa + np.z * ca);
+      nn = vec3(nn.x, nn.y * ca - nn.z * sa, nn.y * sa + nn.z * ca);
+    } else if (limb > 4.5 && limb < 5.5) {
+      np.y += sin(ph * 2.0) * 0.006;
+    }
+  }
+  vec3 lp = vec3(np.x * c - np.z * s, np.y, np.x * s + np.z * c);
+  vec3 ln = vec3(nn.x * c - nn.z * s, nn.y, nn.x * s + nn.z * c);
+  // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
   // Bent (spherical) canopy normals for leaf cards: shading flows across the crown instead of per flat card.
   vec3 lnLeaf = ln;
   if ((m > 0.5 && m < 2.5) || (m > 20.5 && m < 24.5)) {
     vec3 rad = normalize(vec3(aPos.x, 0.66 + max(aPos.y - 1.8, 0.0) * 0.11, aPos.z) + vec3(0.0, 0.001, 0.0));
     lnLeaf = normalize(vec3(rad.x * c - rad.z * s, rad.y, rad.x * s + rad.z * c));
   }
-  float leaf = ((m > 0.5 && m < 2.5) || m > 14.5) ? 1.0 : 0.0;
+  float leaf = ((m > 0.5 && m < 2.5) || (m > 14.5 && m < 31.5)) ? 1.0 : 0.0;
   float sway = leaf > 0.5 ? (m > 14.5 ? 0.55 : 1.0) : (m < 0.5 ? 0.18 : 0.0);
   float hLocal = max(aPos.y, 0.0);
   float wave = sin(uTime * 1.35 + iPos.x * 0.31 + iPos.z * 0.24) * 0.036 + sin(uTime * 2.25 + iPos.z * 0.6 + iPos.x * 0.2) * 0.013;
@@ -658,7 +686,7 @@ void main(){
   }
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
-  vAux = iParams.z;
+  vAux = (m > 32.5 && m < 33.5) ? npcPart : iParams.z;
   vUv = aUv;
   if (m > 29.5 && m < 30.5) vUv = vec2((floor(fract(variation * 9.71) * 2.999) + clamp(aUv.x, 0.015, 0.985)) / 3.0, aUv.y);
   vLeafN = normalize(lnLeaf); vLocal = aPos; vLocalN = normalize(aNormal);
@@ -1087,6 +1115,44 @@ void main(){
     emit += vec3(1.0, 0.85, 0.6) * flash * 0.55;
     heightM = spots * 0.012;
     bumpy = true;
+  } else if (m == 33) { // villagers (kind 31): role palettes for skin, tunic, mantle, hair, boots, trousers, eyes
+    float r2 = floor(vVar + 0.5);
+    int role = int(floor(r2 * 0.5 + 0.05));
+    int variant = int(clamp(r2 - float(role) * 2.0, 0.0, 1.99));
+    int part = int(vAux + 0.5);
+    float grain = vnoise(vLocal.xz * 22.0 + vLocal.y * 31.0 + vVar * 7.0);
+    vec3 skinC = vec3(0.58, 0.39, 0.27) * (0.86 + 0.16 * float(variant));
+    if (role == 2) skinC *= vec3(0.92, 0.86, 0.80);
+    if (role == 4) skinC *= vec3(1.08, 0.96, 0.90);
+    vec3 tunicC = vec3(0.11, 0.18, 0.13);
+    vec3 accentC = vec3(0.55, 0.43, 0.23);
+    vec3 hairC = vec3(0.12, 0.08, 0.05);
+    if (role == 0) { tunicC = vec3(0.12, 0.14, 0.13); accentC = vec3(0.50, 0.36, 0.16); hairC = vec3(0.58, 0.57, 0.54); }
+    else if (role == 1) { tunicC = vec3(0.11, 0.25, 0.13); accentC = vec3(0.72, 0.66, 0.48); hairC = vec3(0.36, 0.19, 0.09); }
+    else if (role == 2) { tunicC = vec3(0.22, 0.14, 0.09); accentC = vec3(0.19, 0.13, 0.10); hairC = vec3(0.10, 0.07, 0.05); }
+    else if (role == 3) { tunicC = vec3(0.08, 0.19, 0.27); accentC = vec3(0.56, 0.24, 0.12); hairC = vec3(0.25, 0.16, 0.09); }
+    else if (role == 4) { tunicC = vec3(0.42, 0.19, 0.09); accentC = vec3(0.82, 0.75, 0.58); hairC = vec3(0.62, 0.46, 0.22); }
+    else if (role == 5) { tunicC = vec3(0.26, 0.16, 0.19); accentC = vec3(0.58, 0.48, 0.34); hairC = vec3(0.18, 0.11, 0.07); }
+    tunicC *= 0.85 + 0.26 * float(variant);
+    if (part == 0) { albedo = skinC * (0.92 + 0.10 * grain); rough = 0.62; }
+    else if (part == 1) { albedo = tunicC * (0.82 + 0.30 * grain); rough = 0.88; }
+    else if (part == 2) { albedo = accentC * (0.84 + 0.28 * grain); rough = 0.80; }
+    else if (part == 3) { albedo = hairC * (0.82 + 0.32 * grain); rough = 0.72; }
+    else if (part == 4) { albedo = vec3(0.11, 0.075, 0.045) * (0.85 + 0.25 * grain); rough = 0.66; }
+    else if (part == 5) { albedo = mix(tunicC, vec3(0.14, 0.115, 0.09), 0.65) * (0.82 + 0.24 * grain); rough = 0.90; }
+    else { albedo = vec3(0.025, 0.022, 0.020); rough = 0.30; }
+  } else if (m == 34) { // ichor droplet (kind 32): glossy dark crimson
+    float n = vnoise(vLocal.xz * 12.0 + vLocal.y * 5.0 + vVar * 3.0);
+    albedo = mix(vec3(0.16, 0.008, 0.014), vec3(0.46, 0.025, 0.040), n);
+    rough = 0.14;
+    emit = vec3(0.08, 0.004, 0.006) * (0.55 + 0.45 * n);
+  } else if (m == 35) { // ground stain (kind 33): wet dark crimson pool with noisy spokes
+    vec2 c = vUv - 0.5;
+    float rr = clamp(length(c) * 2.0, 0.0, 1.0);
+    float spokes = vnoise(vec2(atan(c.y, c.x) * 3.4, rr * 2.6) + vVar * 9.0);
+    albedo = mix(vec3(0.075, 0.004, 0.007), vec3(0.022, 0.003, 0.005), smoothstep(0.15, 0.85, rr));
+    albedo *= 0.72 + 0.55 * spokes;
+    rough = 0.24;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
@@ -1110,6 +1176,7 @@ void main(){
   if (m == 19 || m == 20) snowW *= 0.22;
   if (m == 18) snowW *= 1.1;
   if (m == 31 || m == 32) snowW *= 0.15;
+  if (m >= 33) snowW = 0.0;
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
 
@@ -2079,10 +2146,17 @@ const BOIDS_N = 140;
 const GAME_STATE_WORDS = 32;
 const GAME_ENEMY_WORDS = 12;
 const GAME_NODE_WORDS = 6;
+const GAME_NPC_WORDS = 12;
+const GAME_FX_WORDS = 10;
 const GAME_MAX_ENEMIES = 15;
 const GAME_MAX_NODES = 24;
+const GAME_MAX_NPCS = 18;
+const GAME_FX_MAX = 160;
+const AUDIO_SCRATCH_LEN = 408000; // 8.5 s @ 48 kHz: one ambience loop + crossfade tail
 let boidsPtr = 0, playerPtr = 0, inputPtr = 0, sunOutPtr = 0, windOutPtr = 0;
-let gameStatePtr = 0, gameEnemiesPtr = 0, gameNodesPtr = 0;
+let gameStatePtr = 0, gameEnemiesPtr = 0, gameNodesPtr = 0, npcPtr = 0, fxPtr = 0;
+let audioScratchPtr = 0;
+let audio = null;
 function f32view(ptr, len) { return new Float32Array(wasm.memory.buffer, ptr, len); }
 let world = null; // { heights, store, info, instances }
 
@@ -2100,6 +2174,14 @@ async function initWasm() {
   gameStatePtr = wasm.blood_alloc(GAME_STATE_WORDS * 4, 16);
   gameEnemiesPtr = wasm.blood_alloc(GAME_MAX_ENEMIES * GAME_ENEMY_WORDS * 4, 16);
   gameNodesPtr = wasm.blood_alloc(GAME_MAX_NODES * GAME_NODE_WORDS * 4, 16);
+  npcPtr = wasm.blood_alloc(GAME_MAX_NPCS * GAME_NPC_WORDS * 4, 16);
+  fxPtr = wasm.blood_alloc(GAME_FX_MAX * GAME_FX_WORDS * 4, 16);
+  audioScratchPtr = wasm.blood_alloc(AUDIO_SCRATCH_LEN * 4, 16);
+  audio = new AudioEngine(wasm, audioScratchPtr, AUDIO_SCRATCH_LEN);
+  const unlockAudio = () => { if (audio) audio.unlock(); };
+  window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+  window.addEventListener('keydown', unlockAudio, { capture: true });
+  window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
   f32view(sunOutPtr, 8).set([30, 0, 0, 0, 0, 0, 0, 0]);
 }
 
@@ -2923,6 +3005,113 @@ function buildPropGeos() {
   eye(-0.17, 0.33, 0.60, 0.115);
   eye(0.17, 0.33, 0.60, 0.115);
   geos[30] = makeGeo(g);
+
+  // --- Villager (kind 31, material 33): original low-poly humanoid with vertex-shader limb sway.
+  // uv.x encodes (part + 10 * limb): limb 0 torso, 1 left leg, 2 right leg, 3 left arm, 4 right arm, 5 head.
+  // parts: 0 skin, 1 tunic, 2 mantle/belt/buckle, 3 hair, 4 boots, 5 trousers, 6 eyes.
+  g = [];
+  const NP = { skin: 0, tunic: 1, accent: 2, hair: 3, boot: 4, leg: 5, eye: 6 };
+  const ntag = (part, limb) => part + 10 * limb;
+  const nuv = (code) => [code, 0];
+  const nQuad = (out, a, b, c, d, code) => pushQuad(out, a, b, c, d, 33, nuv(code), nuv(code), nuv(code), nuv(code));
+  const nTri = (out, a, b, c, code) => pushTri(out, a, b, c, 33, nuv(code), nuv(code), nuv(code));
+  const nBox = (out, cx, cy, cz, sx, sy, sz, code) => {
+    const x0 = cx - sx * 0.5, x1 = cx + sx * 0.5, y0 = cy - sy * 0.5, y1 = cy + sy * 0.5, z0 = cz - sz * 0.5, z1 = cz + sz * 0.5;
+    nQuad(out, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], code);
+    nQuad(out, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], code);
+    nQuad(out, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], code);
+    nQuad(out, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], code);
+    nQuad(out, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], code);
+  };
+  const nCyl = (out, p0, p1, r0, r1, segs, code) => {
+    const axis = V3.norm(V3.sub(p1, p0));
+    const ref = Math.abs(axis[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const u = V3.norm(V3.cross(ref, axis));
+    const v = V3.cross(axis, u);
+    const off = (ang, r) => {
+      const c = Math.cos(ang) * r, sn = Math.sin(ang) * r;
+      return [u[0] * c + v[0] * sn, u[1] * c + v[1] * sn, u[2] * c + v[2] * sn];
+    };
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+      nQuad(out, V3.add(p0, off(a0, r0)), V3.add(p0, off(a1, r0)), V3.add(p1, off(a1, r1)), V3.add(p1, off(a0, r1)), code);
+    }
+  };
+  const nSphere = (out, cx, cy, cz, rx, ry, rz, segs, rings, code) => {
+    const pt = (lat, lon) => [cx + Math.cos(lat) * Math.cos(lon) * rx, cy + Math.sin(lat) * ry, cz + Math.cos(lat) * Math.sin(lon) * rz];
+    for (let j = 0; j < rings; j++) {
+      const lat0 = -Math.PI * 0.5 + Math.PI * j / rings, lat1 = -Math.PI * 0.5 + Math.PI * (j + 1) / rings;
+      for (let i = 0; i < segs; i++) {
+        const lon0 = Math.PI * 2 * i / segs, lon1 = Math.PI * 2 * (i + 1) / segs;
+        const a = pt(lat0, lon0), b = pt(lat1, lon0), c = pt(lat1, lon1), d = pt(lat0, lon1);
+        if (j === 0) nTri(out, a, b, c, code);
+        else if (j === rings - 1) nTri(out, a, b, d, code);
+        else nQuad(out, a, b, c, d, code);
+      }
+    }
+  };
+  const nRings = (out, rings, segs, code) => {
+    for (let r = 0; r < rings.length - 1; r++) {
+      const [y0, rx0, rz0] = rings[r], [y1, rx1, rz1] = rings[r + 1];
+      for (let i = 0; i < segs; i++) {
+        const a0 = Math.PI * 2 * i / segs, a1 = Math.PI * 2 * (i + 1) / segs;
+        nQuad(out,
+          [Math.cos(a0) * rx0, y0, Math.sin(a0) * rz0],
+          [Math.cos(a0) * rx1, y1, Math.sin(a0) * rz1],
+          [Math.cos(a1) * rx1, y1, Math.sin(a1) * rz1],
+          [Math.cos(a1) * rx0, y0, Math.sin(a1) * rz0], code);
+      }
+    }
+  };
+  // Legs, boots and toes (each leg is its own animated limb).
+  nCyl(g, [-0.105, 0.16, 0.0], [-0.10, 0.84, 0.0], 0.084, 0.102, 6, ntag(NP.leg, 1));
+  nCyl(g, [0.105, 0.16, 0.0], [0.10, 0.84, 0.0], 0.084, 0.102, 6, ntag(NP.leg, 2));
+  for (const [sx, limb] of [[-0.105, 1], [0.105, 2]]) {
+    nCyl(g, [sx, 0.025, 0.0], [sx, 0.20, 0.0], 0.088, 0.080, 6, ntag(NP.boot, limb));
+    nBox(g, sx, 0.075, 0.06, 0.155, 0.11, 0.25, ntag(NP.boot, limb));
+  }
+  // Tunic torso, belt, shoulder mantle and back cloak.
+  nRings(g, [[0.72, 0.33, 0.225], [0.86, 0.30, 0.20], [1.04, 0.31, 0.205], [1.24, 0.36, 0.225], [1.40, 0.38, 0.21]], 8, ntag(NP.tunic, 0));
+  nRings(g, [[0.87, 0.317, 0.216], [0.93, 0.317, 0.216]], 8, ntag(NP.accent, 0));
+  nBox(g, 0.0, 0.90, 0.222, 0.075, 0.060, 0.02, ntag(NP.accent, 0));
+  nRings(g, [[1.29, 0.405, 0.245], [1.365, 0.415, 0.255], [1.445, 0.275, 0.195]], 8, ntag(NP.accent, 0));
+  nQuad(g, [-0.27, 1.36, -0.238], [0.27, 1.36, -0.238], [0.21, 0.74, -0.272], [-0.21, 0.74, -0.272], ntag(NP.accent, 0));
+  // Arms: tunic sleeves, bare forearms and hands.
+  for (const [sx, limb] of [[-1, 3], [1, 4]]) {
+    nCyl(g, [sx * 0.345, 1.36, 0.0], [sx * 0.395, 1.10, 0.012], 0.078, 0.062, 6, ntag(NP.tunic, limb));
+    nCyl(g, [sx * 0.395, 1.10, 0.012], [sx * 0.435, 0.89, 0.032], 0.051, 0.045, 6, ntag(NP.skin, limb));
+    nSphere(g, sx * 0.44, 0.855, 0.036, 0.055, 0.072, 0.055, 6, 4, ntag(NP.skin, limb));
+  }
+  // Neck, head, hair cap + back hair, nose and eyes (facing local +z).
+  nCyl(g, [0.0, 1.40, 0.0], [0.0, 1.50, 0.0], 0.066, 0.060, 7, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.60, 0.0, 0.145, 0.17, 0.15, 9, 6, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.645, -0.015, 0.156, 0.115, 0.158, 9, 5, ntag(NP.hair, 5));
+  nSphere(g, 0.0, 1.575, -0.075, 0.145, 0.17, 0.11, 8, 5, ntag(NP.hair, 5));
+  nBox(g, 0.0, 1.565, 0.152, 0.045, 0.075, 0.065, ntag(NP.skin, 5));
+  for (const ex of [-0.056, 0.056]) nSphere(g, ex, 1.61, 0.136, 0.022, 0.026, 0.022, 6, 4, ntag(NP.eye, 5));
+  geos[31] = makeGeo(g);
+
+  // --- Ichor droplet (kind 32, material 34): small faceted bead, elongated along Y. ---
+  g = [];
+  icosphereGeo(g, 0.12, 34, 1, 0.16);
+  for (let i = 0; i < g.length; i += 9) g[i + 1] *= 1.22;
+  geos[32] = makeGeo(g);
+
+  // --- Ground stain (kind 33, material 35): irregular 14-gon puddle slightly above the turf. ---
+  g = [];
+  {
+    const segs = 14, c = [0, 0.015, 0];
+    const rim = (a) => {
+      const r = 1.0 + 0.17 * Math.sin(a * 2.7 + 0.5) + 0.09 * Math.sin(a * 5.3 + 1.1);
+      return [Math.cos(a) * r, 0.015, Math.sin(a) * r];
+    };
+    for (let i = 0; i < segs; i++) {
+      const a0 = Math.PI * 2 * i / segs, a1 = Math.PI * 2 * (i + 1) / segs;
+      const p0 = rim(a0), p1 = rim(a1);
+      pushTri(g, c, p1, p0, 35, [0.5, 0.5], [p1[0] * 0.5 + 0.5, p1[2] * 0.5 + 0.5], [p0[0] * 0.5 + 0.5, p0[2] * 0.5 + 0.5]);
+    }
+  }
+  geos[33] = makeGeo(g);
   return geos;
 }
 
@@ -3334,6 +3523,9 @@ const PROP_META = {
   28: { low: 0, lowDist: 0, cy: 0.30, r: 0.68, top: 0.70, shadow: false, maxDist: 52 },
   29: { low: 0, lowDist: 0, cy: 0.32, r: 0.52, top: 0.72, shadow: false, maxDist: 85 },
   30: { low: 0, lowDist: 0, cy: 0.50, r: 0.85, top: 1.05, shadow: false, maxDist: 150 },
+  31: { low: 0, lowDist: 0, cy: 0.95, r: 0.68, top: 1.95, shadow: false, maxDist: 140 },
+  32: { low: 0, lowDist: 0, cy: 0.0, r: 0.24, top: 0.24, shadow: false, maxDist: 55 },
+  33: { low: 0, lowDist: 0, cy: 0.03, r: 1.0, top: 0.12, shadow: false, maxDist: 95 },
 };
 const VEG_KINDS = new Set([0, 1, 2, 3, 4, 15, 20, 22, 26, 27, 28]);
 function buildInstanceVAOs(instances, count) {
@@ -3516,6 +3708,7 @@ function updateAtmosphere() {
   groundAmb = V3.scale(V3.add(V3.scale(info.slice(13, 16), 0.8), [0.05, 0.05, 0.05]), 0.8);
   exposure = 1.02 + night * 0.30;
   nightFactor = night;
+  if (audio) audio.setScene(preset, nightFactor, cam.mode);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4447,6 +4640,11 @@ function render(time) {
 let gameTarget = null;
 let hudLast = 0, toastTimer = 0, hitTimer = 0;
 const QUEST_ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+let gameSeq = 0;
+let footAccum = 0;
+let footVariant = 0;
+let combatPos = null;
+let subtitleTimer = 0;
 
 function gameState() { return f32view(gameStatePtr, GAME_STATE_WORDS); }
 function gameEnemiesView() { return scene && scene.gameplay ? f32view(gameEnemiesPtr, scene.gameplay.enemyCount * GAME_ENEMY_WORDS) : null; }
@@ -4497,6 +4695,115 @@ function syncGameplayProps() {
     sn++;
   }
   sb.n = sn;
+  // Villagers: flat Blood buffer -> instanced low-poly humanoids. aux carries animation clock.
+  const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
+  const nb = gp.npcBucket;
+  let nn = 0;
+  for (let i = 0; i < gp.npcCount; i++) {
+    const o = i * GAME_NPC_WORDS, b = nn * 7;
+    const role = Math.round(np[o + 4]);
+    const variant = Math.max(0, Math.min(0.999, np[o + 5]));
+    const state = Math.round(np[o + 8]);
+    const clock = np[o + 7];
+    const sc = role === 4 ? 0.72 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
+    const phase = clock * (state === 1 ? 6.4 : state === 0 ? 1.5 : 0.35) + variant * 6.2831853;
+    nb.inst[b] = np[o]; nb.inst[b + 1] = np[o + 1]; nb.inst[b + 2] = np[o + 2];
+    nb.inst[b + 3] = sc; nb.inst[b + 4] = np[o + 3]; nb.inst[b + 5] = phase;
+    nb.inst[b + 6] = role * 2 + Math.floor(variant * 2);
+    nn++;
+  }
+  nb.n = nn;
+  // Deterministic ichor FX -> two dynamic buckets (droplets, ground stains).
+  const fx = f32view(fxPtr, GAME_FX_MAX * GAME_FX_WORDS);
+  const db = gp.dropBucket, stb = gp.stainBucket;
+  let dn = 0, stn = 0;
+  for (let s = 0; s < GAME_FX_MAX; s++) {
+    const o = s * GAME_FX_WORDS;
+    const life = fx[o + 7];
+    if (life <= 0) continue;
+    const age = fx[o + 6], rem = Math.max(0, (life - age) / life), size = fx[o + 8], kind = fx[o + 9];
+    if (kind < 0.5) {
+      const b = dn * 7;
+      db.inst[b] = fx[o]; db.inst[b + 1] = fx[o + 1]; db.inst[b + 2] = fx[o + 2];
+      db.inst[b + 3] = size * 7.0; db.inst[b + 4] = s * 1.7; db.inst[b + 5] = 0;
+      db.inst[b + 6] = (s * 0.37) % 1;
+      dn++;
+    } else {
+      // Stains hold full size then shrink out over their final 12% of life.
+      const fade = Math.min(1, rem * 8);
+      const b = stn * 7;
+      stb.inst[b] = fx[o]; stb.inst[b + 1] = fx[o + 1]; stb.inst[b + 2] = fx[o + 2];
+      stb.inst[b + 3] = size * (0.42 + 0.58 * fade); stb.inst[b + 4] = s * 0.93; stb.inst[b + 5] = 0;
+      stb.inst[b + 6] = (s * 0.61) % 1;
+      stn++;
+    }
+  }
+  db.n = dn; stb.n = stn;
+}
+
+// Drain the Blood sound-event ring (state words 22..30) into Web Audio one-shots.
+function pumpGameEvents() {
+  if (!wasm) return;
+  const st = gameState();
+  const seq = Math.trunc(st[22]);
+  if (seq < gameSeq) gameSeq = seq;
+  let guard = 0;
+  while (gameSeq < seq && guard++ < 12) {
+    const cue = Math.round(st[23 + (gameSeq % 8)]);
+    gameSeq++;
+    if (!cue || !audio) continue;
+    const pl = [playerCur[0], playerCur[1] + 1.4, playerCur[2]];
+    const pos = (cue === CUE.SWING || cue === CUE.HIT || cue === CUE.KILL) && combatPos ? combatPos : pl;
+    let gain = 0.92;
+    if (cue === CUE.SLOT) gain = 0.5;
+    else if (cue === CUE.EMPTY) gain = 0.55;
+    else if (cue === CUE.GATHER || cue === CUE.TONIC || cue === CUE.CRATE || cue === CUE.BOARD) gain = 0.82;
+    else if (cue === CUE.HURT || cue === CUE.SLIME_BITE) gain = 0.88;
+    else if (cue === CUE.KILL || cue === CUE.QUEST_DONE) gain = 0.98;
+    audio.playCue(cue, { position: pos, gain });
+  }
+  combatPos = null;
+}
+
+function showSubtitle(speaker, text, seconds = 4.2) {
+  const el = document.getElementById('subtitle');
+  if (!el) return;
+  if (audio && !audio.subtitles) { hideSubtitle(); return; }
+  const sp = document.getElementById('subtitleSpeaker'), tx = document.getElementById('subtitleText');
+  if (sp) sp.textContent = speaker;
+  if (tx) tx.textContent = text;
+  el.classList.add('show');
+  clearTimeout(subtitleTimer);
+  subtitleTimer = setTimeout(() => el.classList.remove('show'), seconds * 1000);
+}
+
+function hideSubtitle() {
+  clearTimeout(subtitleTimer);
+  document.getElementById('subtitle')?.classList.remove('show');
+}
+
+function surfaceCueAt(x, z, h) {
+  if (preset === 3) return CUE.FOOT_SNOW;
+  if (preset === 1) return CUE.FOOT_SAND;
+  if (h < world.info[1] + 0.22) return CUE.FOOT_WATER;
+  const road = world.roads && world.roads.data;
+  if (road) {
+    const N = GRID, size = world.info[0];
+    const gx = Math.round((x / size + 0.5) * (N - 1)), gz = Math.round((z / size + 0.5) * (N - 1));
+    if (gx >= 0 && gx < N && gz >= 0 && gz < N) {
+      const k = (gz * N + gx) * 4;
+      if (road[k + 1] > 110) return CUE.FOOT_COBBLE;
+      if (road[k] > 90) return CUE.FOOT_DIRT;
+    }
+  }
+  return CUE.FOOT_GRASS;
+}
+
+function playFootstep(x, h, z, sprinting) {
+  if (!audio || !audio.started) return;
+  footVariant++;
+  const cue = surfaceCueAt(x, z, h);
+  audio.playCue(cue, { variant: footVariant, gain: sprinting ? 0.60 : 0.46, position: [x, h + 1.2, z] });
 }
 
 function showToast(msg, cls = '') {
@@ -4577,6 +4884,16 @@ function findGameTarget() {
       }
     }
   }
+  // Villagers: talk prompt when close; nearest target of any kind wins.
+  const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
+  for (let i = 0; i < scene.gameplay.npcCount; i++) {
+    const o = i * GAME_NPC_WORDS;
+    const d = Math.hypot(np[o] - px, np[o + 2] - pz);
+    if (d < 3.0 && d < bestD) {
+      const role = Math.round(np[o + 4]);
+      bestD = d; best = { kind: 'npc', id: i, label: `Talk to ${NPC_ROLE_NAMES[role] || 'Villager'}`, x: np[o], z: np[o + 2], y: np[o + 1] };
+    }
+  }
   return best;
 }
 
@@ -4620,6 +4937,21 @@ function useGameTarget() {
   const t = gameTarget;
   const st = gameState();
   const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
+  if (t.kind === 'npc') {
+    const q = Math.round(st[11]);
+    const res = Number(wasm.vespera_npc_talk(BigInt(t.id), BigInt(q), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS, BigInt(scene.gameplay.npcCount)));
+    if (res > 0) {
+      const lineId = res - 1, role = Math.floor(lineId / 8), slot = lineId % 8;
+      showSubtitle(NPC_ROLE_NAMES[role] || 'Villager', NPC_LINES[role]?.[slot] || '…', 4.2);
+      const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
+      const o = t.id * GAME_NPC_WORDS;
+      // Pair each line slot with a distinct bark variant so repeat conversations stay lively.
+      audio?.speak(role, Math.floor(Math.max(0, Math.min(0.999, np[o + 5])) * 8) + slot, [np[o], np[o + 1], np[o + 2]]);
+    }
+    refreshGameTarget();
+    refreshHud(true);
+    return;
+  }
   if (t.kind === 'herb') {
     const code = Number(wasm.vespera_game_gather(BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
     if (code === 8) showToast('Herb satchel is full', 'gold');
@@ -4638,6 +4970,7 @@ function useGameTarget() {
     Number(wasm.vespera_game_interact(2n, 0n, gameStatePtr, GAME_STATE_WORDS));
     checkQuestProgress(prevQ, prevLoop);
   }
+  pumpGameEvents();
   refreshGameTarget();
   refreshHud(true);
 }
@@ -4645,6 +4978,7 @@ function useGameTarget() {
 function selectGameSlot(slot) {
   if (!wasm) return;
   wasm.vespera_game_select(BigInt(((slot % 3) + 3) % 3), gameStatePtr, GAME_STATE_WORDS);
+  pumpGameEvents();
   refreshHud(true);
 }
 
@@ -4665,6 +4999,7 @@ function useSelectedItem() {
   else if (code === 3) showToast('Bag slot is empty');
   else if (code === 4) showToast('Wisp embers are bounty loot');
   checkQuestProgress(prevQ, prevLoop);
+  pumpGameEvents();
   refreshHud(true);
 }
 
@@ -4673,11 +5008,34 @@ function tryAttack() {
   const st = gameState();
   if (st[6] < 0.5) return;
   const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
+  const enBefore = gameEnemiesView();
+  const before = new Float32Array(scene.gameplay.enemyCount * 5);
+  for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    before[i * 5] = enBefore[o + 6]; before[i * 5 + 1] = enBefore[o + 4];
+    before[i * 5 + 2] = enBefore[o]; before[i * 5 + 3] = enBefore[o + 1]; before[i * 5 + 4] = enBefore[o + 2];
+  }
+  combatPos = null;
   const ev = Number(wasm.vespera_game_attack(gameStatePtr, GAME_STATE_WORDS, gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS,
     BigInt(scene.gameplay.enemyCount), playerCur[0], playerCur[2], cam.yaw));
   if (ev === 8) return;
   playSlash();
   if (ev & 1) {
+    // Blood launches deterministic ichor bursts for every slime actually damaged or cleansed.
+    const en = gameEnemiesView();
+    for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+      const b = i * 5;
+      if (before[b] < 0.5) continue;
+      const o = i * GAME_ENEMY_WORDS;
+      const killed = en[o + 6] < 0.5;
+      const damaged = en[o + 4] < before[b + 1] - 0.01;
+      if (!killed && !damaged) continue;
+      const ex = before[b + 2], ey = before[b + 3], ez = before[b + 4];
+      const kind = killed ? 1 : 0;
+      wasm.vespera_fx_burst(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS,
+        ex, ey + 0.55, ez, ex - playerCur[0], ez - playerCur[2], BigInt(kind), kind ? 1.5 : 1.0);
+      if (!combatPos) combatPos = [ex, ey + 0.65, ez];
+    }
     flashHit((ev & 2) !== 0);
     cam.pitch = Math.min(1.45, cam.pitch + 0.006);
   }
@@ -4685,6 +5043,7 @@ function tryAttack() {
     showToast((ev & 4) ? 'Bramble slime cleansed · +1 wisp ember' : 'Bramble slime cleansed', 'good');
     checkQuestProgress(prevQ, prevLoop);
   }
+  pumpGameEvents();
   refreshHud(true);
 }
 
@@ -4736,6 +5095,9 @@ function refreshHud(force = false) {
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat || cam.mode !== 'walk') return;
+  if (e.code === 'Space' && gameState()[6] > 0.5 && f32view(playerPtr, 8)[4] > 0.5) {
+    audio?.playCue(CUE.JUMP, { gain: 0.48, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
+  }
   if (e.code === 'KeyE') { e.preventDefault(); useGameTarget(); }
   else if (e.code === 'KeyF') { e.preventDefault(); tryAttack(); }
   else if (e.code === 'KeyR') { e.preventDefault(); useSelectedItem(); }
@@ -4841,6 +5203,9 @@ function rebuildScene(preset, seed) {
   wasm.vespera_game_init(gameStatePtr, GAME_STATE_WORDS);
   const gpNodeN = Number(wasm.vespera_game_nodes(BigInt(preset), BigInt(seed), gameNodesPtr, GAME_MAX_NODES * GAME_NODE_WORDS, BigInt(GAME_MAX_NODES)));
   const gpEnemyN = Number(wasm.vespera_game_enemies_init(BigInt(preset), BigInt(seed), gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(GAME_MAX_ENEMIES)));
+  const gpNpcN = Number(wasm.vespera_npc_init(BigInt(preset), BigInt(seed), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS, BigInt(GAME_MAX_NPCS)));
+  wasm.vespera_fx_init(fxPtr, GAME_FX_MAX * GAME_FX_WORDS, BigInt(GAME_FX_MAX));
+  gameSeq = 0; footAccum = 0; combatPos = null; hideSubtitle();
   const siteOf = (x, z) => {
     let bi = 0, bd = 1e18;
     for (let s = 0; s < 3; s++) {
@@ -4861,8 +5226,11 @@ function rebuildScene(preset, seed) {
   scene.interactables = interactables;
   const herbBucket = makeGameplayBucket(29, GAME_MAX_NODES);
   const slimeBucket = makeGameplayBucket(30, GAME_MAX_ENEMIES);
-  scene.props.push(herbBucket, slimeBucket);
-  scene.gameplay = { nodeCount: gpNodeN, enemyCount: gpEnemyN, herbBucket, slimeBucket, interactables };
+  const npcBucket = makeGameplayBucket(31, GAME_MAX_NPCS);
+  const dropBucket = makeGameplayBucket(32, GAME_FX_MAX);
+  const stainBucket = makeGameplayBucket(33, GAME_FX_MAX);
+  scene.props.push(herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket);
+  scene.gameplay = { nodeCount: gpNodeN, enemyCount: gpEnemyN, npcCount: gpNpcN, herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket, interactables };
   gameTarget = null;
   syncGameplayProps();
   refreshGameTarget();
@@ -4892,8 +5260,11 @@ function rebuildScene(preset, seed) {
       state: Array.from(f32view(gameStatePtr, GAME_STATE_WORDS)),
       enemies: Array.from(f32view(gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS)),
       nodes: Array.from(f32view(gameNodesPtr, GAME_MAX_NODES * GAME_NODE_WORDS)),
+      npcs: Array.from(f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS)),
+      fx: Array.from(f32view(fxPtr, GAME_FX_MAX * GAME_FX_WORDS)),
       target: gameTarget ? { ...gameTarget } : null,
     }),
+    audio: () => audio ? audio.debug() : null,
   };
 }
 
@@ -4911,7 +5282,16 @@ let resScale = 1.0;
 let lastResChange = 0;
 const forceFullRes = location.search.includes('res=1');
 
+// Keep HUD overlays clear of the bottom control bar when it wraps (small screens / narrow windows).
+function layoutHud() {
+  const bar = document.querySelector('.bar');
+  if (!bar) return;
+  const h = Math.ceil(bar.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--bar-h', h + 'px');
+}
+
 function wireHud() {
+  layoutHud();
   const presetsEl = document.getElementById('presets');
   PRESET_NAMES.forEach((name, i) => {
     const b = document.createElement('button');
@@ -4919,6 +5299,7 @@ function wireHud() {
     b.dataset.preset = String(i);
     if (i === preset) b.classList.add('on');
     b.addEventListener('click', () => {
+      audio?.ui('click');
       landing = false;
       preset = i;
       seed = DEFAULT_SEEDS[i];
@@ -4952,13 +5333,80 @@ function wireHud() {
     if (m === 'cine') hint.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
     else if (m === 'walk') hint.textContent = 'Click to capture mouse · WASD move · Shift sprint · Space jump · E interact · F / Click attack · R use item · 1–3 / Q items · Esc release';
     else hint.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+    audio?.setScene(preset, nightFactor, m);
     refreshGameTarget();
     syncGameplayProps();
     refreshHud(true);
   };
-  [...modesEl.children].forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  [...modesEl.children].forEach((b) => b.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); setMode(b.dataset.mode); }));
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
-  document.getElementById('reseed').addEventListener('click', () => { landing = false; seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
+  document.getElementById('reseed').addEventListener('click', () => { audio?.ui('click'); landing = false; seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
+}
+
+// ── Sound & accessibility settings ───────────────────────────────────────────────────────────
+function syncSettingsUI() {
+  if (!audio) return;
+  const st = audio.getSettings();
+  const bind = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = String(st[key]);
+    const out = document.getElementById(id.replace('set', 'out'));
+    if (out) out.textContent = Math.round(st[key] * 100) + '%';
+  };
+  bind('setMaster', 'master'); bind('setSfx', 'sfx'); bind('setAmbience', 'ambience'); bind('setMusic', 'music'); bind('setVoice', 'voice');
+  const sub = document.getElementById('setSubtitles'); if (sub) sub.checked = !!st.subtitles;
+  const mut = document.getElementById('setMuted'); if (mut) mut.checked = !!st.muted;
+  const btn = document.getElementById('settingsBtn');
+  if (btn) { btn.textContent = st.muted ? 'Sound off' : 'Sound'; btn.setAttribute('aria-pressed', st.muted ? 'true' : 'false'); }
+}
+
+function closeSettings() {
+  const p = document.getElementById('settingsPanel');
+  const b = document.getElementById('settingsBtn');
+  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); }
+}
+
+function wireSettings() {
+  const panel = document.getElementById('settingsPanel'), btn = document.getElementById('settingsBtn');
+  if (!btn || !panel) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    panel.hidden = !panel.hidden;
+    btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    audio?.unlock();
+    audio?.ui(panel.hidden ? 'back' : 'click');
+    if (!panel.hidden) syncSettingsUI();
+  });
+  document.getElementById('settingsClose')?.addEventListener('click', () => { audio?.ui('back'); closeSettings(); btn.focus(); });
+  panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+  panel.addEventListener('click', (e) => e.stopPropagation());
+  const bind = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => { audio?.setSetting(key, Number(el.value)); syncSettingsUI(); });
+    el.addEventListener('change', () => audio?.ui('click'));
+  };
+  bind('setMaster', 'master'); bind('setSfx', 'sfx'); bind('setAmbience', 'ambience'); bind('setMusic', 'music'); bind('setVoice', 'voice');
+  document.getElementById('setSubtitles')?.addEventListener('change', (e) => {
+    audio?.setSetting('subtitles', e.target.checked);
+    if (!e.target.checked) hideSubtitle();
+    audio?.ui('click');
+  });
+  document.getElementById('setMuted')?.addEventListener('change', (e) => {
+    audio?.setSetting('muted', e.target.checked);
+    syncSettingsUI();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    if (e.code === 'Escape') closeSettings();
+    else if (e.code === 'KeyM' && audio) {
+      const muted = audio.toggleMute();
+      syncSettingsUI();
+      showToast(muted ? 'Sound muted' : 'Sound on');
+    }
+  });
+  syncSettingsUI();
 }
 
 function applyViewportSize(cw, ch, rw, rh) {
@@ -4997,7 +5445,7 @@ function resize(immediate = false) {
     }, 90);
   }
 }
-window.addEventListener('resize', () => resize());
+window.addEventListener('resize', () => { resize(); layoutHud(); });
 
 let last = performance.now(), fpsAcc = 0, fpsN = 0, fps = 0;
 let simMs = 0;
@@ -5055,6 +5503,9 @@ function stepSim(fixedDt) {
     playerPrev = playerCur.slice();
     const gst = f32view(gameStatePtr, GAME_STATE_WORDS);
     const dead = gst[6] < 0.5;
+    const pstate = f32view(playerPtr, 8);
+    const wasGrounded = pstate[4] > 0.5;
+    const fromX = playerCur[0], fromZ = playerCur[2];
     const inp = f32view(inputPtr, 8);
     inp[0] = dead ? 0 : ((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0));
     inp[1] = dead ? 0 : ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0));
@@ -5075,6 +5526,20 @@ function stepSim(fixedDt) {
     const minY = Math.max(groundAt(st[0], st[2]) - 0.05, world.info[1] - 1.05);
     if (st[1] < minY) { st[1] = minY; if (st[3] < 0) st[3] = 0; st[4] = 1; }
     playerCur = [st[0], st[1], st[2]];
+    // Surface-aware footsteps and landing thump (presentation only; driven by the fixed step).
+    const moved = Math.hypot(st[0] - fromX, st[2] - fromZ);
+    if (!dead && st[4] > 0.5) {
+      if (!wasGrounded) {
+        footAccum = 0;
+        audio?.playCue(CUE.LAND, { gain: 0.52, position: [st[0], st[1] + 1.2, st[2]] });
+      }
+      footAccum += moved;
+      const sprinting = !!(keys.ShiftLeft || keys.ShiftRight);
+      if (footAccum > (sprinting ? 2.35 : 1.85)) {
+        footAccum = 0;
+        playFootstep(st[0], st[1], st[2], sprinting);
+      }
+    }
     // Blood gameplay tick: slime AI, player damage/death/respawn timers. Zero movement inputs while dead.
     const gev = Number(wasm.vespera_game_step(BigInt(preset), BigInt(seed), gameStatePtr, GAME_STATE_WORDS,
       gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2]));
@@ -5086,11 +5551,22 @@ function stepSim(fixedDt) {
       playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
       cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
       cam.pitch = -0.04;
+      footAccum = 0;
+      hideSubtitle();
       showToast('You wake beside the village well', 'gold');
     }
   }
+  // Villagers stroll and greet in every camera mode; while not walking nobody is close enough to stop them.
+  const nst = f32view(gameStatePtr, GAME_STATE_WORDS);
+  const inWalk = cam.mode === 'walk';
+  const alive = inWalk && nst[6] > 0.5;
+  wasm.vespera_npc_step(BigInt(preset), BigInt(seed), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS,
+    BigInt(scene.gameplay.npcCount), fixedDt, inWalk ? playerCur[0] : 1e6, inWalk ? playerCur[2] : 1e6, alive ? 1n : 0n);
+  wasm.vespera_fx_step(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS, fixedDt);
+  pumpGameEvents();
   simMs = performance.now() - t0;
 }
+
 function frame(now) {
   if (contextLost) { requestAnimationFrame(frame); return; }
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
@@ -5105,6 +5581,7 @@ function frame(now) {
     if (simAcc > SIM_DT * 4) simAcc = 0;
     updateCamera(dt);
   }
+  if (audio) audio.setListener(cam.pos, cam.yaw);
   syncGameplayProps();
   refreshGameTarget();
   if (cam.mode === 'walk') refreshHud();
@@ -5161,6 +5638,8 @@ async function start() {
   resize();
   rebuildScene(preset, seed);
   wireHud();
+  wireSettings();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutHud).catch(() => {});
   document.getElementById('loading').classList.add('hide');
   requestAnimationFrame(frame);
 }

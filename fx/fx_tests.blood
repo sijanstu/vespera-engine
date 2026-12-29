@@ -1,0 +1,69 @@
+namespace fx.tests
+
+fn slots(n: u64) -> Vec<f32> { Vec.filled<f32>(n * fx.FX_WORDS, 0.0) }
+
+test "bursts fill free slots, stay bounded and are deterministic" {
+    let a = slots(fx.FX_MAX)
+    let b = slots(fx.FX_MAX)
+    assert fx.init(mut a, fx.FX_MAX) == fx.FX_MAX
+    fx.init(mut b, fx.FX_MAX)
+    let n1: u64 = fx.burst(0i64, 42u64, mut a, 10.0, 2.0, -4.0, 1.0, 0.0, 0u64, 1.0)
+    let n2: u64 = fx.burst(0i64, 42u64, mut b, 10.0, 2.0, -4.0, 1.0, 0.0, 0u64, 1.0)
+    assert n1 == 8u64 && n2 == n1
+    for i in 0..fx.FX_MAX * fx.FX_WORDS { assert a[i] == b[i] }
+    // Fill beyond capacity: bursts stop launching but never write out of range.
+    let total: u64 = n1
+    for _ in 0..40u64 {
+        total = total + fx.burst(0i64, 7u64, mut a, 0.0, 2.0, 0.0, 0.0, 1.0, 1u64, 1.4)
+    }
+    assert total <= fx.FX_MAX
+    let live: u64 = 0u64
+    for s in 0..fx.FX_MAX {
+        if a[s * fx.FX_WORDS + 7u64] > 0.0 { live = live + 1u64 }
+    }
+    assert live == total && live > 8u64
+}
+
+test "droplets arc under gravity, settle as stains and expire" {
+    let a = slots(fx.FX_MAX)
+    fx.init(mut a, fx.FX_MAX)
+    let n: u64 = fx.burst(0i64, 42u64, mut a, 5.0, 3.0, 5.0, 1.0, 0.0, 1u64, 1.6)
+    assert n == 23u64 // 20 droplets + 3 immediate puddles
+    // Step two simulated seconds: every airborne droplet must have landed by now.
+    for _ in 0..120u64 {
+        fx.step(0i64, 42u64, mut a, 1.0 / 60.0)
+    }
+    let stains: u64 = 0u64
+    for s in 0..fx.FX_MAX {
+        let b: u64 = s * fx.FX_WORDS
+        if a[b + 7u64] > 0.0 {
+            assert a[b + 9u64] > 0.5 // all settled
+            assert a[b + 4u64] == 0.0 && a[b + 3u64] == 0.0 && a[b + 5u64] == 0.0
+            stains = stains + 1u64
+        }
+    }
+    assert stains == n
+    // After 20 simulated seconds everything has faded out cleanly.
+    for _ in 0..1200u64 {
+        fx.step(0i64, 42u64, mut a, 1.0 / 60.0)
+    }
+    for i in 0..fx.FX_MAX * fx.FX_WORDS { assert a[i] == 0.0 }
+}
+
+test "packed sprites expose fade and kind ordering" {
+    let a = slots(fx.FX_MAX)
+    let out = Vec.filled<f32>(fx.FX_MAX * 6u64, 0.0)
+    fx.init(mut a, fx.FX_MAX)
+    fx.burst(0i64, 1u64, mut a, 0.0, 2.0, 0.0, 0.0, -1.0, 1u64, 1.0)
+    let n: u64 = fx.pack(a, fx.FX_MAX, mut out)
+    assert n == 23u64
+    let droplets: u64 = 0u64
+    let puddles: u64 = 0u64
+    for i in 0..n {
+        let kind: f32 = out[i * 6u64 + 5u64]
+        if kind < 0.5 { droplets = droplets + 1u64 } else { puddles = puddles + 1u64 }
+        assert out[i * 6u64 + 4u64] == 1.0
+        assert out[i * 6u64 + 3u64] > 0.0
+    }
+    assert droplets == 20u64 && puddles == 3u64
+}

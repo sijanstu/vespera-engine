@@ -1,3 +1,3 @@
 Workspace {
-    members: ["math", "ecs", "sim", "physics", "particles", "render", "world", "runtime", "gameplay", "bridge", "studio"]
+    members: ["math", "ecs", "sim", "physics", "particles", "render", "world", "runtime", "audio", "fx", "npc", "gameplay", "bridge", "studio"]
 }

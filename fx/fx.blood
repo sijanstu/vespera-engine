@@ -1,0 +1,196 @@
+namespace fx
+
+/// Deterministic ichor splatter layer: droplets are launched by Blood and integrated at the fixed
+/// 60 Hz tick; when a droplet meets the terrain it settles into a temporary ground stain.
+/// The renderer only uploads this flat buffer as two instanced prop buckets.
+///
+/// Slot words (`FX_WORDS` = 10):
+///   0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz, 6 age, 7 life, 8 size, 9 kind (0 droplet, 1 stain).
+/// A slot with `life <= 0` is free.
+pub const FX_WORDS: u64 = 10u64;
+pub const FX_MAX: u64 = 160u64;
+pub const KIND_DROPLET: f32 = 0.0;
+pub const KIND_STAIN: f32 = 1.0;
+pub const GRAVITY: f32 = 9.8;
+pub const STAIN_LIFE: f32 = 11.0;
+
+fn rand01(mut r: math.Rng) -> f32 {
+    (math.Rng.next(mut r) >> 40u64).to_f32() / 16777216.0
+}
+
+fn find_free(fx: [f32], cap: u64, start: u64) -> u64 {
+    for k in 0..cap {
+        let idx: u64 = (start + k) % cap
+        if fx[idx * FX_WORDS + 7u64] <= 0.0 { return idx }
+    }
+    cap // full
+}
+
+fn clear_all(mut fx: [f32]) {
+    for i in 0..fx.len() { fx[i] = 0.0 }
+}
+
+/// Reset every particle slot.
+pub fn init(mut fx: [f32], max_slots: u64) -> u64 {
+    let cap: u64 = std.num.min(max_slots, FX_MAX)
+    if fx.len() < cap * FX_WORDS { return 0u64 }
+    clear_all(mut fx)
+    cap
+}
+
+fn seed_for(seed: u64, x: f32, z: f32, salt: u64) -> u64 {
+    let qx: u64 = (std.f32.abs(x) * 97.0).to_u64()
+    let qz: u64 = (std.f32.abs(z) * 89.0).to_u64()
+    seed ^ (0x9e3779b97f4a7c15u64.wrapping_mul(salt + 1u64)) ^ (qx << 17u64) ^ (qz << 33u64)
+}
+
+/// Launch a splatter burst at (x, y, z) in direction (dx, dz). `kind` 0 = sword hit,
+/// 1 = kill / cleanse. Returns the number of droplets launched (capacity permitting).
+pub fn burst(preset_id: i64, seed: u64, mut fx: [f32], x: f32, y: f32, z: f32, dx: f32, dz: f32, kind: u64, power: f32) -> u64 {
+    let cap: u64 = std.num.min(fx.len() / FX_WORDS, FX_MAX)
+    if cap == 0u64 { return 0u64 }
+    let p = world.preset(preset_id, seed)
+    let kill: bool = kind == 1u64
+    let count: u64 = if kill { 20u64 } else { 8u64 }
+    let rng = math.Rng.new(seed_for(seed, x, z, if kill { 0xf00du64 } else { 0xbeefu64 }))
+    let dl: f32 = std.f32.hypot(dx, dz)
+    let fx0: f32 = if dl > 0.001 { dx / dl } else { 0.0 }
+    let fz0: f32 = if dl > 0.001 { dz / dl } else { -1.0 }
+    let pw: f32 = std.f32.clamp(power, 0.5, 2.5)
+    let spawn: f32 = if kill { 5.6 } else { 3.6 } * pw
+    let spawned: u64 = 0u64
+    // Deterministic scan cursor seeded from the burst so simultaneous bursts spread across slots.
+    let cursor: u64 = (rand01(mut rng) * cap.to_f32()).to_u64() % cap
+    for i in 0..count {
+        let slot: u64 = find_free(fx, cap, cursor)
+        if slot < cap {
+            let b: u64 = slot * FX_WORDS
+            // Fan mostly forward in a cone; kills also throw droplets sideways and back.
+            let spread: f32 = (rand01(mut rng) - 0.5) * if kill { 2.6 } else { 1.6 }
+            let side: f32 = (rand01(mut rng) - 0.5) * if kill { 2.0 } else { 1.1 }
+            let fwd: f32 = 0.35 + rand01(mut rng) * 0.95
+            let vx: f32 = fx0 * fwd - fz0 * spread + fz0 * side
+            let vz: f32 = fz0 * fwd + fx0 * spread - fx0 * side
+            let up: f32 = (1.7 + rand01(mut rng) * 2.9) * pw + if kill { 0.7 } else { 0.0 }
+            vx = vx * spawn + fx0 * 0.7 * pw
+            vz = vz * spawn + fz0 * 0.7 * pw
+            fx[b] = x + (rand01(mut rng) - 0.5) * 0.35
+            fx[b + 1u64] = y + 0.25 + rand01(mut rng) * 0.45
+            fx[b + 2u64] = z + (rand01(mut rng) - 0.5) * 0.35
+            fx[b + 3u64] = vx
+            fx[b + 4u64] = up
+            fx[b + 5u64] = vz
+            fx[b + 6u64] = 0.0
+            fx[b + 7u64] = 0.65 + rand01(mut rng) * 0.75
+            fx[b + 8u64] = (0.050 + rand01(mut rng) * 0.060) * (0.9 + 0.18 * pw) * if i == 0u64 && kill { 1.5 } else { 1.0 }
+            fx[b + 9u64] = KIND_DROPLET
+            spawned = spawned + 1u64
+            cursor = slot + 1u64
+        }
+    }
+    if kill {
+        // Immediate dark splat on the turf beneath the kill plus a couple of satellites.
+        let puddles: u64 = 3u64
+        for s in 0..puddles {
+            let slot: u64 = find_free(fx, cap, cursor)
+            if slot < cap {
+                let b: u64 = slot * FX_WORDS
+                let ang: f32 = rand01(mut rng) * 6.2831853
+                let rad: f32 = if s == 0u64 { 0.0 } else { 0.55 + rand01(mut rng) * 0.75 }
+                let sx: f32 = x + std.f32.cos(ang) * rad
+                let sz: f32 = z + std.f32.sin(ang) * rad
+                let ground: f32 = world.height_at(p, sx, sz)
+                fx[b] = sx
+                fx[b + 1u64] = ground + 0.035
+                fx[b + 2u64] = sz
+                fx[b + 3u64] = 0.0
+                fx[b + 4u64] = 0.0
+                fx[b + 5u64] = 0.0
+                fx[b + 6u64] = 0.0
+                fx[b + 7u64] = STAIN_LIFE + rand01(mut rng) * 4.0
+                fx[b + 8u64] = if s == 0u64 { 0.56 + rand01(mut rng) * 0.22 } else { 0.25 + rand01(mut rng) * 0.19 }
+                fx[b + 9u64] = KIND_STAIN
+                spawned = spawned + 1u64
+                cursor = slot + 1u64
+            }
+        }
+    }
+    spawned
+}
+
+/// Fixed-tick integration: gravity, ballistic flight, terrain impact and stain ageing.
+/// Returns the number of live slots after the step.
+pub fn step(preset_id: i64, seed: u64, mut fx: [f32], dt_in: f32) -> u64 {
+    let cap: u64 = std.num.min(fx.len() / FX_WORDS, FX_MAX)
+    let p = world.preset(preset_id, seed)
+    let dt: f32 = std.f32.clamp(dt_in, 0.001, 0.05)
+    let live: u64 = 0u64
+    for s in 0..cap {
+        let b: u64 = s * FX_WORDS
+        let life: f32 = fx[b + 7u64]
+        if life <= 0.0 { continue }
+        let age: f32 = fx[b + 6u64] + dt
+        if age >= life {
+            for k in 0..FX_WORDS { fx[b + k] = 0.0 }
+            continue
+        }
+        fx[b + 6u64] = age
+        if fx[b + 9u64] < 0.5 {
+            let vy: f32 = fx[b + 4u64] - GRAVITY * dt
+            let vx: f32 = fx[b + 3u64]
+            let vz: f32 = fx[b + 5u64]
+            let nx: f32 = fx[b] + vx * dt
+            let ny: f32 = fx[b + 1u64] + vy * dt
+            let nz: f32 = fx[b + 2u64] + vz * dt
+            let ground: f32 = world.height_at(p, nx, nz)
+            let floor: f32 = std.f32.max(ground, p.water_level + 0.02) + 0.035
+            if ny <= floor {
+                // Impact: settle into a short-lived stain.
+                fx[b] = nx
+                fx[b + 1u64] = floor
+                fx[b + 2u64] = nz
+                fx[b + 3u64] = 0.0
+                fx[b + 4u64] = 0.0
+                fx[b + 5u64] = 0.0
+                fx[b + 6u64] = 0.0
+                fx[b + 7u64] = STAIN_LIFE * 0.55 + (s % 5u64).to_f32() * 0.5
+                fx[b + 8u64] = fx[b + 8u64] * 2.6 + 0.12
+                fx[b + 9u64] = KIND_STAIN
+            } else {
+                fx[b] = nx
+                fx[b + 1u64] = ny
+                fx[b + 2u64] = nz
+                fx[b + 3u64] = vx * 0.992
+                fx[b + 4u64] = vy
+                fx[b + 5u64] = vz * 0.992
+            }
+        }
+        live = live + 1u64
+    }
+    live
+}
+
+/// Packed sprite = (x, y, z, size, fade, kind). Fade is 1 for droplets/stains except the last 12%
+/// of a stain's life, where it shrinks out. Used by the renderer's instance uploader.
+pub fn pack(fx: [f32], max_slots: u64, mut out: [f32]) -> u64 {
+    let cap: u64 = std.num.min(max_slots, FX_MAX)
+    let n: u64 = 0u64
+    for s in 0..cap {
+        let b: u64 = s * FX_WORDS
+        let life: f32 = fx[b + 7u64]
+        if life <= 0.0 { continue }
+        if out.len() < (n + 1u64) * 6u64 { break }
+        let age: f32 = fx[b + 6u64]
+        let rem: f32 = (life - age) / life
+        let fade: f32 = if fx[b + 9u64] > 0.5 { std.f32.min(1.0, rem * 8.0) } else { 1.0 }
+        let o: u64 = n * 6u64
+        out[o] = fx[b]
+        out[o + 1u64] = fx[b + 1u64]
+        out[o + 2u64] = fx[b + 2u64]
+        out[o + 3u64] = fx[b + 8u64]
+        out[o + 4u64] = fade
+        out[o + 5u64] = fx[b + 9u64]
+        n = n + 1u64
+    }
+    n
+}

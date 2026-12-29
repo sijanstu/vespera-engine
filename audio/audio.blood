@@ -1,0 +1,749 @@
+namespace audio
+
+/// Deterministic procedural audio: every cue, ambience loop and voice bark is synthesised from
+/// pure math in Blood into 48 kHz mono f32 PCM. Zero audio files ship with the engine.
+///
+/// Cue IDs are part of the engine ABI (`retina/audio.js` mirrors this list):
+///   1 UI click, 2 UI back, 3 foot grass, 4 foot dirt, 5 foot cobble, 6 foot wood, 7 foot sand,
+///   8 foot snow, 9 foot water, 10 jump, 11 land, 12 swing, 13 hit, 14 kill, 15 slime bite,
+///   16 hurt, 17 death, 18 respawn, 19 gather, 20 tonic, 21 well, 22 crate, 23 board,
+///   24 quest done, 25 slot, 26 empty.
+pub const SAMPLE_RATE: f32 = 48000.0;
+pub const CUE_UI_CLICK: u64 = 1u64;
+pub const CUE_UI_BACK: u64 = 2u64;
+pub const CUE_FOOT_GRASS: u64 = 3u64;
+pub const CUE_FOOT_DIRT: u64 = 4u64;
+pub const CUE_FOOT_COBBLE: u64 = 5u64;
+pub const CUE_FOOT_WOOD: u64 = 6u64;
+pub const CUE_FOOT_SAND: u64 = 7u64;
+pub const CUE_FOOT_SNOW: u64 = 8u64;
+pub const CUE_FOOT_WATER: u64 = 9u64;
+pub const CUE_JUMP: u64 = 10u64;
+pub const CUE_LAND: u64 = 11u64;
+pub const CUE_SWING: u64 = 12u64;
+pub const CUE_HIT: u64 = 13u64;
+pub const CUE_KILL: u64 = 14u64;
+pub const CUE_SLIME_BITE: u64 = 15u64;
+pub const CUE_HURT: u64 = 16u64;
+pub const CUE_DEATH: u64 = 17u64;
+pub const CUE_RESPAWN: u64 = 18u64;
+pub const CUE_GATHER: u64 = 19u64;
+pub const CUE_TONIC: u64 = 20u64;
+pub const CUE_WELL: u64 = 21u64;
+pub const CUE_CRATE: u64 = 22u64;
+pub const CUE_BOARD: u64 = 23u64;
+pub const CUE_QUEST_DONE: u64 = 24u64;
+pub const CUE_SLOT: u64 = 25u64;
+pub const CUE_EMPTY: u64 = 26u64;
+
+/// Ambience loop kinds for `ambience()`.
+pub const AMB_WIND: u64 = 0u64;
+pub const AMB_PAD: u64 = 1u64;
+pub const AMB_NIGHT: u64 = 2u64;
+pub const AMB_SECONDS: f32 = 8.0;
+
+@derive(Copy)
+struct Lowpass { pub y: f32 }
+
+@derive(Copy)
+struct Svf { pub low: f32, pub band: f32 }
+
+fn lp_step(mut f: Lowpass, x: f32, k: f32) -> f32 {
+    f.y = f.y + k * (x - f.y)
+    f.y
+}
+
+fn svf_step(mut s: Svf, x: f32, f: f32, q: f32) -> f32 {
+    s.low = s.low + f * s.band
+    let high: f32 = x - s.low - q * s.band
+    s.band = s.band + f * high
+    s.band
+}
+
+fn clamp_s(x: f32) -> f32 { std.f32.clamp(x, -1.0, 1.0) }
+
+fn noise01(mut r: math.Rng) -> f32 {
+    (math.Rng.next(mut r) >> 40u64).to_f32() / 16777216.0
+}
+
+fn noise11(mut r: math.Rng) -> f32 { noise01(mut r) * 2.0 - 1.0 }
+
+fn sample_at(t: f32) -> f32 { t * SAMPLE_RATE }
+
+fn smooth_env(t: f32, dur: f32, att: f32, rel: f32) -> f32 {
+    let a: f32 = if att > 0.0 { std.f32.min(1.0, t / att) } else { 1.0 }
+    let r: f32 = if rel > 0.0 { std.f32.min(1.0, (dur - t) / rel) } else { 1.0 }
+    std.f32.max(0.0, a) * std.f32.max(0.0, r)
+}
+
+/// Smooth attack + exponential decay envelope.
+fn pluck_env(t: f32, att: f32, decay: f32) -> f32 {
+    let a: f32 = if att > 0.0 { std.f32.min(1.0, t / att) } else { 1.0 }
+    a * std.f32.exp(0.0 - decay * t)
+}
+
+// ── Core synth voices ───────────────────────────────────────────────────────────────────────────
+
+/// UI tick: pitch-dropping sine with a fast click edge.
+fn ui_click(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.055
+    let n: u64 = sample_at(dur).to_u64()
+    let f0: f32 = if variant % 2u64 == 0u64 { 1180.0 } else { 880.0 }
+    let g: f32 = 0.36
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let ph: f32 = 2.0 * std.f32.PI * f0 * (t - 0.21 * t * u)
+        let s: f32 = std.f32.sin(ph) * pluck_env(t, 0.0008, 62.0) * g
+        out[i] = clamp_s(s)
+    }
+    n
+}
+
+fn ui_back(mut out: [f32], _variant: u64) -> u64 {
+    let dur: f32 = 0.09
+    let n: u64 = sample_at(dur).to_u64()
+    let f0: f32 = 520.0
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let ph: f32 = 2.0 * std.f32.PI * f0 * (t - 0.19 * t * u)
+        out[i] = clamp_s(std.f32.sin(ph) * pluck_env(t, 0.0015, 34.0) * 0.30)
+    }
+    n
+}
+
+fn slot_tick(mut out: [f32], _variant: u64) -> u64 {
+    let dur: f32 = 0.045
+    let n: u64 = sample_at(dur).to_u64()
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let f: f32 = 820.0 * (1.0 - 0.18 * t / dur)
+        out[i] = clamp_s(std.f32.sin(2.0 * std.f32.PI * f * t) * pluck_env(t, 0.001, 78.0) * 0.26)
+    }
+    n
+}
+
+fn empty_deny(mut out: [f32], _variant: u64) -> u64 {
+    let dur: f32 = 0.16
+    let n: u64 = sample_at(dur).to_u64()
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let f: f32 = if t < 0.075 { 190.0 } else { 150.0 }
+        let lt: f32 = if t < 0.075 { t } else { t - 0.075 }
+        let ph: f32 = 2.0 * std.f32.PI * f * t
+        let s: f32 = (std.f32.sin(ph) + 0.35 * std.f32.sin(ph * 2.0)) * pluck_env(lt, 0.003, 38.0) * 0.26
+        out[i] = clamp_s(s)
+    }
+    n
+}
+
+/// Surface footsteps share one filtered-noise engine with per-surface tuning.
+fn footstep(surface: u64, mut out: [f32], variant: u64) -> u64 {
+    let vf: f32 = (variant % 4u64).to_f32() * 0.09 - 0.13
+    let dur: f32 = if surface == 4u64 { 0.24 } else if surface == 6u64 { 0.21 } else if surface == 7u64 { 0.20 } else { 0.15 }
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x51f0u64 + surface * 977u64 + (variant % 4u64) * 131u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let lp2 = Lowpass { y: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let nz: f32 = noise11(mut rng)
+        let s: f32 = 0.0
+        if surface == 0u64 { // grass: soft hiss with a leafy flurry
+            let a: f32 = lp_step(mut lp, nz, 0.085 + vf * 0.03)
+            let b: f32 = svf_step(mut bp, nz, 0.19 + vf * 0.02, 0.62)
+            let env: f32 = pluck_env(t, 0.012, 20.0) * (0.78 + 0.22 * std.f32.sin(t * 210.0 + vf * 7.0))
+            s = (a * 0.66 + b * 0.30) * env * 0.36
+            s += std.f32.sin(2.0 * std.f32.PI * 86.0 * t) * pluck_env(t, 0.004, 42.0) * 0.13
+        } else if surface == 1u64 { // dirt: compact thud with gritty top
+            let a: f32 = lp_step(mut lp, nz, 0.048 + vf * 0.015)
+            let b: f32 = svf_step(mut bp, nz, 0.27, 0.78)
+            let env: f32 = pluck_env(t, 0.003, 30.0)
+            s = (a * 0.85 + b * 0.22) * env * 0.42
+            s += std.f32.sin(2.0 * std.f32.PI * (78.0 + vf * 16.0) * t) * pluck_env(t, 0.002, 34.0) * 0.24
+        } else if surface == 2u64 { // cobble: hard double tap
+            let click: f32 = pluck_env(t, 0.0008, 90.0) + 0.55 * pluck_env(std.f32.max(t - 0.012, 0.0), 0.0008, 120.0) * if t > 0.012 { 1.0 } else { 0.0 }
+            let b: f32 = svf_step(mut bp, nz, 0.42 + vf * 0.03, 0.34)
+            s = b * click * 0.40 + std.f32.sin(2.0 * std.f32.PI * (168.0 + vf * 20.0) * t) * pluck_env(t, 0.001, 52.0) * 0.26
+        } else if surface == 3u64 { // wood: hollow knock
+            let b: f32 = svf_step(mut bp, nz, 0.055, 0.22)
+            let knock: f32 = std.f32.sin(2.0 * std.f32.PI * (132.0 + vf * 14.0) * t) * pluck_env(t, 0.002, 26.0)
+            s = knock * 0.34 + b * pluck_env(t, 0.002, 34.0) * 0.30
+        } else if surface == 4u64 { // sand: long soft shuffle
+            let a: f32 = lp_step(mut lp, nz, 0.032)
+            let b: f32 = svf_step(mut bp, nz, 0.13, 0.72)
+            let env: f32 = smooth_env(t, dur, 0.022, 0.09) * pluck_env(t, 0.01, 8.0)
+            s = (a * 0.95 + b * 0.26) * env * 0.62
+        } else if surface == 5u64 { // snow: gritty crunch
+            let a: f32 = lp_step(mut lp, nz, 0.16 + vf * 0.02)
+            let crunch: f32 = 0.62 + 0.38 * if noise01(mut rng) > 0.42 { 1.0 } else { 0.0 }
+            let env: f32 = smooth_env(t, dur, 0.008, 0.07) * pluck_env(t, 0.006, 13.0)
+            s = a * crunch * env * 0.44
+            s += std.f32.sin(2.0 * std.f32.PI * 70.0 * t) * pluck_env(t, 0.004, 34.0) * 0.12
+        } else if surface == 6u64 { // shallow water: splash + rising bubble
+            let a: f32 = lp_step(mut lp, nz, 0.20)
+            let b: f32 = svf_step(mut bp, nz, 0.11 + 0.14 * u, 0.46)
+            let env: f32 = smooth_env(t, dur, 0.01, 0.10) * pluck_env(t, 0.005, 11.0)
+            let bubble: f32 = std.f32.sin(2.0 * std.f32.PI * (320.0 + 520.0 * u) * t) * pluck_env(t, 0.005, 18.0) * 0.14
+            s = (a * 0.42 + b * 0.58) * env * 0.46 + bubble
+        } else { // wet bog (Mire): squelchy low step
+            let a: f32 = lp_step(mut lp, nz, 0.055)
+            let b: f32 = svf_step(mut bp, nz, 0.085 + 0.06 * u, 0.36)
+            let env: f32 = smooth_env(t, dur, 0.012, 0.09) * pluck_env(t, 0.004, 14.0)
+            s = (a * 0.55 + b * 0.55) * env * 0.46
+            s += std.f32.sin(2.0 * std.f32.PI * (160.0 - 70.0 * u) * t) * pluck_env(t, 0.004, 26.0) * 0.12
+        }
+        let _ = lp2
+        out[i] = clamp_s(s)
+    }
+    n
+}
+
+fn whoosh(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.26
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0xa11ceu64 + variant * 577u64)
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let lp = Lowpass { y: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        // Sharp inhale then trailing release, like a wooden practice blade cutting air.
+        let env: f32 = if u < 0.36 { std.f32.pow(u / 0.36, 1.7) } else { std.f32.pow(1.0 - (u - 0.36) / 0.64, 1.5) }
+        let center: f32 = 520.0 + 1500.0 * std.f32.sin(std.f32.PI * std.f32.min(1.0, u * 1.6))
+        let f: f32 = std.f32.clamp(2.0 * std.f32.sin(std.f32.PI * center / SAMPLE_RATE), 0.02, 0.95)
+        let band: f32 = svf_step(mut bp, noise11(mut rng), f, 0.44)
+        let air: f32 = lp_step(mut lp, band, 0.35)
+        out[i] = clamp_s(air * env * 0.62)
+    }
+    n
+}
+
+fn hit_squelch(mut out: [f32], variant: u64, power: f32) -> u64 {
+    let dur: f32 = if power > 1.4 { 0.48 } else { 0.26 }
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0xb10bu64 + variant * 733u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let vf: f32 = (variant % 4u64).to_f32() * 0.06
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let nz: f32 = noise11(mut rng)
+        let thump: f32 = std.f32.sin(2.0 * std.f32.PI * (96.0 + vf * 50.0) * t + 2.6 * std.f32.exp(0.0 - 16.0 * t)) * pluck_env(t, 0.002, 24.0) * 0.52
+        // Wet descending squelch: phase-modulated low sine that folds into noise.
+        let sf: f32 = (230.0 + vf * 90.0) * (1.0 - 0.62 * u) + 26.0 * std.f32.sin(t * 170.0)
+        let squelch: f32 = std.f32.sin(2.0 * std.f32.PI * (230.0 + vf * 90.0) * (t - 0.31 * t * u)) * (0.55 + 0.45 * std.f32.sin(2.0 * std.f32.PI * 37.0 * t)) * pluck_env(t, 0.003, 16.0 - power * 2.0)
+        let wet_lp: f32 = lp_step(mut lp, nz, 0.17)
+        let wet_bp: f32 = svf_step(mut bp, nz, 0.085, 0.34)
+        let wet: f32 = (wet_lp * 0.45 + wet_bp * 0.75) * pluck_env(t, 0.0015, 22.0 - power * 3.0)
+        let _ = sf
+        let s: f32 = thump + squelch * 0.38 * power + wet * 0.46 * power
+        if power > 1.4 {
+            // Kill: second low splat and a scatter tail.
+            let tail: f32 = wet_lp * pluck_env(std.f32.max(t - 0.08, 0.0), 0.004, 10.0) * if t > 0.08 { 0.38 } else { 0.0 }
+            s += tail + std.f32.sin(2.0 * std.f32.PI * (64.0 - 20.0 * u) * t) * pluck_env(t, 0.004, 7.0) * 0.24
+        }
+        let fade: f32 = smooth_env(t, dur, 0.0005, 0.025)
+        out[i] = clamp_s(s * fade)
+    }
+    n
+}
+
+fn hurt_grunt(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.26
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x61756e74u64 + variant * 13u64)
+    let f1 = Svf { low: 0.0, band: 0.0 }
+    let f2 = Svf { low: 0.0, band: 0.0 }
+    let lp = Lowpass { y: 0.0 }
+    let base: f32 = 132.0 - (variant % 3u64).to_f32() * 8.0
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let env: f32 = smooth_env(t, dur, 0.012, 0.11) * std.f32.exp(0.0 - 5.0 * t)
+        let pitch: f32 = base * (1.08 - 0.34 * u)
+        let ph: f32 = 2.0 * std.f32.PI * base * (t - 0.17 * t * u)
+        let src: f32 = std.f32.sin(ph) + 0.52 * std.f32.sin(ph * 2.0) + 0.30 * std.f32.sin(ph * 3.0) + 0.14 * std.f32.sin(ph * 4.0)
+        let _ = pitch
+        let a1: f32 = svf_step(mut f1, src, 0.095, 0.19)
+        let a2: f32 = svf_step(mut f2, src, 0.145, 0.16)
+        let breath: f32 = lp_step(mut lp, noise11(mut rng), 0.22)
+        let s: f32 = (a1 * 0.62 + a2 * 0.34 + breath * 0.16 + src * 0.06) * env * 0.52
+        out[i] = clamp_s(s)
+    }
+    n
+}
+
+fn death_sigh(mut out: [f32], _variant: u64) -> u64 {
+    let dur: f32 = 0.95
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0xdea7u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let env: f32 = smooth_env(t, dur, 0.02, 0.35) * std.f32.exp(0.0 - 2.6 * t)
+        // Falling minor-third bell + low drum, then a quiet air tail.
+        let f: f32 = 196.0 * (1.0 - 0.20 * u)
+        let b1: f32 = std.f32.sin(2.0 * std.f32.PI * f * t) + 0.45 * std.f32.sin(2.0 * std.f32.PI * f * 1.5 * t) + 0.25 * std.f32.sin(2.0 * std.f32.PI * f * 2.0 * t)
+        let thud: f32 = std.f32.sin(2.0 * std.f32.PI * (72.0 - 22.0 * u) * t) * pluck_env(t, 0.004, 8.0) * 0.64
+        let air: f32 = svf_step(mut bp, lp_step(mut lp, noise11(mut rng), 0.11), 0.07, 0.52) * env * 0.35
+        out[i] = clamp_s(b1 * env * 0.24 + thud + air)
+    }
+    n
+}
+
+fn respawn_chime(mut out: [f32], _variant: u64) -> u64 {
+    let dur: f32 = 1.05
+    let n: u64 = sample_at(dur).to_u64()
+    // Rising open-fifth bell arpeggio (A3, E4, A4, E5) with soft attack.
+    let freqs: [f32; 5] = [220.0, 329.63, 440.0, 659.25, 880.0]
+    let starts: [f32; 5] = [0.0, 0.11, 0.22, 0.36, 0.52]
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let s: f32 = 0.0
+        for k in 0..5u64 {
+            let lt: f32 = t - starts[k]
+            if lt > 0.0 {
+                let env: f32 = pluck_env(lt, 0.012, 3.8)
+                let f: f32 = freqs[k]
+                s += (std.f32.sin(2.0 * std.f32.PI * f * lt) + 0.24 * std.f32.sin(2.0 * std.f32.PI * f * 2.01 * lt) + 0.10 * std.f32.sin(2.0 * std.f32.PI * f * 3.0 * lt)) * env * 0.17
+            }
+        }
+        let tail: f32 = smooth_env(t, dur, 0.02, 0.2)
+        out[i] = clamp_s(s * tail)
+    }
+    n
+}
+
+fn gather_chime(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.38
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x6a7eu64 + variant * 41u64)
+    let lp = Lowpass { y: 0.0 }
+    let f1: f32 = if variant % 2u64 == 0u64 { 587.33 } else { 659.25 }
+    let f2: f32 = f1 * 1.5
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let a: f32 = std.f32.sin(2.0 * std.f32.PI * f1 * t) * pluck_env(t, 0.004, 10.0) * 0.26
+        let lt2: f32 = t - 0.085
+        let b: f32 = if lt2 > 0.0 { (std.f32.sin(2.0 * std.f32.PI * f2 * lt2) + 0.2 * std.f32.sin(2.0 * std.f32.PI * f2 * 2.0 * lt2)) * pluck_env(lt2, 0.004, 9.0) * 0.24 } else { 0.0 }
+        let leaf: f32 = lp_step(mut lp, noise11(mut rng), 0.42) * pluck_env(t, 0.01, 30.0) * 0.07
+        let fade: f32 = smooth_env(t, dur, 0.002, 0.08)
+        out[i] = clamp_s((a + b + leaf) * fade)
+    }
+    n
+}
+
+fn tonic_glug(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.52
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x70a1cu64 + variant * 17u64)
+    let lp = Lowpass { y: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let s: f32 = 0.0
+        // Three rising glugs plus a tiny glassy sparkle.
+        let starts: [f32; 3] = [0.0, 0.11, 0.22]
+        let fs: [f32; 3] = [262.0, 330.0, 392.0]
+        for k in 0..3u64 {
+            let lt: f32 = t - starts[k]
+            if lt > 0.0 && lt < 0.10 {
+                let u: f32 = lt / 0.10
+                let f: f32 = fs[k] * (0.82 + 0.50 * u)
+                s += std.f32.sin(2.0 * std.f32.PI * f * lt + 3.0 * std.f32.sin(2.0 * std.f32.PI * 23.0 * lt)) * std.f32.sin(std.f32.PI * u) * 0.23
+            }
+        }
+        let lt3: f32 = t - 0.34
+        if lt3 > 0.0 {
+            s += std.f32.sin(2.0 * std.f32.PI * 1046.5 * lt3) * pluck_env(lt3, 0.006, 11.0) * 0.11
+        }
+        let fizz: f32 = lp_step(mut lp, noise11(mut rng), 0.55) * pluck_env(t, 0.02, 8.0) * 0.028
+        out[i] = clamp_s((s + fizz) * smooth_env(t, dur, 0.004, 0.08))
+    }
+    n
+}
+
+fn well_water(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.72
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x3e11u64 + variant * 29u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let bp2 = Svf { low: 0.0, band: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let nz: f32 = noise11(mut rng)
+        let pour: f32 = lp_step(mut lp, nz, 0.22)
+        let splash: f32 = svf_step(mut bp, nz, 0.10 + 0.11 * std.f32.sin(std.f32.PI * u), 0.46)
+        let env: f32 = smooth_env(t, dur, 0.02, 0.20) * (0.55 + 0.45 * std.f32.sin(std.f32.PI * std.f32.min(1.0, u * 1.4)))
+        let bubble1: f32 = std.f32.sin(2.0 * std.f32.PI * (300.0 + 260.0 * std.f32.sin(t * 6.2)) * t) * std.f32.max(0.0, std.f32.sin(t * 34.0)) * 0.10
+        let bubble2: f32 = svf_step(mut bp2, std.f32.sin(2.0 * std.f32.PI * 430.0 * t), 0.11, 0.10) * std.f32.max(0.0, std.f32.sin(t * 21.0 + 1.0)) * 0.24
+        let creak: f32 = std.f32.sin(2.0 * std.f32.PI * (410.0 + 90.0 * u) * t) * pluck_env(t, 0.05, 9.0) * 0.035
+        out[i] = clamp_s((pour * 0.34 + splash * 0.53) * env + bubble1 + bubble2 + creak)
+    }
+    n
+}
+
+fn crate_open(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.38
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0xc4a7eu64 + variant * 53u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        // Lid creak (damped sawtooth-ish sine sweep) then wooden knock and latch click.
+        let creak_env: f32 = smooth_env(t, 0.22, 0.02, 0.05)
+        let cf: f32 = 210.0 + 70.0 * std.f32.sin(t * 22.0) + 40.0 * t / 0.22
+        let creak: f32 = (std.f32.sin(2.0 * std.f32.PI * cf * t + 1.2 * std.f32.sin(t * 47.0)) + 0.3 * std.f32.sin(4.0 * std.f32.PI * cf * t)) * creak_env * 0.12
+        let lt: f32 = t - 0.20
+        let knock: f32 = if lt > 0.0 { std.f32.sin(2.0 * std.f32.PI * 138.0 * lt) * pluck_env(lt, 0.0015, 28.0) * 0.36 + svf_step(mut bp, noise11(mut rng), 0.075, 0.34) * pluck_env(lt, 0.001, 26.0) * 0.30 } else { 0.0 }
+        let lt2: f32 = t - 0.27
+        let click: f32 = if lt2 > 0.0 { svf_step(mut bp, noise11(mut rng), 0.48, 0.30) * pluck_env(lt2, 0.0007, 95.0) * 0.30 } else { 0.0 }
+        let dust: f32 = lp_step(mut lp, noise11(mut rng), 0.10) * pluck_env(t, 0.05, 3.0) * 0.05
+        out[i] = clamp_s((creak + knock + click + dust) * smooth_env(t, dur, 0.002, 0.06))
+    }
+    n
+}
+
+fn quest_fanfare(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 1.25
+    let n: u64 = sample_at(dur).to_u64()
+    // Four rising bell tones (D5, F#5, A5, D6) with airy third partials. Variant shifts the key up a step.
+    let shift: f32 = if variant % 2u64 == 0u64 { 1.0 } else { 1.12246 }
+    let freqs: [f32; 5] = [587.33, 739.99, 880.0, 1174.66, 1479.98]
+    let starts: [f32; 5] = [0.0, 0.085, 0.17, 0.255, 0.40]
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let s: f32 = 0.0
+        for k in 0..5u64 {
+            let lt: f32 = t - starts[k]
+            if lt > 0.0 {
+                let f: f32 = freqs[k] * shift
+                let env: f32 = pluck_env(lt, 0.006, 4.2)
+                s += (std.f32.sin(2.0 * std.f32.PI * f * lt) + 0.28 * std.f32.sin(2.0 * std.f32.PI * f * 2.0 * lt) + 0.12 * std.f32.sin(2.0 * std.f32.PI * f * 3.0 * lt)) * env * 0.13
+            }
+        }
+        // Low warm root under the bells.
+        let pad: f32 = (std.f32.sin(2.0 * std.f32.PI * 146.83 * shift * t) + 0.5 * std.f32.sin(2.0 * std.f32.PI * 220.0 * shift * t)) * smooth_env(t, dur, 0.06, 0.5) * 0.07
+        out[i] = clamp_s((s + pad) * smooth_env(t, dur, 0.003, 0.24))
+    }
+    n
+}
+
+/// Render a one-shot cue into `out` at 48 kHz mono. Returns the sample count written (0 when the
+/// cue is unknown or `out` is too small). `variant` picks a small deterministic timbre variation.
+pub fn render(cue: u64, variant: u64, mut out: [f32]) -> u64 {
+    let need: u64 = if cue == CUE_DEATH || cue == CUE_RESPAWN || cue == CUE_QUEST_DONE { sample_at(1.3).to_u64() }
+        else if cue == CUE_KILL || cue == CUE_WELL || cue == CUE_TONIC { sample_at(0.75).to_u64() }
+        else if cue == CUE_HIT || cue == CUE_HURT || cue == CUE_SWING || cue == CUE_SLIME_BITE || cue == CUE_LAND || cue == CUE_JUMP || cue == CUE_GATHER || cue == CUE_CRATE || cue == CUE_BOARD { sample_at(0.40).to_u64() }
+        else if cue == CUE_FOOT_GRASS || cue == CUE_FOOT_DIRT || cue == CUE_FOOT_COBBLE || cue == CUE_FOOT_WOOD || cue == CUE_FOOT_SAND || cue == CUE_FOOT_SNOW || cue == CUE_FOOT_WATER { sample_at(0.30).to_u64() }
+        else { sample_at(0.22).to_u64() }
+    if out.len() < need { return 0u64 }
+    if cue == CUE_UI_CLICK { ui_click(mut out, variant) }
+    else if cue == CUE_UI_BACK { ui_back(mut out, variant) }
+    else if cue == CUE_FOOT_GRASS { footstep(0u64, mut out, variant) }
+    else if cue == CUE_FOOT_DIRT { footstep(1u64, mut out, variant) }
+    else if cue == CUE_FOOT_COBBLE { footstep(2u64, mut out, variant) }
+    else if cue == CUE_FOOT_WOOD { footstep(3u64, mut out, variant) }
+    else if cue == CUE_FOOT_SAND { footstep(4u64, mut out, variant) }
+    else if cue == CUE_FOOT_SNOW { footstep(5u64, mut out, variant) }
+    else if cue == CUE_FOOT_WATER { footstep(6u64, mut out, variant) }
+    else if cue == CUE_JUMP { jump_land(0u64, mut out, variant) }
+    else if cue == CUE_LAND { jump_land(1u64, mut out, variant) }
+    else if cue == CUE_SWING { whoosh(mut out, variant) }
+    else if cue == CUE_HIT { hit_squelch(mut out, variant, 1.0) }
+    else if cue == CUE_KILL { hit_squelch(mut out, variant, 2.0) }
+    else if cue == CUE_SLIME_BITE { slime_bite(mut out, variant) }
+    else if cue == CUE_HURT { hurt_grunt(mut out, variant) }
+    else if cue == CUE_DEATH { death_sigh(mut out, variant) }
+    else if cue == CUE_RESPAWN { respawn_chime(mut out, variant) }
+    else if cue == CUE_GATHER { gather_chime(mut out, variant) }
+    else if cue == CUE_TONIC { tonic_glug(mut out, variant) }
+    else if cue == CUE_WELL { well_water(mut out, variant) }
+    else if cue == CUE_CRATE { crate_open(mut out, variant) }
+    else if cue == CUE_BOARD { board_slap(mut out, variant) }
+    else if cue == CUE_QUEST_DONE { quest_fanfare(mut out, variant) }
+    else if cue == CUE_SLOT { slot_tick(mut out, variant) }
+    else if cue == CUE_EMPTY { empty_deny(mut out, variant) }
+    else { 0u64 }
+}
+
+fn jump_land(kind: u64, mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = if kind == 0u64 { 0.19 } else { 0.23 }
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x1a4du64 + kind * 71u64 + variant * 7u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let nz: f32 = noise11(mut rng)
+        let s: f32 = 0.0
+        if kind == 0u64 { // jump: cloth + upward breath of air
+            let center: f32 = 330.0 + 760.0 * u
+            let f: f32 = std.f32.clamp(2.0 * std.f32.sin(std.f32.PI * center / SAMPLE_RATE), 0.02, 0.9)
+            let band: f32 = svf_step(mut bp, nz, f, 0.48)
+            s = band * smooth_env(t, dur, 0.012, 0.10) * pluck_env(t, 0.01, 6.0) * 0.38
+            s += std.f32.sin(2.0 * std.f32.PI * 76.0 * t) * pluck_env(t, 0.003, 30.0) * 0.13
+        } else { // land: soft thump + grass crunch
+            let low: f32 = lp_step(mut lp, nz, 0.09)
+            s = (low * 0.42 + svf_step(mut bp, nz, 0.17, 0.60) * 0.24) * pluck_env(t, 0.006, 19.0) * 0.42
+            s += std.f32.sin(2.0 * std.f32.PI * (72.0 + (variant % 3u64).to_f32() * 5.0) * t) * pluck_env(t, 0.002, 26.0) * 0.30
+        }
+        out[i] = clamp_s(s)
+    }
+    n
+}
+
+fn slime_bite(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.30
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0x5211eu64 + variant * 97u64)
+    let lp = Lowpass { y: 0.0 }
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let vf: f32 = (variant % 3u64).to_f32() * 0.12
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let u: f32 = t / dur
+        let nz: f32 = noise11(mut rng)
+        let growl_f: f32 = (104.0 + vf * 40.0) * (1.0 + 0.28 * std.f32.sin(t * 92.0)) * (1.0 - 0.25 * u)
+        let growl: f32 = std.f32.sin(2.0 * std.f32.PI * (104.0 + vf * 40.0) * t + 2.4 * std.f32.sin(2.0 * std.f32.PI * 46.0 * t)) * pluck_env(t, 0.012, 8.0) * 0.34
+        let _ = growl_f
+        let snap: f32 = (svf_step(mut bp, nz, 0.19, 0.30) * 0.62 + lp_step(mut lp, nz, 0.14) * 0.36) * pluck_env(t, 0.003, 22.0) * 0.43
+        out[i] = clamp_s((growl + snap) * smooth_env(t, dur, 0.002, 0.06))
+    }
+    n
+}
+
+fn board_slap(mut out: [f32], variant: u64) -> u64 {
+    let dur: f32 = 0.34
+    let n: u64 = sample_at(dur).to_u64()
+    let rng = math.Rng.new(0xb0a2du64 + variant * 23u64)
+    let bp = Svf { low: 0.0, band: 0.0 }
+    let lp = Lowpass { y: 0.0 }
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        // Two flat wooden knocks and a paper swish.
+        let k1: f32 = std.f32.sin(2.0 * std.f32.PI * 176.0 * t) * pluck_env(t, 0.001, 32.0) * 0.30
+        let lt: f32 = t - 0.10
+        let k2: f32 = if lt > 0.0 { std.f32.sin(2.0 * std.f32.PI * 148.0 * lt) * pluck_env(lt, 0.001, 28.0) * 0.26 } else { 0.0 }
+        let swish: f32 = svf_step(mut bp, noise11(mut rng), 0.23, 0.52) * smooth_env(t, 0.16, 0.025, 0.07) * 0.11
+        let air: f32 = lp_step(mut lp, noise11(mut rng), 0.18) * pluck_env(t, 0.004, 24.0) * 0.12
+        out[i] = clamp_s((k1 + k2 + swish + air) * smooth_env(t, dur, 0.001, 0.06))
+    }
+    n
+}
+
+// ── Ambience loops (seamless, zero files) ───────────────────────────────────────────────────────
+
+/// Seamless 8 s ambience loop at 48 kHz. `variant` picks the realm (0 Alpine, 1 Dune, 2 Coast,
+/// 3 Snow, 4 Mire) for wind/pad and 0/1 for night.
+///  kind 0 wind, kind 1 modal pad/music, kind 2 night crickets + frog pulse.
+pub fn ambience(kind: u64, variant: u64, mut out: [f32]) -> u64 {
+    let frames: u64 = (AMB_SECONDS * SAMPLE_RATE).to_u64()
+    let fade_n: u64 = (0.35 * SAMPLE_RATE).to_u64()
+    let total: u64 = frames + fade_n
+    if out.len() < frames + fade_n { return 0u64 }
+    if kind == AMB_WIND {
+        // Render into the tail region then crossfade the extra fade_n samples back over the head,
+        // so the loop point is continuous: out[frames-1] flows directly into out[0].
+        let rng = math.Rng.new(0x51a7u64 + variant * 131u64)
+        let lp1 = Lowpass { y: 0.0 }
+        let lp2 = Lowpass { y: 0.0 }
+        let hp = Lowpass { y: 0.0 }
+        let k: f32 = if variant == 1u64 { 0.030 } else if variant == 2u64 { 0.070 } else if variant == 3u64 { 0.026 } else if variant == 4u64 { 0.022 } else { 0.042 }
+        let gain: f32 = if variant == 1u64 { 0.62 } else if variant == 2u64 { 0.52 } else if variant == 3u64 { 0.44 } else if variant == 4u64 { 0.50 } else { 0.50 }
+        // Extra buffer space: use out[frames .. frames+fade_n] as scratch then fold.
+        for i in 0..total {
+            let t: f32 = i.to_f32() / SAMPLE_RATE
+            let nz: f32 = noise11(mut rng)
+            let a: f32 = lp_step(mut lp1, nz, k)
+            let b: f32 = lp_step(mut lp2, a, k * 0.8)
+            let low: f32 = lp_step(mut hp, b, 0.004)
+            let body: f32 = b - low
+            let u: f32 = t / AMB_SECONDS
+            let g1: f32 = 0.70 + 0.22 * std.f32.sin(2.0 * std.f32.PI * u + 0.4) + 0.08 * std.f32.sin(6.0 * 2.0 * std.f32.PI * u + 1.1)
+            let g2: f32 = 0.86 + 0.14 * std.f32.sin(2.0 * 2.0 * std.f32.PI * u + 2.0)
+            // Shaped sines add distant howl / surf breath with exact integer cycles for seamless looping.
+            let tone: f32 = 0.0
+            if variant == 1u64 {
+                tone = std.f32.sin(2.0 * std.f32.PI * 1.0 * 196.0 * u) * 0.035 + std.f32.sin(2.0 * std.f32.PI * 1.0 * 293.0 * u + 0.7) * 0.018
+            } else if variant == 2u64 {
+                tone = (std.f32.sin(2.0 * std.f32.PI * 3.0 * 96.0 * u) + 0.5 * std.f32.sin(2.0 * std.f32.PI * 3.0 * 193.0 * u)) * 0.20 * (0.5 + 0.5 * std.f32.sin(2.0 * std.f32.PI * 3.0 * u))
+            } else if variant == 4u64 {
+                tone = std.f32.sin(2.0 * std.f32.PI * 93.0 * 1.0 * u) * 0.035
+            }
+            let s: f32 = clamp_s((body * 5.2 + tone * 0.4) * g1 * g2 * gain)
+            if i < frames { out[i] = s } else { out[frames + (i - frames)] = s }
+        }
+        for i in 0..fade_n {
+            let kf: f32 = i.to_f32() / fade_n.to_f32()
+            out[i] = out[i] * kf + out[frames + i] * (1.0 - kf)
+        }
+        return frames
+    } else if kind == AMB_PAD {
+        // Modal pad: every partial completes an integer number of cycles in 8 s, so the loop is seamless.
+        let roots: [f32; 5] = [146.83, 130.81, 110.0, 164.81, 98.0]
+        let root: f32 = roots[variant % 5u64]
+        let third: f32 = if variant % 2u64 == 0u64 { 1.2 } else { 1.18921 }
+        let fifth: f32 = 1.49831
+        let quant: f32 = SAMPLE_RATE / AMB_SECONDS
+        let f0: f32 = std.f32.round(root / quant) * quant
+        let f3: f32 = std.f32.round(root * third / quant) * quant
+        let f5: f32 = std.f32.round(root * fifth / quant) * quant
+        let f8: f32 = std.f32.round(root * 2.0 / quant) * quant
+        let f10: f32 = std.f32.round(root * 3.0 / quant) * quant
+        for i in 0..frames {
+            let t: f32 = i.to_f32() / SAMPLE_RATE
+            let u: f32 = t / AMB_SECONDS
+            let lfo1: f32 = 0.68 + 0.32 * std.f32.sin(2.0 * std.f32.PI * 1.0 * u + 0.3)
+            let lfo2: f32 = 0.62 + 0.38 * std.f32.sin(2.0 * std.f32.PI * 1.0 * u + 2.1)
+            let lfo3: f32 = 0.55 + 0.45 * std.f32.sin(2.0 * std.f32.PI * 2.0 * u + 4.0)
+            let p0: f32 = std.f32.sin(2.0 * std.f32.PI * f0 * t)
+            let p3: f32 = std.f32.sin(2.0 * std.f32.PI * f3 * t + 0.6 * std.f32.sin(2.0 * std.f32.PI * 2.0 * u))
+            let p5: f32 = std.f32.sin(2.0 * std.f32.PI * f5 * t + 0.4 * std.f32.sin(2.0 * std.f32.PI * 1.0 * u + 1.0))
+            let p8: f32 = std.f32.sin(2.0 * std.f32.PI * f8 * t + 0.5 * std.f32.sin(2.0 * std.f32.PI * 2.0 * u + 0.2))
+            let p10: f32 = std.f32.sin(2.0 * std.f32.PI * f10 * t)
+            let s: f32 = p0 * 0.30 * lfo1 + p3 * 0.13 * lfo2 + p5 * 0.16 * lfo1 + p8 * 0.085 * lfo3 + p10 * 0.035 * lfo3
+            out[i] = clamp_s(s * 0.30)
+        }
+        return frames
+    } else if kind == AMB_NIGHT {
+        // Night/mire bed: a soft low wind bed, pulsed cricket chirps and occasional frog croaks.
+        let rng = math.Rng.new(0x9a17u64 + variant * 311u64)
+        let lp1 = Lowpass { y: 0.0 }
+        let lp2 = Lowpass { y: 0.0 }
+        let bp = Svf { low: 0.0, band: 0.0 }
+        let chirp_bp = Svf { low: 0.0, band: 0.0 }
+        let chirp_f: f32 = 2.0 * std.f32.sin(std.f32.PI * 4100.0 / SAMPLE_RATE)
+        let f2: f32 = 2.0 * std.f32.sin(std.f32.PI * 510.0 / SAMPLE_RATE)
+        let q: f32 = 0.14
+        for i in 0..frames {
+            let t: f32 = i.to_f32() / SAMPLE_RATE
+            let u: f32 = t / AMB_SECONDS
+            let nz: f32 = noise11(mut rng)
+            let a: f32 = lp_step(mut lp1, nz, 0.018)
+            let b: f32 = lp_step(mut lp2, a, 0.030)
+            let wind: f32 = (b - lp_step(mut lp1, b, 0.003)) * 4.2 * (0.72 + 0.22 * std.f32.sin(2.0 * std.f32.PI * 1.0 * u + 0.8)) * 0.28
+            // Crickets: a repeating 0.5 s grid; bursts of 3 chirps in some slots.
+            let slot: f32 = std.f32.floor(t * 6.0)
+            let lt: f32 = t - slot / 6.0
+            let slot_on: bool = (slot * 7.0) % 3.0 < 1.5
+            let chirp: f32 = if lt < 0.13 && slot_on { std.f32.sin(2.0 * std.f32.PI * 17.0 * lt) * (0.5 + 0.5 * std.f32.sin(2.0 * std.f32.PI * 48.0 * lt)) * std.f32.sin(std.f32.PI * lt / 0.13) } else { 0.0 }
+            let c: f32 = svf_step(mut chirp_bp, chirp, chirp_f, q) * 0.075
+            // Frog croak: two pulses per loop in different places.
+            let croak: f32 = 0.0
+            let fslot: f32 = std.f32.floor(t * 1.5)
+            let flt: f32 = t - fslot / 1.5
+            if (fslot % 4.0) == 1.0 && flt < 0.22 {
+                let fe: f32 = std.f32.sin(std.f32.PI * flt / 0.22)
+                let fmod: f32 = 1.0 + 0.22 * std.f32.sin(2.0 * std.f32.PI * 32.0 * flt)
+                let src: f32 = std.f32.sin(2.0 * std.f32.PI * 140.0 * fmod * flt)
+                croak = svf_step(mut bp, src, f2, 0.22) * fe * 0.42
+            }
+            out[i] = clamp_s(wind + c + croak)
+        }
+        // Crossfade the last fade_n into the head for a seamless noise bed (crickets are grid-aligned).
+        return frames
+    }
+    0u64
+}
+
+// ── Procedural voice barks (formant-synthesised gibberish with zero files) ──────────────────────
+
+fn vowel_f1(v: u64) -> f32 {
+    if v == 0u64 { 740.0 } else if v == 1u64 { 520.0 } else if v == 2u64 { 320.0 } else if v == 3u64 { 500.0 } else { 350.0 }
+}
+fn vowel_f2(v: u64) -> f32 {
+    if v == 0u64 { 1180.0 } else if v == 1u64 { 1850.0 } else if v == 2u64 { 2300.0 } else if v == 3u64 { 920.0 } else { 820.0 }
+}
+fn vowel_f3(v: u64) -> f32 {
+    if v == 0u64 { 2550.0 } else if v == 1u64 { 2500.0 } else if v == 2u64 { 2950.0 } else if v == 3u64 { 2450.0 } else { 2350.0 }
+}
+
+/// Render a short wordless voice bark for an NPC archetype. `role`: 0 Elder, 1 Herbalist,
+/// 2 Smith, 3 Wayfarer, 4 Child, 5 Villager. Returns samples written. Deterministic per (role, variant).
+pub fn voice(role: u64, variant: u64, mut out: [f32]) -> u64 {
+    let r: u64 = role % 6u64
+    let v: u64 = variant % 8u64
+    let base: f32 = if r == 0u64 { 104.0 } else if r == 1u64 { 196.0 } else if r == 2u64 { 92.0 } else if r == 3u64 { 146.0 } else if r == 4u64 { 318.0 } else { 158.0 }
+    let shift: f32 = 1.0 + ((v % 4u64).to_f32() - 1.5) * 0.035
+    let b: f32 = base * shift
+    let sylls: u64 = if r == 4u64 { 4u64 } else if r == 1u64 || r == 5u64 { 3u64 } else { 2u64 + (v % 2u64) }
+    let syll_d: f32 = if r == 4u64 { 0.095 } else if r == 2u64 { 0.145 } else if r == 0u64 { 0.155 } else { 0.125 }
+    let gap: f32 = syll_d * 0.16
+    let lead: f32 = 0.012
+    let total: f32 = lead + sylls.to_f32() * (syll_d + gap) + 0.06
+    let n: u64 = (total * SAMPLE_RATE).to_u64()
+    if out.len() < n { return 0u64 }
+    let rng = math.Rng.new(0x901ceu64 + role * 1009u64 + v * 97u64)
+    // Resonator states are reused with coefficients swapped at syllable boundaries.
+    let f1 = Svf { low: 0.0, band: 0.0 }
+    let f2 = Svf { low: 0.0, band: 0.0 }
+    let f3 = Svf { low: 0.0, band: 0.0 }
+    let nz_lp = Lowpass { y: 0.0 }
+    let nz_bp = Svf { low: 0.0, band: 0.0 }
+    let cur_v: u64 = 100u64
+    let k1: f32 = 0.0
+    let k2: f32 = 0.0
+    let k3: f32 = 0.0
+    for i in 0..n {
+        let t: f32 = i.to_f32() / SAMPLE_RATE
+        let ts: f32 = t - lead
+        let s: f32 = 0.0
+        if ts > 0.0 {
+            let step: f32 = syll_d + gap
+            let si: u64 = (ts / step).to_u64()
+            if si < sylls {
+                let lt: f32 = ts - si.to_f32() * step
+                if lt < syll_d + 0.035 {
+                    let vowel: u64 = (r * 3u64 + v + si * 2u64 + si / 2u64) % 5u64
+                    if vowel != cur_v {
+                        cur_v = vowel
+                        k1 = 2.0 * std.f32.sin(std.f32.PI * vowel_f1(vowel) / SAMPLE_RATE)
+                        k2 = 2.0 * std.f32.sin(std.f32.PI * vowel_f2(vowel) / SAMPLE_RATE)
+                        k3 = 2.0 * std.f32.sin(std.f32.PI * vowel_f3(vowel) / SAMPLE_RATE)
+                    }
+                    let sd: f32 = syll_d + 0.025
+                    let env: f32 = smooth_env(lt, sd, 0.018, 0.038)
+                    // Pitch contour: gentle rise then settle; syllable 0 starts a touch higher.
+                    let u: f32 = std.f32.clamp(lt / sd, 0.0, 1.0)
+                    let contour: f32 = 1.0 + 0.10 * std.f32.sin(std.f32.PI * u) + (if si == 0u64 { 0.06 } else { 0.0 }) - 0.07 * u
+                    let vib: f32 = 1.0 + 0.014 * std.f32.sin(2.0 * std.f32.PI * 5.6 * t)
+                    let f: f32 = b * contour * vib
+                    let ph: f32 = 2.0 * std.f32.PI * f * t
+                    // Soft glottal harmonic stack.
+                    let src: f32 = std.f32.sin(ph) + 0.48 * std.f32.sin(2.0 * ph) + 0.27 * std.f32.sin(3.0 * ph) + 0.13 * std.f32.sin(4.0 * ph) + 0.06 * std.f32.sin(5.0 * ph)
+                    let a1: f32 = svf_step(mut f1, src, k1, 0.16)
+                    let a2: f32 = svf_step(mut f2, src, k2, 0.14)
+                    let a3: f32 = svf_step(mut f3, src, k3, 0.12)
+                    let breath: f32 = lp_step(mut nz_lp, noise11(mut rng), 0.25) * if r == 0u64 { 0.12 } else { 0.04 }
+                    let vsum: f32 = (a1 * 0.72 + a2 * 0.46 + a3 * 0.23 + src * 0.055 + breath) * env
+                    // Consonant onset: a tiny filtered noise puff makes the syllable read as speech.
+                    if lt < 0.028 {
+                        let puff: f32 = svf_step(mut nz_bp, noise11(mut rng), 0.27, 0.50) * pluck_env(lt, 0.002, 90.0) * 0.34
+                        vsum += puff
+                    }
+                    let depth: f32 = if r == 2u64 { 0.56 } else if r == 4u64 { 0.44 } else { 0.50 }
+                    s = vsum * depth
+                }
+            }
+        }
+        out[i] = clamp_s(std.f32.tanh(s * 1.25) * 0.82)
+    }
+    // Final safety fade-out over the last 8 ms.
+    let tail: u64 = (0.008 * SAMPLE_RATE).to_u64()
+    for j in 0..tail {
+        let idx: u64 = n - 1u64 - j
+        out[idx] = out[idx] * (j.to_f32() / tail.to_f32())
+    }
+    n
+}

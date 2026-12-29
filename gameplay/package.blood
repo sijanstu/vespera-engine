@@ -1,6 +1,6 @@
 Package {
     name: "gameplay"
     version: "0.1.0"
-    deps: [Dep { name: "math" }, Dep { name: "world" }]
+    deps: [Dep { name: "math" }, Dep { name: "world" }, Dep { name: "audio" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

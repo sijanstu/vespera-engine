@@ -1,0 +1,51 @@
+namespace bridge
+
+/// WASM exports for the enhancement layer: Blood-synthesised audio, deterministic ichor FX and
+/// plaza villagers with contextual dialogue. Slices are bounds-checked by Blood at the boundary.
+@export("vespera_audio_samples")
+pub fn audio_samples(cue: u64, variant: u64, mut out: [f32]) -> u64 {
+    audio.render(cue, variant, mut out)
+}
+
+@export("vespera_audio_ambience")
+pub fn audio_ambience(kind: u64, variant: u64, mut out: [f32]) -> u64 {
+    audio.ambience(kind, variant, mut out)
+}
+
+@export("vespera_audio_voice")
+pub fn audio_voice(role: u64, variant: u64, mut out: [f32]) -> u64 {
+    audio.voice(role, variant, mut out)
+}
+
+@export("vespera_fx_init")
+pub fn fx_init(mut buf: [f32], max_slots: u64) -> u64 {
+    fx.init(mut buf, max_slots)
+}
+
+@export("vespera_fx_burst")
+pub fn fx_burst(preset: i64, seed: u64, mut buf: [f32], x: f32, y: f32, z: f32, dx: f32, dz: f32, kind: u64, power: f32) -> u64 {
+    fx.burst(preset, seed, mut buf, x, y, z, dx, dz, kind, power)
+}
+
+@export("vespera_fx_step")
+pub fn fx_step(preset: i64, seed: u64, mut buf: [f32], dt: f32) -> u64 {
+    fx.step(preset, seed, mut buf, dt)
+}
+
+@export("vespera_npc_init")
+pub fn npc_init(preset: i64, seed: u64, mut out: [f32], max_n: u64) -> u64 {
+    if out.len() < max_n * npc.NPC_WORDS { return 0u64 }
+    npc.init(preset, seed, mut out, max_n)
+}
+
+@export("vespera_npc_step")
+pub fn npc_step(preset: i64, seed: u64, mut npcs: [f32], n: u64, dt: f32, px: f32, pz: f32, player_alive: u64) -> u64 {
+    if npcs.len() < n * npc.NPC_WORDS { return 0u64 }
+    npc.step(preset, seed, mut npcs, n, dt, px, pz, player_alive != 0u64)
+}
+
+@export("vespera_npc_talk")
+pub fn npc_talk(index: u64, quest_stage: i64, mut npcs: [f32], n: u64) -> u64 {
+    if npcs.len() < n * npc.NPC_WORDS { return 0u64 }
+    npc.talk(index, quest_stage, mut npcs, n)
+}

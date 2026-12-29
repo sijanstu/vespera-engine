@@ -118,3 +118,35 @@ test "enemies spawn deterministically, chase, hit and respawn; player can die an
     assert (ev3 & 4i64) == 4i64
     assert s[6u64] == 1.0 && s[0u64] > 0.0
 }
+
+test "actions emit sound cues into the ring without affecting deterministic rules" {
+    let s: Vec<f32> = fresh()
+    assert s[22u64] == 0.0
+    // Select emits slot tick (cue 25); gather emits gather chime (19).
+    gameplay.select_slot(1u64, mut s)
+    assert s[22u64] == 1.0 && s[23u64] == 25.0
+    gameplay.gather(0u64, mut s)
+    assert s[22u64] == 2.0 && s[24u64] == 19.0
+    // Third herb completes the first bounty: gather + quest-done fanfare (24).
+    gameplay.gather(1u64, mut s)
+    gameplay.gather(2u64, mut s)
+    assert s[22u64] == 5.0
+    assert s[25u64] == 19.0 && s[26u64] == 19.0 && s[27u64] == 24.0
+    // Swing, hit (13) and kill (14) cues.
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.ENEMY_WORDS, 0.0)
+    e[0u64] = 1.2; e[4u64] = 60.0; e[5u64] = 60.0; e[6u64] = 1.0
+    let seq0: u64 = s[22u64].to_u64()
+    assert (gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
+    assert s[22u64] == (seq0 + 2u64).to_f32()
+    assert s[23u64 + (seq0 % 8u64)] == 12.0
+    assert s[23u64 + ((seq0 + 1u64) % 8u64)] == 13.0
+    s[3u64] = 0.0
+    let seq1: u64 = s[22u64].to_u64()
+    assert (gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) & 2i64) == 2i64
+    assert s[23u64 + (seq1 % 8u64)] == 12.0
+    assert s[23u64 + ((seq1 + 1u64) % 8u64)] == 14.0
+    // Ring wraps cleanly after many events while the sequence keeps counting.
+    for _ in 0..30u64 { gameplay.select_slot(0u64, mut s) }
+    assert s[22u64] == 39.0
+    assert s[23u64 + (38u64 % 8u64)] == 25.0
+}

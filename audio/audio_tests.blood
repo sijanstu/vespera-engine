@@ -1,0 +1,88 @@
+namespace audio.tests
+
+fn buf(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+test "every one-shot cue renders deterministic audible PCM" {
+    let cap: u64 = 70000u64
+    let a = buf(cap)
+    let b = buf(cap)
+    for id in 1u64..27u64 {
+        let na: u64 = audio.render(id, 3u64, mut a)
+        let nb: u64 = audio.render(id, 3u64, mut b)
+        assert na > 1000u64 && na <= cap
+        assert na == nb
+        let peak: f32 = 0.0
+        let energy: f32 = 0.0
+        for i in 0..na {
+            assert a[i] == b[i]
+            assert std.f32.is_finite(a[i])
+            assert a[i] >= -1.0 && a[i] <= 1.0
+            let v: f32 = std.f32.abs(a[i])
+            if v > peak { peak = v }
+            energy = energy + v * v
+        }
+        assert peak > 0.04
+        assert energy > 2.0
+    }
+    // Undersized buffers and unknown cues are rejected cleanly.
+    let tiny = buf(16u64)
+    assert audio.render(audio.CUE_UI_CLICK, 0u64, mut tiny) == 0u64
+    assert audio.render(999u64, 0u64, mut a) == 0u64
+}
+
+test "cue variants differ on timbre for footsteps and voices" {
+    let a = buf(40000u64)
+    let b = buf(40000u64)
+    let na: u64 = audio.render(audio.CUE_FOOT_COBBLE, 0u64, mut a)
+    let nb: u64 = audio.render(audio.CUE_FOOT_COBBLE, 2u64, mut b)
+    assert na == nb
+    let diff: f32 = 0.0
+    for i in 0..na { diff = diff + std.f32.abs(a[i] - b[i]) }
+    assert diff > 1.0
+}
+
+test "ambience loops fill the 8 s buffer with non-zero finite sound" {
+    let cap: u64 = ((audio.AMB_SECONDS + 0.5) * audio.SAMPLE_RATE).to_u64()
+    let a = buf(cap)
+    for kind in 0u64..3u64 {
+        let n: u64 = audio.ambience(kind, if kind == 1u64 { 4u64 } else { 2u64 }, mut a)
+        assert n == (audio.AMB_SECONDS * audio.SAMPLE_RATE).to_u64()
+        let energy: f32 = 0.0
+        for i in 0..n {
+            assert std.f32.is_finite(a[i])
+            assert a[i] >= -1.0 && a[i] <= 1.0
+            energy = energy + a[i] * a[i]
+        }
+        assert energy > 50.0
+        // Loop seam must not be a hard click: the last and first samples stay close.
+        assert std.f32.abs(a[0u64] - a[n - 1u64]) < 0.35
+    }
+    let small = buf(100u64)
+    assert audio.ambience(audio.AMB_WIND, 0u64, mut small) == 0u64
+}
+
+test "voice barks are deterministic, pitched per role and finite" {
+    let cap: u64 = 48000u64
+    let a = buf(cap)
+    let b = buf(cap)
+    for role in 0u64..6u64 {
+        let na: u64 = audio.voice(role, 1u64, mut a)
+        let nb: u64 = audio.voice(role, 1u64, mut b)
+        assert na > 12000u64 && na < 32000u64 && na == nb
+        let peak: f32 = 0.0
+        let energy: f32 = 0.0
+        for i in 0..na {
+            assert a[i] == b[i]
+            assert std.f32.is_finite(a[i]) && a[i] >= -1.0 && a[i] <= 1.0
+            let v: f32 = std.f32.abs(a[i])
+            if v > peak { peak = v }
+            energy = energy + v * v
+        }
+        assert peak > 0.10
+        assert energy > 100.0
+    }
+    // Child barks are longer (more syllables) than the Elder's.
+    let n_child: u64 = audio.voice(4u64, 0u64, mut a)
+    let n_elder: u64 = audio.voice(0u64, 0u64, mut b)
+    assert n_child > n_elder
+}

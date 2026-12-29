@@ -8,7 +8,9 @@ namespace gameplay
 ///  6 alive, 7 respawn_timer, 8 herb_count, 9 tonic_count, 10 ember_count,
 ///  11 quest_index (0 herbs, 1 slimes, 2 well, 3 all done), 12 quest_progress, 13 quest_loop,
 ///  14 kills, 15 herbs_total, 16 crates_opened, 17 wells_used, 18 elapsed_s,
-///  19 harvested_mask (24 bits), 20 crate_mask (3 bits), 21 score, 22..31 reserved.
+///  19 harvested_mask (24 bits), 20 crate_mask (3 bits), 21 score,
+///  22 event sequence, 23..30 eight-slot sound event ring (cue IDs from `audio`), 31 reserved.
+/// `retina/audio.js` drains the ring by tracking the sequence counter; events never affect rules.
 /// Node words (`NODE_WORDS` = 6): x, y, z, kind (0 herb), variant, site.
 /// Enemy words (`ENEMY_WORDS` = 12): x, y, z, yaw, hp, max_hp, alive, hurt_timer, attack_cd, anim_phase, respawn_timer, variant.
 pub const STATE_WORDS: u64 = 32u64
@@ -53,6 +55,13 @@ fn has_bit(mask: f32, idx: u64) -> bool {
     let b: f32 = bit_for(idx)
     let q: f32 = std.f32.floor(mask / (b * 2.0)) * (b * 2.0)
     (mask - q) >= b
+}
+
+/// Append a cue id to the 8-slot sound event ring (words 23..30) and bump the sequence in word 22.
+fn emit(mut state: [f32], cue: u64) {
+    let seq: u64 = state[22u64].to_u64()
+    state[23u64 + (seq % 8u64)] = cue.to_f32()
+    state[22u64] = (seq + 1u64).to_f32()
 }
 
 /// Ring spot around a settlement, nudged inward if the band falls over water.
@@ -148,12 +157,13 @@ pub fn enemies_init(preset_id: i64, seed: u64, mut out: [f32], max_n: u64) -> u6
 /// Harvest a herb node. Returns 1 gathered, 2 gathered + quest complete, 8 inventory full, 9 already taken.
 pub fn gather(node_id: u64, mut state: [f32]) -> i64 {
     let id: u64 = node_id % MAX_NODES
-    if has_bit(state[19u64], id) { return 9i64 }
-    if state[8u64] >= MAX_HERBS { return 8i64 }
+    if has_bit(state[19u64], id) { emit(mut state, audio.CUE_EMPTY); return 9i64 }
+    if state[8u64] >= MAX_HERBS { emit(mut state, audio.CUE_EMPTY); return 8i64 }
     state[19u64] = state[19u64] + bit_for(id)
     state[8u64] = state[8u64] + 1.0
     state[15u64] = state[15u64] + 1.0
     state[21u64] = state[21u64] + 5.0
+    emit(mut state, audio.CUE_GATHER)
     if state[11u64] == 0.0 {
         state[12u64] = state[12u64] + 1.0
         if state[12u64] >= QUEST_HERBS {
@@ -161,6 +171,7 @@ pub fn gather(node_id: u64, mut state: [f32]) -> i64 {
             state[12u64] = 0.0
             state[9u64] = clampf(state[9u64] + 1.0, 0.0, MAX_TONICS)
             state[21u64] = state[21u64] + 75.0
+            emit(mut state, audio.CUE_QUEST_DONE)
             return 2i64
         }
     }
@@ -169,32 +180,35 @@ pub fn gather(node_id: u64, mut state: [f32]) -> i64 {
 
 pub fn select_slot(slot: u64, mut state: [f32]) -> i64 {
     state[2u64] = (slot % 3u64).to_f32()
+    emit(mut state, audio.CUE_SLOT)
     1i64
 }
 
 /// Use the selected bag item. Returns 1 healed, 2 full health, 3 empty, 4 cannot use.
 pub fn use_item(mut state: [f32]) -> i64 {
-    if state[6u64] < 0.5 { return 4i64 }
+    if state[6u64] < 0.5 { emit(mut state, audio.CUE_EMPTY); return 4i64 }
     let slot: u64 = state[2u64].to_u64() % 3u64
-    if slot == 2u64 { return 4i64 }
+    if slot == 2u64 { emit(mut state, audio.CUE_EMPTY); return 4i64 }
     let have: f32 = state[8u64 + slot]
-    if have < 1.0 { return 3i64 }
-    if state[0u64] >= state[1u64] - 0.01 { return 2i64 }
+    if have < 1.0 { emit(mut state, audio.CUE_EMPTY); return 3i64 }
+    if state[0u64] >= state[1u64] - 0.01 { emit(mut state, audio.CUE_EMPTY); return 2i64 }
     let heal: f32 = if slot == 0u64 { 12.0 } else { 45.0 }
     state[0u64] = std.f32.min(state[1u64], state[0u64] + heal)
     state[8u64 + slot] = have - 1.0
+    emit(mut state, if slot == 0u64 { audio.CUE_GATHER } else { audio.CUE_TONIC })
     1i64
 }
 
 /// Search a settlement supply crate. Returns 10 looted tonic, 11 bag full, 12 already searched.
 pub fn interact_crate(site_in: u64, mut state: [f32]) -> i64 {
     let site: u64 = site_in % SITE_COUNT
-    if has_bit(state[20u64], site) { return 12i64 }
-    if state[9u64] >= MAX_TONICS { return 11i64 }
+    if has_bit(state[20u64], site) { emit(mut state, audio.CUE_EMPTY); return 12i64 }
+    if state[9u64] >= MAX_TONICS { emit(mut state, audio.CUE_EMPTY); return 11i64 }
     state[20u64] = state[20u64] + bit_for(site)
     state[9u64] = state[9u64] + 1.0
     state[16u64] = state[16u64] + 1.0
     state[21u64] = state[21u64] + 10.0
+    emit(mut state, audio.CUE_CRATE)
     10i64
 }
 
@@ -204,12 +218,14 @@ pub fn interact_well(site_in: u64, mut state: [f32]) -> i64 {
     if state[6u64] < 0.5 { return 0i64 }
     state[17u64] = state[17u64] + 1.0
     state[0u64] = state[1u64]
+    emit(mut state, audio.CUE_WELL)
     if state[11u64] == 2.0 {
         state[11u64] = 3.0
         state[12u64] = 0.0
         state[1u64] = state[1u64] + 25.0
         state[0u64] = state[1u64]
         state[21u64] = state[21u64] + 150.0
+        emit(mut state, audio.CUE_QUEST_DONE)
         return 21i64
     }
     20i64
@@ -218,13 +234,14 @@ pub fn interact_well(site_in: u64, mut state: [f32]) -> i64 {
 /// Read the hall bounty board after clearing the chain: starts a new loop and regrows herbs/crates.
 /// Returns 30 new bounty posted, 31 chain not finished yet.
 pub fn interact_hall(mut state: [f32]) -> i64 {
-    if state[11u64] < 2.5 { return 31i64 }
+    if state[11u64] < 2.5 { emit(mut state, audio.CUE_EMPTY); return 31i64 }
     state[13u64] = state[13u64] + 1.0
     state[11u64] = 0.0
     state[12u64] = 0.0
     state[19u64] = 0.0
     state[20u64] = 0.0
     state[21u64] = state[21u64] + 50.0
+    emit(mut state, audio.CUE_BOARD)
     30i64
 }
 
@@ -233,6 +250,7 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
     if state[6u64] < 0.5 || state[3u64] > 0.0 { return 8i64 }
     state[3u64] = ATTACK_COOLDOWN
     state[5u64] = 0.34
+    emit(mut state, audio.CUE_SWING)
     let fx: f32 = -std.f32.sin(yaw)
     let fz: f32 = -std.f32.cos(yaw)
     let ev: i64 = 0i64
@@ -254,6 +272,7 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
                         state[14u64] = state[14u64] + 1.0
                         state[21u64] = state[21u64] + 25.0
                         ev = ev | 1i64 | 2i64
+                        emit(mut state, audio.CUE_KILL)
                         if state[10u64] < MAX_EMBERS {
                             state[10u64] = state[10u64] + 1.0
                             ev = ev | 4i64
@@ -265,6 +284,7 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
                                 state[12u64] = 0.0
                                 state[9u64] = clampf(state[9u64] + 1.0, 0.0, MAX_TONICS)
                                 state[21u64] = state[21u64] + 100.0
+                                emit(mut state, audio.CUE_QUEST_DONE)
                             }
                         }
                     } else {
@@ -274,6 +294,7 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
                             enemies[base + 2u64] = enemies[base + 2u64] + dz / d * 0.45
                         }
                         ev = ev | 1i64
+                        emit(mut state, audio.CUE_HIT)
                     }
                 }
             }
@@ -299,6 +320,7 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             state[0u64] = state[1u64]
             state[7u64] = 0.0
             ev = ev | 4i64
+            emit(mut state, audio.CUE_RESPAWN)
         }
     }
     for i in 0..n {
@@ -346,11 +368,16 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                     state[0u64] = state[0u64] - SLIME_DAMAGE
                     state[4u64] = 0.36
                     ev = ev | 1i64
+                    emit(mut state, audio.CUE_SLIME_BITE)
                     if state[0u64] <= 0.0 {
                         state[0u64] = 0.0
                         state[6u64] = 0.0
                         state[7u64] = 2.5
                         ev = ev | 2i64
+                        emit(mut state, audio.CUE_HURT)
+                        emit(mut state, audio.CUE_DEATH)
+                    } else {
+                        emit(mut state, audio.CUE_HURT)
                     }
                 }
             } else if home_dist > 1.15 {
