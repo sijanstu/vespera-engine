@@ -146,6 +146,49 @@
   .set-check input { accent-color: var(--red); width: 14px; height: 14px; }
   .settings-note { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--dim); font: 400 10px/1.6 var(--mono); }
 
+  /* ── World nameplates, slime health bars, floating combat text & kill flash ─────── */
+  .nameplates, .mob-bars, .float-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .nameplate { position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; padding: 3px 6px; background: rgba(10, 10, 10, .74); border: 1px solid #2b2b2b; border-left: 2px solid var(--red); color: var(--ink); font: 500 9px/1.1 var(--mono); letter-spacing: .13em; text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 4px #000; opacity: 0; visibility: hidden; will-change: transform, opacity; contain: layout style paint; }
+  .nameplate.show { visibility: visible; }
+  .mob { position: absolute; left: 0; top: 0; width: 94px; margin-left: -47px; text-align: center; opacity: 0; visibility: hidden; will-change: transform, opacity; contain: layout style paint; }
+  .mob.show { visibility: visible; }
+  .mob-name { display: block; margin-bottom: 3px; color: var(--ink); font: 500 8px/1.1 var(--mono); letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 1px 5px #000, 0 0 10px rgba(0, 0, 0, .9); white-space: nowrap; }
+  .mob-bar { display: block; height: 5px; border: 1px solid rgba(10, 10, 10, .92); background: rgba(10, 10, 10, .78); box-shadow: 0 2px 7px rgba(0, 0, 0, .45); }
+  .mob-bar b { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--red-dark), var(--red) 65%, var(--red-hot)); transition: width .12s linear; }
+  .float-layer { z-index: 6; }
+  .float-text { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); color: #ffe9d9; font: 500 13px/1 var(--mono); letter-spacing: .04em; text-shadow: 0 1px 5px rgba(0, 0, 0, .95), 0 0 12px rgba(0, 0, 0, .55); white-space: nowrap; opacity: 0; will-change: transform, opacity; }
+  .float-text.run { animation: floatUp .82s cubic-bezier(.16, .72, .28, 1) forwards; }
+  .float-text.kill { color: #ff5c72; font-weight: 700; font-size: 15px; letter-spacing: .12em; text-transform: uppercase; }
+  .float-text.hurt { color: #ff6a55; }
+  .float-text.heal { color: #f0d79a; }
+  .float-text.loot { color: #f2d9a6; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  @keyframes floatUp {
+    0% { opacity: 0; transform: translate(-50%, -30%) scale(.82); }
+    14% { opacity: 1; transform: translate(-50%, -70%) scale(1.1); }
+    100% { opacity: 0; transform: translate(-50%, -250%) scale(.98); }
+  }
+  .kill-flash { position: absolute; inset: 0; opacity: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 40%, rgba(220, 31, 58, .36) 100%); transition: opacity .14s ease; z-index: 5; }
+  .kill-flash.show { opacity: 1; transition: none; }
+
+  /* ── Blade skin / outfit tint on the HUD slash sweep ─────────────────────────────── */
+  .slash path { stroke: currentColor; }
+  body[data-skin="0"] .slash { color: #ffe1d6; }
+  body[data-skin="1"] .slash { color: #ff8a66; filter: drop-shadow(0 0 10px rgba(242, 54, 82, .8)); }
+  body[data-skin="2"] .slash { color: #a6dcff; filter: drop-shadow(0 0 10px rgba(90, 176, 255, .75)); }
+  body[data-skin="3"] .slash { color: #ffe09a; filter: drop-shadow(0 0 10px rgba(240, 190, 92, .8)); }
+
+  /* ── Wardrobe: original outfit + blade skins ─────────────────────────────────────── */
+  .skin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 8px; }
+  .skin-card { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 9px 9px 8px; border: 1px solid var(--line-2); border-radius: 0; background: #101010; color: var(--ink-2); text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+  .skin-card:hover { border-color: #464646; background: #141414; }
+  .skin-card.on { border-color: var(--red); background: rgba(42, 10, 15, .7); box-shadow: inset 0 -2px 0 var(--red); }
+  .skin-card .swatches { display: flex; gap: 4px; }
+  .skin-card .swatches i { display: block; width: 14px; height: 14px; border: 1px solid rgba(255, 255, 255, .14); }
+  .skin-card b { font: 500 11px/1.2 var(--mono); color: var(--ink); letter-spacing: .01em; }
+  .skin-card small { font: 400 9px/1.35 var(--mono); color: var(--dim); letter-spacing: .02em; }
+  .skin-card.on small { color: var(--ink-3); }
+  .wardrobe-note { margin: 10px 0 0; color: var(--dim); font: 400 10px/1.55 var(--mono); }
+
   @media (max-height: 640px) {
     .quest { top: 62px; padding: 9px 11px 10px; } .quest-title { font-size: 14px; } .vitals { bottom: calc(var(--bar-h) + 8px); } .prompt { bottom: calc(var(--bar-h) + 62px); } .toast { top: 62px; }
     .subtitle { bottom: calc(var(--bar-h) + 108px); padding: 9px 12px 10px; } .subtitle-text { font-size: 12px; }
@@ -175,6 +218,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
+    .float-text.run { opacity: 1 !important; transform: translate(-50%, -110%) !important; }
   }
 </style>
 </head>
@@ -199,10 +243,15 @@
     <div class="group"><label for="time">Time</label><input id="time" type="range" min="4" max="21" step="0.1" value="7.2"></div>
     <div class="group"><label>Seed</label><button id="reseed" type="button">New world</button></div>
     <button class="chip" id="settingsBtn" type="button" aria-expanded="false" aria-controls="settingsPanel" aria-pressed="false">Sound</button>
+    <button class="chip" id="wardrobeBtn" type="button" aria-expanded="false" aria-controls="wardrobePanel">Wardrobe</button>
     <div class="hint" id="hint">Click to capture mouse · Esc releases</div>
   </div>
 
   <div class="game-hud" id="gameHud">
+    <div class="kill-flash" id="killFlash" aria-hidden="true"></div>
+    <div class="nameplates" id="nameplates" aria-hidden="true"></div>
+    <div class="mob-bars" id="mobBars" aria-hidden="true"></div>
+    <div class="float-layer" id="floatLayer" aria-hidden="true"></div>
     <div class="quest" id="questBox">
       <div class="quest-kicker" id="questKicker">Village bounty</div>
       <div class="quest-title" id="questTitle">Gather marsh herbs</div>
@@ -226,7 +275,7 @@
     <div class="prompt" id="prompt"><kbd>E</kbd><span id="promptText"></span></div>
     <div class="toast" id="toast"></div>
     <div class="hurt" id="hurt"></div>
-    <svg class="slash" id="slash" viewBox="0 0 200 200" aria-hidden="true"><path d="M24 148 C66 72 128 34 177 39 C160 92 119 146 42 165 C82 149 122 113 140 70" fill="none" stroke="#ffe1d6" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg>
+    <svg class="slash" id="slash" viewBox="0 0 200 200" aria-hidden="true"><path d="M24 148 C66 72 128 34 177 39 C160 92 119 146 42 165 C82 149 122 113 140 70" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg>
     <div class="death" id="death"><div class="death-card"><small>THE VILLAGE KEEPS WATCH</small><h2>You fell</h2><p id="deathText">Returning to the plaza…</p></div></div>
   </div>
 
@@ -240,6 +289,17 @@
     <label class="set-check"><input id="setSubtitles" type="checkbox" checked> Subtitles for villager dialogue</label>
     <label class="set-check"><input id="setMuted" type="checkbox"> Mute all sound (M)</label>
     <p class="settings-note">Every effect, ambience loop and villager voice is synthesised in Blood — no audio files to download. Sound starts after your first click or key press.</p>
+  </aside>
+
+  <aside class="settings wardrobe" id="wardrobePanel" hidden aria-label="Wardrobe and blade skins">
+    <div class="settings-head"><b>Wardrobe</b><button id="wardrobeClose" type="button">Close</button></div>
+    <div class="skin-grid" role="group" aria-label="Outfit and blade skins">
+      <button class="skin-card on" type="button" data-skin="0" aria-pressed="true"><span class="swatches"><i style="background:#1f4a2d"></i><i style="background:#7a5233"></i><i style="background:#a8b0b8"></i></span><b>Wayfarer</b><small>Oak &amp; steel</small></button>
+      <button class="skin-card" type="button" data-skin="1" aria-pressed="false"><span class="swatches"><i style="background:#242126"></i><i style="background:#8c2a2a"></i><i style="background:#ff5a3c"></i></span><b>Ember Warden</b><small>Cinder edge</small></button>
+      <button class="skin-card" type="button" data-skin="2" aria-pressed="false"><span class="swatches"><i style="background:#3c5878"></i><i style="background:#aebfd0"></i><i style="background:#88d4ff"></i></span><b>Frostwatch</b><small>Rimeguard</small></button>
+      <button class="skin-card" type="button" data-skin="3" aria-pressed="false"><span class="swatches"><i style="background:#6e1e2a"></i><i style="background:#d9c49c"></i><i style="background:#f2c86a"></i></span><b>Gilded Hall</b><small>Sunsteel</small></button>
+    </div>
+    <p class="wardrobe-note">Original outfits and blade skins for your first-person arm and weapon. Each swaps sleeve, leather, metal and a glowing rune inlay; the slash trail follows. Selection is saved locally.</p>
   </aside>
 </div>
 <script type="module" src="./renderer.js"></script>

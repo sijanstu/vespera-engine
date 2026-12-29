@@ -46,6 +46,13 @@ test "strolling villagers stay near home, stop for the player and turn to face t
     let pz: f32 = n[2u64] - 0.4
     npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, px, pz, true)
     assert n[8u64] == 2.0
+    // First notice triggers a timed greeting wave, then a cooldown keeps it from looping.
+    assert n[12u64] == 1.0 && n[13u64] > 1.5 && n[14u64] > 6.5
+    for _ in 0..110u64 { npc.step(0i64, 42u64, mut n, count, 1.0 / 60.0, px, pz, true) }
+    assert n[12u64] == 0.0 && n[13u64] == 0.0 && n[14u64] > 4.0 && n[8u64] == 2.0
+    // Personal space: the villager backs out to 2.6 m instead of standing inside the camera.
+    let dd: f32 = std.f32.hypot(n[0u64] - px, n[2u64] - pz)
+    assert dd > 2.55 && dd < 2.67
     let dx: f32 = px - n[0u64]
     let dz: f32 = pz - n[2u64]
     let want: f32 = std.f32.atan2(-dx, dz)
@@ -62,6 +69,7 @@ test "talk picks context-aware lines, increments counts and holds a timed speech
     let r1: u64 = npc.talk(0u64, 0i64, mut n, count)
     assert r1 == 1u64 // line 0 + 1
     assert n[9u64] == 0.0 && n[8u64] == 0.0 && n[10u64] == npc.TALK_SECONDS
+    assert n[12u64] == 2.0 && n[13u64] == 0.0 // talking gesture
     let r2: u64 = npc.talk(0u64, 0i64, mut n, count)
     assert r2 == 2u64 // second line 1 + 1
     let r3: u64 = npc.talk(0u64, 1i64, mut n, count)

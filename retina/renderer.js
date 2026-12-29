@@ -615,7 +615,7 @@ layout(location=1) in vec3 aNormal;
 layout(location=2) in float aMat;
 layout(location=5) in vec2 aUv;
 layout(location=6) in vec3 iPos;
-layout(location=7) in vec4 iParams; // scale, rotY, kind, variation
+layout(location=7) in vec4 iParams; // scale, rotY, kind, variation (+ gesture amount fraction for villagers)
 uniform mat4 uViewProj, uLightVP;
 uniform float uTime;
 out vec3 vPos, vNormal;
@@ -623,39 +623,137 @@ out vec4 vShadow;
 out float vMat, vVar, vLocalY, vAux;
 out vec2 vUv;
 out vec3 vLeafN, vLocal, vLocalN;
+
+void nRotX(inout vec3 p, inout vec3 n, vec3 piv, float a) {
+  float c = cos(a), s = sin(a);
+  vec3 q = p - piv;
+  p = piv + vec3(q.x, q.y * c - q.z * s, q.y * s + q.z * c);
+  n = vec3(n.x, n.y * c - n.z * s, n.y * s + n.z * c);
+}
+void nRotZ(inout vec3 p, inout vec3 n, vec3 piv, float a) {
+  float c = cos(a), s = sin(a);
+  vec3 q = p - piv;
+  p = piv + vec3(q.x * c - q.y * s, q.x * s + q.y * c, q.z);
+  n = vec3(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+}
 void main(){
   float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
   float m = aMat;
-  // Villagers (material 33): swing legs/arms around their local pivots before the yaw transform.
   vec3 np = aPos;
   vec3 nn = aNormal;
   float npcPart = 0.0;
   if (m > 32.5 && m < 33.5) {
+    // Procedural villager rig: decode role/variant/gesture/state from the packed variation word.
     float code = aUv.x;
     float limb = floor(code / 10.0 + 0.001);
     npcPart = code - limb * 10.0;
-    float ph = iParams.z;
-    float sw = sin(ph);
-    if (limb > 0.5 && limb < 2.5) {
-      float ang = (limb < 1.5 ? sw : -sw) * 0.52;
-      float ca = cos(ang), sa = sin(ang);
-      float ry = np.y - 0.82;
-      np = vec3(np.x, 0.82 + ry * ca - np.z * sa, ry * sa + np.z * ca);
-      nn = vec3(nn.x, nn.y * ca - nn.z * sa, nn.y * sa + nn.z * ca);
-    } else if (limb > 2.5 && limb < 4.5) {
-      float ang = (limb < 3.5 ? -sw : sw) * 0.42;
-      float ca = cos(ang), sa = sin(ang);
-      float ry = np.y - 1.38;
-      np = vec3(np.x + sign(np.x) * 0.012 * abs(ry), 1.38 + ry * ca - np.z * sa, ry * sa + np.z * ca);
-      nn = vec3(nn.x, nn.y * ca - nn.z * sa, nn.y * sa + nn.z * ca);
-    } else if (limb > 4.5 && limb < 5.5) {
-      np.y += sin(ph * 2.0) * 0.006;
+    float mask = aUv.y;
+    float vr = floor(variation + 0.5);
+    float role = mod(vr, 8.0);
+    float variant = mod(floor(vr / 8.0), 2.0);
+    float gesture = mod(floor(vr / 16.0), 4.0);
+    float state = floor(vr / 64.0);
+    float gAmt = clamp((variation - vr) / 0.45, 0.0, 1.0);
+    if (mask > 0.5 && abs(mask - (role + 1.0)) > 0.5) {
+      // One merged mesh carries every costume; collapse the ones this villager does not wear.
+      np = vec3(0.0, -40.0, 0.0);
+      nn = vec3(0.0, 1.0, 0.0);
+      limb = 0.0;
+    } else {
+      float ph = iParams.z;
+      float sw = sin(ph);
+      float walk = (state > 0.5 && state < 1.5) ? 1.0 : 0.0;
+      float breathe = sin(ph * 2.0);
+      float wave = (gesture > 0.5 && gesture < 1.5) ? gAmt : 0.0;
+      float talk = (gesture > 1.5 && gesture < 2.5) ? gAmt : 0.0;
+      float stride = sw * walk;
+      float hipL = stride * 0.52;
+      float hipR = -stride * 0.52;
+      float kneeL = (0.06 + 0.72 * max(0.0, -sin(ph + 0.25))) * walk;
+      float kneeR = (0.06 + 0.72 * max(0.0, sin(ph + 0.25))) * walk;
+      vec3 hipLp = vec3(-0.105, 0.86, 0.0), hipRp = vec3(0.105, 0.86, 0.0);
+      vec3 kneeLp = vec3(-0.108, 0.48, 0.012), kneeRp = vec3(0.108, 0.48, 0.012);
+      vec3 shLp = vec3(-0.35, 1.375, 0.0), shRp = vec3(0.35, 1.375, 0.0);
+      vec3 elLp = vec3(-0.405, 1.09, 0.02), elRp = vec3(0.405, 1.09, 0.02);
+      vec3 neckP = vec3(0.0, 1.42, 0.0);
+      // Arm pose channels: shoulder X/Z plus elbow X/Z. The right forearm inherits the shoulder pose.
+      float luX = -stride * 0.42 - talk * 0.165;
+      float luZ = -talk * 0.22;
+      float ruX = 0.0, ruZ = 0.0, leX = 0.0, leZ = 0.0, reX = 0.0, reZ = 0.0;
+      if (role < 0.5) {
+        // Elder keeps the right arm in a fixed staff grip and rests the left hand near the stole.
+        luX = -stride * 0.34 - 0.10;
+        luZ = 0.07;
+        leX = -0.55;
+        ruX = -0.55; ruZ = 0.08;
+        reX = -1.02; reZ = -0.06;
+      } else {
+        ruX = stride * 0.42 - talk * 0.165 - wave * 0.18;
+        ruZ = wave * 1.92 + talk * 0.22;
+        leX = -0.14 * walk - 0.22 * gAmt;
+        if (talk > 0.001) {
+          leX = leX - talk * 0.88 + talk * 0.10 * sin(ph * 2.0);
+          leZ = -(0.26 + 0.20 * sin(ph * 2.0 + 3.14)) * talk;
+        }
+        if (wave > 0.001) {
+          reX = -0.20 - wave * 0.15;
+          reZ = wave * 0.30 * sin(ph);
+        } else if (talk > 0.001) {
+          reX = -0.14 * walk - 0.22 * gAmt - talk * 0.95 + talk * 0.10 * sin(ph * 2.0 + 1.5);
+          reZ = (0.28 + 0.20 * sin(ph * 2.0)) * talk;
+        } else {
+          reX = -0.14 * walk - 0.22 * gAmt;
+        }
+      }
+      if (limb > 0.5 && limb < 1.5) {
+        nRotX(np, nn, hipLp, hipL);
+      } else if (limb > 1.5 && limb < 2.5) {
+        nRotX(np, nn, hipRp, hipR);
+      } else if (limb > 7.5 && limb < 8.5) {
+        nRotX(np, nn, kneeLp, kneeL);
+        nRotX(np, nn, hipLp, hipL);
+      } else if (limb > 8.5 && limb < 9.5) {
+        nRotX(np, nn, kneeRp, kneeR);
+        nRotX(np, nn, hipRp, hipR);
+      } else if (limb > 2.5 && limb < 3.5) {
+        nRotX(np, nn, shLp, luX);
+        nRotZ(np, nn, shLp, luZ);
+      } else if (limb > 3.5 && limb < 4.5) {
+        nRotX(np, nn, shRp, ruX);
+        nRotZ(np, nn, shRp, ruZ);
+      } else if (limb > 5.5 && limb < 6.5) {
+        nRotX(np, nn, elLp, leX);
+        nRotZ(np, nn, elLp, leZ);
+        nRotX(np, nn, shLp, luX);
+        nRotZ(np, nn, shLp, luZ);
+      } else if (limb > 6.5 && limb < 7.5) {
+        nRotX(np, nn, elRp, reX);
+        nRotZ(np, nn, elRp, reZ);
+        nRotX(np, nn, shRp, ruX);
+        nRotZ(np, nn, shRp, ruZ);
+      } else if (limb > 4.5 && limb < 5.5) {
+        nRotX(np, nn, neckP, 0.028 * walk * sin(ph * 2.0) + talk * (-0.07 + 0.055 * sin(ph * 2.0)) + 0.02 * breathe * (1.0 - walk));
+        nRotZ(np, nn, neckP, wave * 0.06 + talk * 0.04 * sin(ph * 2.0 + 0.7));
+        np.y += 0.003 * breathe;
+      } else if (limb > 9.5 && limb < 10.5) {
+        // Cloak secondary motion: lags behind the stride and breathes with the wind.
+        float hang = clamp((1.37 - np.y) / 0.71, 0.0, 1.0);
+        np.z -= (sin(ph + np.x * 2.4) * 0.07 * walk + sin(uTime * 1.6 + iPos.x * 0.7 + np.y * 1.3) * 0.028) * hang;
+        np.x += (sin(ph * 0.5 + 1.1) * 0.038 * walk + sin(uTime * 2.3 + iPos.z) * 0.016) * hang;
+      } else if (limb > 10.5 && limb < 11.5) {
+        // Tunic hems and long robes sway around the legs.
+        float hem = clamp((0.98 - np.y) / 0.8, 0.0, 1.0);
+        np.x += sin(ph + np.z * 3.2) * 0.036 * hem * walk + sin(uTime * 1.9 + iPos.x) * 0.008 * hem;
+        np.z += sin(ph * 0.6 + np.x * 4.0) * 0.018 * hem * walk;
+      }
+      if (limb < 0.5 || limb > 2.5) {
+        np.y += 0.022 * abs(cos(ph)) * walk + 0.0035 * breathe;
+      }
     }
   }
   vec3 lp = vec3(np.x * c - np.z * s, np.y, np.x * s + np.z * c);
   vec3 ln = vec3(nn.x * c - nn.z * s, nn.y, nn.x * s + nn.z * c);
-  // Wind sway: foliage cards and crowns move with height; trunks flex slightly; buildings stay rigid.
   // Bent (spherical) canopy normals for leaf cards: shading flows across the crown instead of per flat card.
   vec3 lnLeaf = ln;
   if ((m > 0.5 && m < 2.5) || (m > 20.5 && m < 24.5)) {
@@ -669,7 +767,6 @@ void main(){
   lp.x += wave * sway * (0.35 + hLocal * 0.34);
   lp.z += wave * 0.65 * sway * (0.35 + hLocal * 0.34);
   if (leaf > 0.5) {
-    // Per-card flutter: outer/upper leaves shiver at higher frequency; culled cards use a calmer amplitude.
     float fk = ((m > 18.5 && m < 20.5) ? 0.34 : (m > 14.5 ? 0.55 : 1.0)) * (0.020 + 0.022 * aUv.y);
     float fl = sin(uTime * 4.6 + aUv.x * 5.0 + aUv.y * 3.0 + iPos.x * 0.9 + iPos.z * 0.7) * 0.62
              + sin(uTime * 7.4 + aUv.y * 6.0 + iPos.z * 1.3) * 0.38;
@@ -794,6 +891,7 @@ void main(){
   vec3 albedo = vec3(0.5);
   float rough = 0.85;
   vec3 emit = vec3(0.0);
+  float npcRim = 0.0;
   float heightM = 0.0;
   bool bumpy = false;
   bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30 || m == 31);
@@ -1115,32 +1213,83 @@ void main(){
     emit += vec3(1.0, 0.85, 0.6) * flash * 0.55;
     heightM = spots * 0.012;
     bumpy = true;
-  } else if (m == 33) { // villagers (kind 31): role palettes for skin, tunic, mantle, hair, boots, trousers, eyes
-    float r2 = floor(vVar + 0.5);
-    int role = int(floor(r2 * 0.5 + 0.05));
-    int variant = int(clamp(r2 - float(role) * 2.0, 0.0, 1.99));
+  } else if (m == 33) { // villagers (kind 31): role costumes, natural skin/fabric/leather/metal shading
+    float vr = floor(vVar + 0.5);
+    int role = int(mod(vr, 8.0));
+    int variant = int(mod(floor(vr / 8.0), 2.0));
     int part = int(vAux + 0.5);
-    float grain = vnoise(vLocal.xz * 22.0 + vLocal.y * 31.0 + vVar * 7.0);
-    vec3 skinC = vec3(0.58, 0.39, 0.27) * (0.86 + 0.16 * float(variant));
-    if (role == 2) skinC *= vec3(0.92, 0.86, 0.80);
-    if (role == 4) skinC *= vec3(1.08, 0.96, 0.90);
+    float vf = float(variant);
+    float weave = vnoise(vLocal.xz * 42.0 + vLocal.y * 27.0 + vVar * 5.0);
+    float grain = vnoise(vLocal.xz * 17.0 + vLocal.y * 19.0 + 2.3);
+    vec3 skinC = vec3(0.62, 0.43, 0.31);
     vec3 tunicC = vec3(0.11, 0.18, 0.13);
     vec3 accentC = vec3(0.55, 0.43, 0.23);
-    vec3 hairC = vec3(0.12, 0.08, 0.05);
-    if (role == 0) { tunicC = vec3(0.12, 0.14, 0.13); accentC = vec3(0.50, 0.36, 0.16); hairC = vec3(0.58, 0.57, 0.54); }
-    else if (role == 1) { tunicC = vec3(0.11, 0.25, 0.13); accentC = vec3(0.72, 0.66, 0.48); hairC = vec3(0.36, 0.19, 0.09); }
-    else if (role == 2) { tunicC = vec3(0.22, 0.14, 0.09); accentC = vec3(0.19, 0.13, 0.10); hairC = vec3(0.10, 0.07, 0.05); }
-    else if (role == 3) { tunicC = vec3(0.08, 0.19, 0.27); accentC = vec3(0.56, 0.24, 0.12); hairC = vec3(0.25, 0.16, 0.09); }
-    else if (role == 4) { tunicC = vec3(0.42, 0.19, 0.09); accentC = vec3(0.82, 0.75, 0.58); hairC = vec3(0.62, 0.46, 0.22); }
-    else if (role == 5) { tunicC = vec3(0.26, 0.16, 0.19); accentC = vec3(0.58, 0.48, 0.34); hairC = vec3(0.18, 0.11, 0.07); }
-    tunicC *= 0.85 + 0.26 * float(variant);
-    if (part == 0) { albedo = skinC * (0.92 + 0.10 * grain); rough = 0.62; }
-    else if (part == 1) { albedo = tunicC * (0.82 + 0.30 * grain); rough = 0.88; }
-    else if (part == 2) { albedo = accentC * (0.84 + 0.28 * grain); rough = 0.80; }
-    else if (part == 3) { albedo = hairC * (0.82 + 0.32 * grain); rough = 0.72; }
-    else if (part == 4) { albedo = vec3(0.11, 0.075, 0.045) * (0.85 + 0.25 * grain); rough = 0.66; }
-    else if (part == 5) { albedo = mix(tunicC, vec3(0.14, 0.115, 0.09), 0.65) * (0.82 + 0.24 * grain); rough = 0.90; }
-    else { albedo = vec3(0.025, 0.022, 0.020); rough = 0.30; }
+    vec3 hairC = vec3(0.14, 0.09, 0.06);
+    vec3 legC = vec3(0.13, 0.11, 0.09);
+    vec3 metalC = vec3(0.55, 0.43, 0.20);
+    vec3 eyeC = vec3(0.20, 0.14, 0.08);
+    if (role == 0) { // Elder · midnight wool, antique gold stole, silver hair and beard
+      skinC = vec3(0.68, 0.51, 0.40); tunicC = vec3(0.10, 0.13, 0.18); accentC = vec3(0.065, 0.085, 0.135);
+      hairC = mix(vec3(0.60, 0.59, 0.56), vec3(0.44, 0.43, 0.42), vf); legC = vec3(0.075, 0.075, 0.085);
+      metalC = vec3(0.64, 0.47, 0.18); eyeC = vec3(0.16, 0.22, 0.28);
+    } else if (role == 1) { // Herbalist · forest green, cream linen/straw, chestnut hair
+      skinC = vec3(0.60, 0.42, 0.30); tunicC = vec3(0.085, 0.21, 0.105); accentC = vec3(0.67, 0.58, 0.38);
+      hairC = mix(vec3(0.33, 0.17, 0.08), vec3(0.15, 0.085, 0.05), vf); legC = vec3(0.17, 0.12, 0.08);
+      metalC = vec3(0.58, 0.47, 0.21); eyeC = vec3(0.24, 0.32, 0.14);
+    } else if (role == 2) { // Smith · umber tunic, dark leather apron, coal or iron-grey hair
+      skinC = vec3(0.54, 0.35, 0.24); tunicC = vec3(0.24, 0.15, 0.09); accentC = vec3(0.105, 0.072, 0.048);
+      hairC = mix(vec3(0.08, 0.06, 0.05), vec3(0.36, 0.34, 0.31), vf); legC = vec3(0.10, 0.10, 0.11);
+      metalC = vec3(0.50, 0.52, 0.54); eyeC = vec3(0.20, 0.13, 0.07);
+    } else if (role == 3) { // Wayfarer · deep teal, rust or olive hood/scarf, travel pack
+      skinC = vec3(0.58, 0.39, 0.27); tunicC = vec3(0.055, 0.15, 0.20);
+      accentC = mix(vec3(0.53, 0.22, 0.10), vec3(0.28, 0.30, 0.12), vf);
+      hairC = mix(vec3(0.17, 0.10, 0.06), vec3(0.40, 0.28, 0.15), vf); legC = vec3(0.12, 0.12, 0.13);
+      metalC = vec3(0.55, 0.40, 0.18); eyeC = vec3(0.20, 0.27, 0.22);
+    } else if (role == 4) { // Child · burnt orange, cream cap and neckerchief
+      skinC = vec3(0.72, 0.52, 0.40); tunicC = vec3(0.42, 0.18, 0.08); accentC = vec3(0.76, 0.66, 0.48);
+      hairC = mix(vec3(0.58, 0.42, 0.20), vec3(0.20, 0.12, 0.07), vf); legC = vec3(0.12, 0.09, 0.07);
+      metalC = vec3(0.62, 0.48, 0.28); eyeC = mix(vec3(0.22, 0.34, 0.42), vec3(0.24, 0.16, 0.09), vf);
+    } else { // Villager · plum tunic, tan or sage apron/kerchief, wicker basket
+      skinC = vec3(0.63, 0.44, 0.31); tunicC = vec3(0.25, 0.12, 0.15);
+      accentC = mix(vec3(0.60, 0.47, 0.31), vec3(0.28, 0.34, 0.22), vf);
+      hairC = mix(vec3(0.14, 0.09, 0.06), vec3(0.35, 0.15, 0.08), vf); legC = vec3(0.15, 0.12, 0.09);
+      metalC = vec3(0.48, 0.36, 0.18); eyeC = vec3(0.25, 0.18, 0.10);
+    }
+    skinC *= 0.88 + 0.22 * vf;
+    tunicC *= 0.86 + 0.26 * vf;
+    accentC *= 0.90 + 0.18 * vf;
+    if (part == 0) {
+      albedo = skinC * (0.93 + 0.08 * grain);
+      rough = 0.56;
+      npcRim = 1.0;
+    } else if (part == 1) {
+      albedo = tunicC * (0.80 + 0.30 * weave) * (0.92 + 0.16 * grain);
+      rough = 0.88; heightM = weave * 0.005; bumpy = true;
+    } else if (part == 2) {
+      albedo = accentC * (0.84 + 0.24 * weave) * (0.90 + 0.20 * grain);
+      rough = (role == 2) ? 0.62 : 0.82; heightM = weave * 0.004; bumpy = true;
+    } else if (part == 3) {
+      albedo = hairC * (0.78 + 0.38 * vnoise(vec2(vLocal.x * 55.0, vLocal.y * 18.0) + vVar));
+      rough = 0.58;
+    } else if (part == 4) {
+      albedo = vec3(0.12, 0.08, 0.048) * (0.82 + 0.28 * grain);
+      rough = 0.60; heightM = grain * 0.004; bumpy = true;
+    } else if (part == 5) {
+      albedo = legC * (0.84 + 0.24 * weave);
+      rough = 0.88; heightM = weave * 0.004; bumpy = true;
+    } else if (part == 6) {
+      albedo = vec3(0.82, 0.80, 0.75);
+      rough = 0.22;
+    } else if (part == 7) {
+      albedo = eyeC;
+      rough = 0.20;
+    } else if (part == 8) {
+      albedo = mix(hairC, vec3(0.62), 0.22) * (0.80 + 0.30 * grain);
+      rough = 0.66;
+    } else {
+      albedo = metalC * (0.88 + 0.20 * grain);
+      rough = (role == 0 || role == 2 || role == 3) ? 0.32 : 0.68;
+    }
   } else if (m == 34) { // ichor droplet (kind 32): glossy dark crimson
     float n = vnoise(vLocal.xz * 12.0 + vLocal.y * 5.0 + vVar * 3.0);
     albedo = mix(vec3(0.16, 0.008, 0.014), vec3(0.46, 0.025, 0.040), n);
@@ -1209,6 +1358,11 @@ void main(){
     col += lampLight(albedo, N, vPos);
   }
   col += emit;
+  if (npcRim > 0.5) {
+    // Soft skin rim from sky and grazing sun keeps faces readable and alive in shade.
+    float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
+    col += (uSkyAmb * 0.55 + uSunColor * max(dot(N, uSunDir), 0.0) * 0.22) * fres * 0.42;
+  }
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -1366,6 +1520,140 @@ void main(){
   float k = uGlow * vMisc.w;
   if (k < 0.01) discard;
   o = vec4(vec3(1.0, 0.62, 0.28) * 1.15 * g * k, 1.0);
+}`;
+
+const VS_CONTACT = `#version 300 es
+layout(location=0) in vec2 aCorner;
+layout(location=1) in vec4 iPosSize; // x, y, z, radius
+layout(location=2) in float iStrength;
+uniform mat4 uViewProj;
+out vec2 vUv;
+out float vStrength;
+void main(){
+  vec3 world = vec3(iPosSize.x + aCorner.x * iPosSize.w, iPosSize.y, iPosSize.z + aCorner.y * iPosSize.w * 0.84);
+  vUv = aCorner; vStrength = iStrength;
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FS_CONTACT = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in float vStrength;
+out vec4 o;
+uniform float uShadowStrength;
+void main(){
+  float r = length(vUv);
+  float a = smoothstep(1.0, 0.10, r);
+  a = a * a * vStrength * uShadowStrength * 0.78;
+  if (a < 0.004) discard;
+  o = vec4(0.010, 0.012, 0.018, a);
+}`;
+
+const VS_VIEWMODEL = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in float aPart;
+uniform mat4 uProj;
+uniform float uTime, uSwing, uMove, uBob, uHoriz;
+out vec3 vNormal, vViewPos;
+out float vPart, vLocalY;
+vec3 vRotZ(vec3 p, float a){ float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
+vec3 vRotX(vec3 p, float a){ float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
+vec3 vRotY(vec3 p, float a){ float c = cos(a), s = sin(a); return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c); }
+void main(){
+  vec3 p = aPos, n = aNormal;
+  float sw = clamp(uSwing, 0.0, 1.0);
+  float arc = smoothstep(0.0, 0.10, sw) * (1.0 - smoothstep(0.84, 1.0, sw));
+  float reach = smoothstep(0.02, 0.80, sw);
+  // Breathing and walking bob in view space.
+  float bobX = sin(uTime * 1.15) * 0.004 + sin(uBob) * 0.014 * uMove;
+  float bobY = sin(uTime * 1.75) * 0.005 + abs(cos(uBob)) * 0.020 * uMove;
+  float bobZ = sin(uTime * 0.9) * 0.003;
+  // Idle pose on the right third; the slash sweeps right-to-left across the crosshair.
+  float angZ = mix(-0.22, -0.48 + 1.65 * reach, arc);
+  float angX = -0.04 - 0.30 * arc * sin(sw * 3.14159);
+  float angY = -0.05 - 0.25 * arc * sin(sw * 3.14159);
+  p = vRotY(vRotX(vRotZ(p, angZ), angX), angY);
+  n = vRotY(vRotX(vRotZ(n, angZ), angX), angY);
+  p *= 0.64;
+  // Narrow screens use a smaller horizontal offset and slimmer blade so the weapon stays in frame.
+  p.x *= uHoriz;
+  float h = max(p.y, 0.0);
+  float flex = arc * 0.30 * h;
+  p.x -= flex * 0.72 * uHoriz; p.z -= flex * 0.45;
+  vec3 offset = vec3((0.405 + bobX) * uHoriz, -0.305 + bobY, -0.86 + bobZ);
+  offset += vec3(-0.12 * arc * uHoriz, 0.05 * arc, -0.08 * arc);
+  p += offset;
+  vNormal = normalize(n); vPart = aPart; vLocalY = aPos.y; vViewPos = p;
+  gl_Position = uProj * vec4(p, 1.0);
+}`;
+
+const FS_VIEWMODEL = `#version 300 es
+precision highp float;
+in vec3 vNormal, vViewPos;
+in float vPart, vLocalY;
+out vec4 o;
+uniform float uSkin, uExposure, uTime;
+uniform vec3 uSunView, uSunColor, uSkyAmb, uGroundAmb;
+${GLSL_NOISE}
+vec3 aces(vec3 x){
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+void main(){
+  int sk = int(uSkin + 0.5);
+  int part = int(vPart + 0.5);
+  vec3 sleeveC, gloveC, bladeC, guardC, trimC, glowC;
+  float glow;
+  if (sk == 0) { // Wayfarer · forest wool, worn leather, plain steel with a cold rune
+    sleeveC = vec3(0.10, 0.18, 0.12); gloveC = vec3(0.25, 0.16, 0.10); bladeC = vec3(0.66, 0.70, 0.74);
+    guardC = vec3(0.58, 0.45, 0.20); trimC = vec3(0.55, 0.50, 0.38); glowC = vec3(0.42, 0.68, 0.95); glow = 0.45;
+  } else if (sk == 1) { // Ember Warden · charcoal wool, oxblood leather, blackened steel with a glowing ember edge
+    sleeveC = vec3(0.085, 0.075, 0.085); gloveC = vec3(0.28, 0.055, 0.065); bladeC = vec3(0.20, 0.18, 0.20);
+    guardC = vec3(0.80, 0.52, 0.18); trimC = vec3(0.34, 0.10, 0.08); glowC = vec3(1.0, 0.15, 0.05); glow = 1.0;
+  } else if (sk == 2) { // Frostwatch · storm-blue wool, pale leather, frost-lit steel
+    sleeveC = vec3(0.17, 0.24, 0.32); gloveC = vec3(0.64, 0.67, 0.72); bladeC = vec3(0.62, 0.80, 0.92);
+    guardC = vec3(0.72, 0.78, 0.84); trimC = vec3(0.75, 0.84, 0.90); glowC = vec3(0.36, 0.74, 1.0); glow = 0.9;
+  } else { // Gilded Hall · burgundy wool, cream leather, sunsteel
+    sleeveC = vec3(0.29, 0.08, 0.10); gloveC = vec3(0.76, 0.68, 0.54); bladeC = vec3(0.88, 0.74, 0.38);
+    guardC = vec3(0.92, 0.70, 0.28); trimC = vec3(0.85, 0.74, 0.50); glowC = vec3(1.0, 0.74, 0.28); glow = 0.9;
+  }
+  float grain = vnoise(vec2(vLocalY * 34.0 + vViewPos.x * 22.0, vViewPos.y * 21.0 + vPart * 9.0));
+  float weave = vnoise(vec2(vLocalY * 96.0, vViewPos.x * 88.0 + vViewPos.y * 78.0));
+  vec3 albedo = vec3(0.5);
+  float rough = 0.5;
+  vec3 emit = vec3(0.0);
+  if (part == 0) {
+    albedo = sleeveC * (0.80 + 0.30 * weave) * (0.90 + 0.18 * grain); rough = 0.86;
+  } else if (part == 1) {
+    albedo = gloveC * (0.82 + 0.28 * grain); rough = 0.54;
+  } else if (part == 2) {
+    albedo = bladeC * (0.86 + 0.20 * grain);
+    rough = 0.20;
+    emit = glowC * glow * (0.008 + 0.12 * smoothstep(0.56, 0.86, vLocalY));
+  } else if (part == 3) {
+    albedo = guardC * (0.90 + 0.16 * grain); rough = 0.30;
+  } else if (part == 4) {
+    albedo = mix(glowC, vec3(1.0), 0.30);
+    emit = glowC * glow * (0.58 + 0.34 * smoothstep(0.10, 0.78, vLocalY)) * (0.88 + 0.12 * sin(uTime * 3.2 + vLocalY * 9.0));
+    rough = 0.30;
+  } else {
+    albedo = trimC * (0.84 + 0.26 * weave); rough = 0.74;
+  }
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(-vViewPos);
+  float ndl = max(dot(N, uSunView), 0.0);
+  vec3 H = normalize(uSunView + V);
+  float spec = pow(max(dot(N, H), 0.0), mix(10.0, 96.0, 1.0 - rough)) * (0.25 + 0.75 * (1.0 - rough));
+  vec3 amb = mix(uGroundAmb, uSkyAmb, 0.55 + 0.45 * N.y);
+  vec3 col = albedo * (uSunColor * (ndl * 0.32 + 0.04) + amb * 0.80) + uSunColor * spec * (part == 2 ? 0.16 : 0.22) + emit;
+  // A soft camera-side fill keeps the hand readable in shade and at dusk.
+  col += albedo * vec3(0.15, 0.16, 0.18) * (0.65 + 0.35 * max(N.y, 0.0));
+  // Darkened steel reads as metal rather than clipping to white in direct sun.
+  if (part == 2) col *= 0.64;
+  else if (part == 3) col *= 0.86;
+  col *= uExposure * 0.88;
+  col = aces(col);
+  o = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
 }`;
 
 const VS_WATER = `#version 300 es
@@ -1711,8 +1999,25 @@ const progBright = program(VS_FULL, FS_BRIGHT);
 const progBlur = program(VS_FULL, FS_BLUR);
 const progComposite = program(VS_FULL, FS_COMPOSITE);
 const progFxaa = program(VS_FULL, FS_FXAA);
+const progViewmodel = program(VS_VIEWMODEL, FS_VIEWMODEL);
 
 const emptyVAO = gl.createVertexArray();
+const progContact = program(VS_CONTACT, FS_CONTACT);
+const CONTACT_MAX = 56;
+const contactTmp = new Float32Array(CONTACT_MAX * 5);
+let contactCount = 0;
+const contactVAO = gl.createVertexArray();
+const contactBuf = gl.createBuffer();
+{
+  gl.bindVertexArray(contactVAO);
+  buffer(new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]));
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, contactBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, CONTACT_MAX * 5 * 4, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 20, 0); gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16); gl.vertexAttribDivisor(2, 1);
+  gl.bindVertexArray(null);
+}
 
 // ---------------------------------------------------------------------------------------------
 // World loading (Blood WASM brain)
@@ -2146,7 +2451,7 @@ const BOIDS_N = 140;
 const GAME_STATE_WORDS = 32;
 const GAME_ENEMY_WORDS = 12;
 const GAME_NODE_WORDS = 6;
-const GAME_NPC_WORDS = 12;
+const GAME_NPC_WORDS = 16;
 const GAME_FX_WORDS = 10;
 const GAME_MAX_ENEMIES = 15;
 const GAME_MAX_NODES = 24;
@@ -3006,24 +3311,27 @@ function buildPropGeos() {
   eye(0.17, 0.33, 0.60, 0.115);
   geos[30] = makeGeo(g);
 
-  // --- Villager (kind 31, material 33): original low-poly humanoid with vertex-shader limb sway.
-  // uv.x encodes (part + 10 * limb): limb 0 torso, 1 left leg, 2 right leg, 3 left arm, 4 right arm, 5 head.
-  // parts: 0 skin, 1 tunic, 2 mantle/belt/buckle, 3 hair, 4 boots, 5 trousers, 6 eyes.
+  // --- Villager (kind 31, material 33): original stylised-realistic humanoid with a procedural rig.
+  // uv.x = (part + 10 * limb); uv.y = costume mask (0 base, 1 Elder, 2 Herbalist, 3 Smith, 4 Wayfarer,
+  // 5 Child, 6 Villager) so one merged mesh carries every role's outfit and the vertex shader hides the rest.
+  // parts: 0 skin, 1 tunic, 2 accent/robe/apron, 3 hair, 4 boots/leather, 5 trousers, 6 sclera, 7 iris,
+  // 8 beard, 9 metal/straw/trim. limbs: 0 torso, 1/2 thighs, 3/4 upper arms, 5 head, 6/7 forearms,
+  // 8/9 shins+boots, 10 cloak, 11 tunic/robe hem.
   g = [];
-  const NP = { skin: 0, tunic: 1, accent: 2, hair: 3, boot: 4, leg: 5, eye: 6 };
+  const NP = { skin: 0, tunic: 1, accent: 2, hair: 3, boot: 4, leg: 5, sclera: 6, iris: 7, beard: 8, metal: 9 };
   const ntag = (part, limb) => part + 10 * limb;
-  const nuv = (code) => [code, 0];
-  const nQuad = (out, a, b, c, d, code) => pushQuad(out, a, b, c, d, 33, nuv(code), nuv(code), nuv(code), nuv(code));
-  const nTri = (out, a, b, c, code) => pushTri(out, a, b, c, 33, nuv(code), nuv(code), nuv(code));
-  const nBox = (out, cx, cy, cz, sx, sy, sz, code) => {
+  const nuv = (code, mask) => [code, mask || 0];
+  const nQuad = (out, a, b, c, d, code, mask = 0) => pushQuad(out, a, b, c, d, 33, nuv(code, mask), nuv(code, mask), nuv(code, mask), nuv(code, mask));
+  const nTri = (out, a, b, c, code, mask = 0) => pushTri(out, a, b, c, 33, nuv(code, mask), nuv(code, mask), nuv(code, mask));
+  const nBox = (out, cx, cy, cz, sx, sy, sz, code, mask = 0) => {
     const x0 = cx - sx * 0.5, x1 = cx + sx * 0.5, y0 = cy - sy * 0.5, y1 = cy + sy * 0.5, z0 = cz - sz * 0.5, z1 = cz + sz * 0.5;
-    nQuad(out, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], code);
-    nQuad(out, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], code);
-    nQuad(out, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], code);
-    nQuad(out, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], code);
-    nQuad(out, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], code);
+    nQuad(out, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], code, mask);
+    nQuad(out, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], code, mask);
+    nQuad(out, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], code, mask);
+    nQuad(out, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], code, mask);
+    nQuad(out, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], code, mask);
   };
-  const nCyl = (out, p0, p1, r0, r1, segs, code) => {
+  const nCyl = (out, p0, p1, r0, r1, segs, code, mask = 0) => {
     const axis = V3.norm(V3.sub(p1, p0));
     const ref = Math.abs(axis[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
     const u = V3.norm(V3.cross(ref, axis));
@@ -3034,23 +3342,23 @@ function buildPropGeos() {
     };
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
-      nQuad(out, V3.add(p0, off(a0, r0)), V3.add(p0, off(a1, r0)), V3.add(p1, off(a1, r1)), V3.add(p1, off(a0, r1)), code);
+      nQuad(out, V3.add(p0, off(a0, r0)), V3.add(p0, off(a1, r0)), V3.add(p1, off(a1, r1)), V3.add(p1, off(a0, r1)), code, mask);
     }
   };
-  const nSphere = (out, cx, cy, cz, rx, ry, rz, segs, rings, code) => {
+  const nSphere = (out, cx, cy, cz, rx, ry, rz, segs, rings, code, mask = 0) => {
     const pt = (lat, lon) => [cx + Math.cos(lat) * Math.cos(lon) * rx, cy + Math.sin(lat) * ry, cz + Math.cos(lat) * Math.sin(lon) * rz];
     for (let j = 0; j < rings; j++) {
       const lat0 = -Math.PI * 0.5 + Math.PI * j / rings, lat1 = -Math.PI * 0.5 + Math.PI * (j + 1) / rings;
       for (let i = 0; i < segs; i++) {
         const lon0 = Math.PI * 2 * i / segs, lon1 = Math.PI * 2 * (i + 1) / segs;
         const a = pt(lat0, lon0), b = pt(lat1, lon0), c = pt(lat1, lon1), d = pt(lat0, lon1);
-        if (j === 0) nTri(out, a, b, c, code);
-        else if (j === rings - 1) nTri(out, a, b, d, code);
-        else nQuad(out, a, b, c, d, code);
+        if (j === 0) nTri(out, a, b, c, code, mask);
+        else if (j === rings - 1) nTri(out, a, b, d, code, mask);
+        else nQuad(out, a, b, c, d, code, mask);
       }
     }
   };
-  const nRings = (out, rings, segs, code) => {
+  const nRings = (out, rings, segs, code, mask = 0) => {
     for (let r = 0; r < rings.length - 1; r++) {
       const [y0, rx0, rz0] = rings[r], [y1, rx1, rz1] = rings[r + 1];
       for (let i = 0; i < segs; i++) {
@@ -3059,36 +3367,183 @@ function buildPropGeos() {
           [Math.cos(a0) * rx0, y0, Math.sin(a0) * rz0],
           [Math.cos(a0) * rx1, y1, Math.sin(a0) * rz1],
           [Math.cos(a1) * rx1, y1, Math.sin(a1) * rz1],
-          [Math.cos(a1) * rx0, y0, Math.sin(a1) * rz0], code);
+          [Math.cos(a1) * rx0, y0, Math.sin(a1) * rz0], code, mask);
       }
     }
   };
-  // Legs, boots and toes (each leg is its own animated limb).
-  nCyl(g, [-0.105, 0.16, 0.0], [-0.10, 0.84, 0.0], 0.084, 0.102, 6, ntag(NP.leg, 1));
-  nCyl(g, [0.105, 0.16, 0.0], [0.10, 0.84, 0.0], 0.084, 0.102, 6, ntag(NP.leg, 2));
-  for (const [sx, limb] of [[-0.105, 1], [0.105, 2]]) {
-    nCyl(g, [sx, 0.025, 0.0], [sx, 0.20, 0.0], 0.088, 0.080, 6, ntag(NP.boot, limb));
-    nBox(g, sx, 0.075, 0.06, 0.155, 0.11, 0.25, ntag(NP.boot, limb));
+  const nArc = (out, rows, segs, a0, a1, code, mask = 0) => {
+    for (let r = 0; r < rows.length - 1; r++) {
+      const [y0, rx0, rz0] = rows[r], [y1, rx1, rz1] = rows[r + 1];
+      for (let i = 0; i < segs; i++) {
+        const aa0 = a0 + (a1 - a0) * i / segs, aa1 = a0 + (a1 - a0) * (i + 1) / segs;
+        nQuad(out,
+          [Math.cos(aa0) * rx0, y0, Math.sin(aa0) * rz0],
+          [Math.cos(aa0) * rx1, y1, Math.sin(aa0) * rz1],
+          [Math.cos(aa1) * rx1, y1, Math.sin(aa1) * rz1],
+          [Math.cos(aa1) * rx0, y0, Math.sin(aa1) * rz0], code, mask);
+      }
+    }
+  };
+  const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const limbDefs = [
+    { s: -1, thigh: 1, shin: 8, upper: 3, fore: 6 },
+    { s: 1, thigh: 2, shin: 9, upper: 4, fore: 7 },
+  ];
+  // ── Shared body: articulated legs, boots, torso, tunic hem, belt, mantle, cloak, arms, neck and face.
+  for (const L of limbDefs) {
+    const sx = L.s;
+    nCyl(g, [sx * 0.105, 0.86, 0.0], [sx * 0.108, 0.48, 0.012], 0.102, 0.086, 8, ntag(NP.leg, L.thigh));
+    nCyl(g, [sx * 0.108, 0.48, 0.012], [sx * 0.10, 0.19, 0.0], 0.082, 0.070, 8, ntag(NP.leg, L.shin));
+    nSphere(g, sx * 0.108, 0.48, 0.012, 0.086, 0.086, 0.086, 8, 4, ntag(NP.leg, L.shin));
+    nCyl(g, [sx * 0.10, 0.20, 0.0], [sx * 0.10, 0.052, 0.015], 0.084, 0.090, 8, ntag(NP.boot, L.shin));
+    nCyl(g, [sx * 0.10, 0.205, 0.0], [sx * 0.10, 0.255, 0.0], 0.093, 0.087, 8, ntag(NP.boot, L.shin));
+    nBox(g, sx * 0.10, 0.062, 0.058, 0.158, 0.112, 0.275, ntag(NP.boot, L.shin));
+    nSphere(g, sx * 0.10, 0.082, 0.185, 0.078, 0.062, 0.060, 6, 4, ntag(NP.boot, L.shin));
   }
-  // Tunic torso, belt, shoulder mantle and back cloak.
-  nRings(g, [[0.72, 0.33, 0.225], [0.86, 0.30, 0.20], [1.04, 0.31, 0.205], [1.24, 0.36, 0.225], [1.40, 0.38, 0.21]], 8, ntag(NP.tunic, 0));
-  nRings(g, [[0.87, 0.317, 0.216], [0.93, 0.317, 0.216]], 8, ntag(NP.accent, 0));
-  nBox(g, 0.0, 0.90, 0.222, 0.075, 0.060, 0.02, ntag(NP.accent, 0));
-  nRings(g, [[1.29, 0.405, 0.245], [1.365, 0.415, 0.255], [1.445, 0.275, 0.195]], 8, ntag(NP.accent, 0));
-  nQuad(g, [-0.27, 1.36, -0.238], [0.27, 1.36, -0.238], [0.21, 0.74, -0.272], [-0.21, 0.74, -0.272], ntag(NP.accent, 0));
-  // Arms: tunic sleeves, bare forearms and hands.
-  for (const [sx, limb] of [[-1, 3], [1, 4]]) {
-    nCyl(g, [sx * 0.345, 1.36, 0.0], [sx * 0.395, 1.10, 0.012], 0.078, 0.062, 6, ntag(NP.tunic, limb));
-    nCyl(g, [sx * 0.395, 1.10, 0.012], [sx * 0.435, 0.89, 0.032], 0.051, 0.045, 6, ntag(NP.skin, limb));
-    nSphere(g, sx * 0.44, 0.855, 0.036, 0.055, 0.072, 0.055, 6, 4, ntag(NP.skin, limb));
+  // Tunic hem (limb 11, secondary sway) and torso (limb 0).
+  nRings(g, [[0.74, 0.338, 0.236], [0.86, 0.314, 0.214], [0.99, 0.304, 0.204]], 10, ntag(NP.tunic, 11));
+  nRings(g, [[0.985, 0.30, 0.20], [1.10, 0.316, 0.212], [1.24, 0.352, 0.226], [1.36, 0.385, 0.216], [1.415, 0.305, 0.184]], 10, ntag(NP.tunic, 0));
+  nRings(g, [[0.90, 0.318, 0.218], [0.955, 0.318, 0.218]], 10, ntag(NP.accent, 0));
+  nBox(g, 0.0, 0.928, 0.226, 0.078, 0.062, 0.024, ntag(NP.metal, 0));
+  nRings(g, [[1.29, 0.415, 0.25], [1.36, 0.425, 0.26], [1.455, 0.212, 0.172]], 10, ntag(NP.accent, 0));
+  nSphere(g, 0.0, 1.375, 0.224, 0.052, 0.052, 0.03, 8, 4, ntag(NP.metal, 0));
+  // Curved back cloak (limb 10): 3-column grid, three rows, hangs and sways below the shoulders.
+  {
+    const rows = [[1.37, 0.265, -0.242], [1.12, 0.255, -0.265], [0.86, 0.238, -0.287], [0.66, 0.212, -0.292]];
+    const col = (r, j) => {
+      const [y, w, z] = rows[r];
+      if (j === 0) return [-w, y, z];
+      if (j === 1) return [0, y, z - 0.05];
+      return [w, y, z];
+    };
+    for (let r = 0; r < rows.length - 1; r++) for (let j = 0; j < 2; j++) {
+      nQuad(g, col(r, j), col(r + 1, j), col(r + 1, j + 1), col(r, j + 1), ntag(NP.accent, 10));
+    }
   }
-  // Neck, head, hair cap + back hair, nose and eyes (facing local +z).
-  nCyl(g, [0.0, 1.40, 0.0], [0.0, 1.50, 0.0], 0.066, 0.060, 7, ntag(NP.skin, 5));
-  nSphere(g, 0.0, 1.60, 0.0, 0.145, 0.17, 0.15, 9, 6, ntag(NP.skin, 5));
-  nSphere(g, 0.0, 1.645, -0.015, 0.156, 0.115, 0.158, 9, 5, ntag(NP.hair, 5));
-  nSphere(g, 0.0, 1.575, -0.075, 0.145, 0.17, 0.11, 8, 5, ntag(NP.hair, 5));
-  nBox(g, 0.0, 1.565, 0.152, 0.045, 0.075, 0.065, ntag(NP.skin, 5));
-  for (const ex of [-0.056, 0.056]) nSphere(g, ex, 1.61, 0.136, 0.022, 0.026, 0.022, 6, 4, ntag(NP.eye, 5));
+  // Arms: sleeve, shoulder cap, elbow cap, forearm and hand.
+  for (const L of limbDefs) {
+    const sx = L.s;
+    const sh = [sx * 0.35, 1.375, 0.0], el = [sx * 0.405, 1.09, 0.02], wr = [sx * 0.445, 0.86, 0.05];
+    nCyl(g, sh, el, 0.086, 0.072, 8, ntag(NP.tunic, L.upper));
+    nSphere(g, sh[0], sh[1], sh[2], 0.095, 0.095, 0.095, 8, 5, ntag(NP.tunic, L.upper));
+    nCyl(g, el, wr, 0.056, 0.047, 8, ntag(NP.skin, L.fore));
+    nSphere(g, el[0], el[1], el[2], 0.058, 0.058, 0.058, 8, 4, ntag(NP.skin, L.fore));
+    nSphere(g, wr[0] + sx * 0.004, wr[1] - 0.045, wr[2] + 0.006, 0.050, 0.072, 0.056, 8, 5, ntag(NP.skin, L.fore));
+    nSphere(g, wr[0] - sx * 0.038, wr[1] - 0.03, wr[2] + 0.03, 0.022, 0.042, 0.026, 6, 4, ntag(NP.skin, L.fore));
+  }
+  // Neck and sculpted head.
+  nCyl(g, [0.0, 1.40, 0.0], [0.0, 1.50, 0.0], 0.064, 0.057, 8, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.61, 0.005, 0.145, 0.172, 0.150, 14, 9, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.535, 0.035, 0.108, 0.082, 0.118, 10, 6, ntag(NP.skin, 5));
+  nSphere(g, -0.145, 1.605, 0.005, 0.028, 0.052, 0.035, 6, 4, ntag(NP.skin, 5));
+  nSphere(g, 0.145, 1.605, 0.005, 0.028, 0.052, 0.035, 6, 4, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.585, 0.147, 0.031, 0.078, 0.052, 9, 5, ntag(NP.skin, 5));
+  nSphere(g, 0.0, 1.548, 0.182, 0.029, 0.027, 0.031, 8, 5, ntag(NP.skin, 5));
+  nSphere(g, -0.024, 1.546, 0.168, 0.019, 0.016, 0.022, 7, 4, ntag(NP.skin, 5));
+  nSphere(g, 0.024, 1.546, 0.168, 0.019, 0.016, 0.022, 7, 4, ntag(NP.skin, 5));
+  for (const ex of [-0.056, 0.056]) {
+    nSphere(g, ex, 1.625, 0.129, 0.028, 0.020, 0.019, 8, 5, ntag(NP.sclera, 5));
+    nSphere(g, ex, 1.625, 0.146, 0.015, 0.016, 0.010, 8, 5, ntag(NP.iris, 5));
+    nSphere(g, ex - 0.004, 1.632, 0.154, 0.0045, 0.0045, 0.004, 5, 3, ntag(NP.sclera, 5));
+    nBox(g, ex, 1.657, 0.138, 0.062, 0.011, 0.015, ntag(NP.hair, 5));
+  }
+  nBox(g, 0.0, 1.506, 0.148, 0.042, 0.007, 0.010, ntag(NP.boot, 5));
+  nSphere(g, 0.0, 1.686, -0.018, 0.158, 0.120, 0.162, 14, 8, ntag(NP.hair, 5));
+  nSphere(g, 0.0, 1.585, -0.082, 0.150, 0.185, 0.112, 12, 8, ntag(NP.hair, 5));
+  nBox(g, -0.139, 1.60, 0.04, 0.025, 0.10, 0.06, ntag(NP.hair, 5));
+  nBox(g, 0.139, 1.60, 0.04, 0.025, 0.10, 0.06, ntag(NP.hair, 5));
+
+  // ── Costume 1 · Elder: long robe, stole, wide hat, long beard, long sleeves and a crooked staff.
+  {
+    const M = 1;
+    nRings(g, [[0.14, 0.405, 0.305], [0.45, 0.372, 0.272], [0.75, 0.352, 0.252], [1.00, 0.318, 0.212]], 10, ntag(NP.accent, 11), M);
+    nRings(g, [[0.115, 0.412, 0.312], [0.185, 0.405, 0.305]], 10, ntag(NP.metal, 11), M);
+    nBox(g, -0.075, 1.14, 0.238, 0.052, 0.52, 0.025, ntag(NP.metal, 0), M);
+    nBox(g, 0.075, 1.14, 0.238, 0.052, 0.52, 0.025, ntag(NP.metal, 0), M);
+    nSphere(g, 0.0, 1.36, 0.238, 0.055, 0.055, 0.035, 8, 4, ntag(NP.metal, 0), M);
+    for (const L of limbDefs) {
+      const el = [L.s * 0.405, 1.09, 0.02], wr = [L.s * 0.445, 0.90, 0.045];
+      nCyl(g, el, wr, 0.068, 0.088, 8, ntag(NP.tunic, L.fore), M);
+      nCyl(g, lerp3(el, wr, 0.84), lerp3(el, wr, 1.0), 0.092, 0.090, 8, ntag(NP.accent, L.fore), M);
+    }
+    nSphere(g, 0.0, 1.49, 0.158, 0.074, 0.105, 0.056, 10, 5, ntag(NP.beard, 5), M);
+    nBox(g, 0.0, 1.512, 0.164, 0.125, 0.034, 0.036, ntag(NP.beard, 5), M);
+    nSphere(g, 0.0, 1.36, 0.176, 0.050, 0.115, 0.042, 8, 5, ntag(NP.beard, 5), M);
+    nSphere(g, 0.0, 1.752, -0.01, 0.33, 0.028, 0.30, 16, 4, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.805, -0.01, 0.155, 0.105, 0.155, 10, 5, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.742, -0.01, 0.168, 0.026, 0.168, 12, 4, ntag(NP.metal, 5), M);
+    nCyl(g, [0.455, 0.03, 0.395], [0.455, 1.75, 0.395], 0.028, 0.032, 7, ntag(NP.boot, 0), M);
+    nCyl(g, [0.455, 1.58, 0.395], [0.455, 1.63, 0.395], 0.039, 0.039, 7, ntag(NP.accent, 0), M);
+    nSphere(g, 0.455, 1.79, 0.395, 0.056, 0.066, 0.056, 8, 5, ntag(NP.metal, 0), M);
+  }
+  // ── Costume 2 · Herbalist: cream apron, straw hat, herb satchel and pouches.
+  {
+    const M = 2;
+    nBox(g, 0.0, 1.19, 0.241, 0.24, 0.32, 0.028, ntag(NP.accent, 0), M);
+    nBox(g, 0.0, 0.89, 0.254, 0.38, 0.44, 0.030, ntag(NP.accent, 11), M);
+    nBox(g, 0.0, 0.70, 0.262, 0.39, 0.050, 0.032, ntag(NP.metal, 11), M);
+    nBox(g, 0.0, 1.03, 0.250, 0.405, 0.034, 0.030, ntag(NP.metal, 0), M);
+    nBox(g, -0.12, 1.22, 0.236, 0.048, 0.38, 0.022, ntag(NP.boot, 0), M);
+    nSphere(g, 0.0, 1.74, -0.01, 0.325, 0.028, 0.31, 16, 4, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.795, -0.01, 0.16, 0.11, 0.16, 10, 5, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.742, -0.01, 0.172, 0.026, 0.172, 12, 4, ntag(NP.metal, 5), M);
+    nBox(g, -0.345, 0.87, 0.045, 0.15, 0.20, 0.24, ntag(NP.boot, 0), M);
+    nBox(g, -0.345, 0.955, 0.05, 0.16, 0.075, 0.25, ntag(NP.accent, 0), M);
+    nSphere(g, 0.30, 0.98, 0.155, 0.062, 0.078, 0.056, 7, 4, ntag(NP.metal, 0), M);
+  }
+  // ── Costume 3 · Smith: heavy leather apron, shoulder pad, bracers, belted hammer and moustache.
+  {
+    const M = 3;
+    nBox(g, 0.0, 1.18, 0.242, 0.34, 0.38, 0.030, ntag(NP.accent, 0), M);
+    nBox(g, 0.0, 0.86, 0.256, 0.43, 0.58, 0.034, ntag(NP.accent, 11), M);
+    nBox(g, 0.0, 0.58, 0.263, 0.44, 0.055, 0.036, ntag(NP.boot, 11), M);
+    nBox(g, -0.115, 1.41, 0.19, 0.06, 0.12, 0.05, ntag(NP.accent, 0), M);
+    nBox(g, 0.115, 1.41, 0.19, 0.06, 0.12, 0.05, ntag(NP.accent, 0), M);
+    for (const L of limbDefs) {
+      const el = [L.s * 0.405, 1.09, 0.02], wr = [L.s * 0.445, 0.86, 0.05];
+      nCyl(g, lerp3(el, wr, 0.22), lerp3(el, wr, 0.9), 0.065, 0.057, 8, ntag(NP.boot, L.fore), M);
+    }
+    nSphere(g, -0.36, 1.405, 0.0, 0.13, 0.065, 0.135, 8, 5, ntag(NP.boot, 3), M);
+    nCyl(g, [-0.31, 0.72, -0.08], [-0.40, 1.03, -0.10], 0.022, 0.026, 7, ntag(NP.boot, 0), M);
+    nBox(g, -0.41, 1.055, -0.10, 0.15, 0.075, 0.075, ntag(NP.metal, 0), M);
+    nBox(g, 0.0, 1.505, 0.158, 0.090, 0.028, 0.032, ntag(NP.beard, 5), M);
+  }
+  // ── Costume 4 · Wayfarer: open hood, wrapped scarf with tail, travel pack and bedroll.
+  {
+    const M = 4;
+    nArc(g, [[1.38, 0.228, 0.208], [1.52, 0.208, 0.208], [1.68, 0.194, 0.202], [1.80, 0.158, 0.172], [1.87, 0.088, 0.105]], 8, 140.0 * Math.PI / 180, 400.0 * Math.PI / 180, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.835, -0.01, 0.132, 0.072, 0.142, 10, 5, ntag(NP.accent, 5), M);
+    nRings(g, [[1.375, 0.215, 0.195], [1.45, 0.225, 0.20], [1.50, 0.175, 0.155]], 10, ntag(NP.accent, 0), M);
+    nBox(g, 0.125, 1.14, 0.243, 0.10, 0.46, 0.032, ntag(NP.accent, 0), M);
+    nBox(g, 0.125, 0.91, 0.248, 0.11, 0.045, 0.034, ntag(NP.metal, 0), M);
+    nBox(g, 0.0, 1.15, -0.345, 0.35, 0.44, 0.22, ntag(NP.boot, 0), M);
+    nSphere(g, 0.0, 1.16, -0.465, 0.15, 0.16, 0.055, 8, 4, ntag(NP.boot, 0), M);
+    nCyl(g, [-0.25, 1.42, -0.36], [0.25, 1.42, -0.36], 0.075, 0.075, 8, ntag(NP.accent, 0), M);
+    nCyl(g, [-0.16, 1.42, -0.36], [-0.11, 1.42, -0.36], 0.079, 0.079, 8, ntag(NP.metal, 0), M);
+    nCyl(g, [0.11, 1.42, -0.36], [0.16, 1.42, -0.36], 0.079, 0.079, 8, ntag(NP.metal, 0), M);
+    nBox(g, -0.13, 1.30, 0.168, 0.055, 0.28, 0.045, ntag(NP.boot, 0), M);
+    nBox(g, 0.13, 1.30, 0.168, 0.055, 0.28, 0.045, ntag(NP.boot, 0), M);
+  }
+  // ── Costume 5 · Child: round cap, neckerchief and little backpack.
+  {
+    const M = 5;
+    nSphere(g, 0.0, 1.715, 0.0, 0.168, 0.095, 0.168, 12, 5, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.712, 0.0, 0.172, 0.030, 0.172, 10, 4, ntag(NP.metal, 5), M);
+    nRings(g, [[1.40, 0.155, 0.145], [1.44, 0.165, 0.15]], 9, ntag(NP.accent, 0), M);
+    nBox(g, 0.08, 1.34, 0.158, 0.08, 0.14, 0.03, ntag(NP.accent, 0), M);
+    nBox(g, 0.0, 0.99, -0.345, 0.21, 0.20, 0.11, ntag(NP.boot, 0), M);
+    nBox(g, 0.0, 1.035, -0.402, 0.20, 0.07, 0.025, ntag(NP.accent, 0), M);
+  }
+  // ── Costume 6 · Villager: headscarf with tail, half apron and a wicker basket.
+  {
+    const M = 6;
+    nSphere(g, 0.0, 1.675, -0.036, 0.166, 0.118, 0.160, 12, 7, ntag(NP.accent, 5), M);
+    nSphere(g, 0.0, 1.555, -0.195, 0.055, 0.055, 0.045, 7, 4, ntag(NP.accent, 5), M);
+    nQuad(g, [-0.045, 1.56, -0.20], [0.045, 1.56, -0.20], [0.035, 1.34, -0.245], [-0.035, 1.34, -0.245], ntag(NP.accent, 10), M);
+    nBox(g, 0.0, 0.86, 0.246, 0.34, 0.36, 0.028, ntag(NP.accent, 11), M);
+    nBox(g, 0.325, 0.93, -0.10, 0.21, 0.23, 0.22, ntag(NP.metal, 0), M);
+    nSphere(g, 0.325, 1.05, -0.10, 0.115, 0.032, 0.12, 8, 4, ntag(NP.accent, 0), M);
+  }
   geos[31] = makeGeo(g);
 
   // --- Ichor droplet (kind 32, material 34): small faceted bead, elongated along Y. ---
@@ -3113,6 +3568,83 @@ function buildPropGeos() {
   }
   geos[33] = makeGeo(g);
   return geos;
+}
+
+// First-person hand + blade: one static merged VAO (no per-frame uploads, no instancing needed).
+// parts: 0 sleeve, 1 glove, 2 blade, 3 guard/pommel/bracer metal, 4 rune/emissive edge, 5 cuff/trim.
+let viewmodelMesh = null;
+function buildViewmodelMesh() {
+  const g = [];
+  const vmSphere = (cx, cy, cz, rx, ry, rz, mat, segs = 10, rings = 6) => {
+    const pt = (lat, lon) => [cx + Math.cos(lat) * Math.cos(lon) * rx, cy + Math.sin(lat) * ry, cz + Math.cos(lat) * Math.sin(lon) * rz];
+    for (let j = 0; j < rings; j++) {
+      const lat0 = -Math.PI * 0.5 + Math.PI * j / rings, lat1 = -Math.PI * 0.5 + Math.PI * (j + 1) / rings;
+      for (let i = 0; i < segs; i++) {
+        const lon0 = Math.PI * 2 * i / segs, lon1 = Math.PI * 2 * (i + 1) / segs;
+        const a = pt(lat0, lon0), b = pt(lat1, lon0), c = pt(lat1, lon1), d = pt(lat0, lon1);
+        if (j === 0) pushTri(g, a, b, c, mat);
+        else if (j === rings - 1) pushTri(g, a, b, d, mat);
+        else pushQuad(g, a, b, c, d, mat);
+      }
+    }
+  };
+  // Beveled diamond-section blade with a subtle curve and an inlaid rune strip on both faces.
+  {
+    const st = [
+      [0.105, 0.000, 0.050, 0.013],
+      [0.300, -0.040, 0.053, 0.014],
+      [0.550, -0.085, 0.048, 0.013],
+      [0.780, -0.135, 0.028, 0.009],
+      [0.865, -0.168, 0.004, 0.002],
+    ];
+    const pts = (s) => {
+      const [y, z, w, t] = s;
+      return { L: [-w, y, z], T: [0, y, z + t], R: [w, y, z], B: [0, y, z - t] };
+    };
+    for (let i = 0; i < st.length - 1; i++) {
+      const A = pts(st[i]), B = pts(st[i + 1]);
+      pushQuad(g, A.L, A.T, B.T, B.L, 2);
+      pushQuad(g, A.R, B.R, B.T, A.T, 2);
+      pushQuad(g, A.L, B.L, B.B, A.B, 2);
+      pushQuad(g, A.R, A.B, B.B, B.R, 2);
+    }
+    // Rune inlay, slightly proud of both blade faces.
+    for (let i = 0; i < 3; i++) {
+      const A = st[i], B = st[i + 1];
+      const lA = [-0.016, A[0], A[1] + A[3] + 0.003], rA = [0.016, A[0], A[1] + A[3] + 0.003];
+      const lB = [-0.014, B[0], B[1] + B[3] + 0.003], rB = [0.014, B[0], B[1] + B[3] + 0.003];
+      pushQuad(g, lA, rA, rB, lB, 4);
+      pushQuad(g, rA, lA, lB, rB, 4);
+    }
+  }
+  // Crossguard, grip, pommel and glove.
+  pushBox(g, 0, 0.086, 0.0, 0.24, 0.038, 0.065, 3);
+  vmSphere(-0.125, 0.086, 0.0, 0.035, 0.035, 0.035, 3, 8, 5);
+  vmSphere(0.125, 0.086, 0.0, 0.035, 0.035, 0.035, 3, 8, 5);
+  branchGeo(g, [0, -0.145, 0.014], [0, 0.068, 0.0], 0.028, 0.031, 8, 1);
+  branchGeo(g, [0, -0.10, 0.010], [0, -0.07, 0.007], 0.032, 0.032, 8, 3);
+  branchGeo(g, [0, -0.035, 0.004], [0, -0.005, 0.001], 0.033, 0.033, 8, 3);
+  vmSphere(0, -0.165, 0.016, 0.044, 0.044, 0.044, 3, 10, 5);
+  vmSphere(-0.012, -0.012, 0.004, 0.062, 0.070, 0.064, 1, 10, 6);
+  // Four finger ridges wrapped around the grip carry the glove silhouette.
+  for (let k = 0; k < 4; k++) vmSphere(-0.008, -0.052 + k * 0.030, 0.058, 0.047, 0.016, 0.030, 1, 8, 4);
+  vmSphere(-0.066, 0.014, 0.050, 0.026, 0.046, 0.030, 1, 8, 5);
+  pushBox(g, -0.014, 0.050, 0.050, 0.098, 0.024, 0.075, 3);
+  // Forearm sleeve enters from the lower-right corner with cuff and bracer.
+  branchGeo(g, [0.004, -0.058, 0.036], [0.075, -0.142, 0.11], 0.074, 0.084, 9, 0);
+  branchGeo(g, [0.072, -0.138, 0.106], [0.098, -0.176, 0.142], 0.086, 0.090, 9, 5);
+  branchGeo(g, [0.098, -0.176, 0.142], [0.21, -0.325, 0.275], 0.090, 0.104, 9, 0);
+  branchGeo(g, [0.145, -0.24, 0.21], [0.186, -0.295, 0.262], 0.098, 0.102, 9, 3);
+  branchGeo(g, [0.21, -0.325, 0.275], [0.30, -0.44, 0.37], 0.104, 0.115, 9, 0);
+  const data = makeGeo(g);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  buffer(data);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 36, 24);
+  gl.bindVertexArray(null);
+  viewmodelMesh = { vao, verts: data.length / 9 };
 }
 
 let propGeos = null;
@@ -4398,6 +4930,22 @@ function render(time) {
   drawTerrain(viewProj, cam.pos, false, false, mainPlanes);
   drawPropBuckets(viewProj, cam.pos, false, false, 0, mainPlanes);
 
+  // Dynamic contact shadows (one instanced quad batch, no shadow-map invalidation).
+  if (contactCount > 0) {
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(progContact.p);
+    gl.uniformMatrix4fv(progContact.u.uViewProj, false, viewProj);
+    gl.uniform1f(progContact.u.uShadowStrength, 0.38 + 0.55 * smoothstep(0.02, 0.38, sunDir[1]));
+    gl.bindVertexArray(contactVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, contactBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, contactTmp, 0, contactCount * 5);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, contactCount);
+    statDraws++;
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+
   // Live Blood flock: compact frustum-visible boids from the WASM arena, skip the draw if none show.
   {
     const src = f32view(boidsPtr, BOIDS_N * 8);
@@ -4630,6 +5178,32 @@ function render(time) {
   gl.uniform2f(progFxaa.u.uTexel, 1 / w, 1 / h);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
+  // First-person arm + blade: one static VAO drawn after post so scene depth/fog/DOF stay clean.
+  if (viewmodelMesh && cam.mode === 'walk') {
+    const gstVm = gameState();
+    if (gstVm[6] > 0.5) {
+      const swT = gstVm[5];
+      const swingP = swT > 0.0001 ? 1 - swT / 0.34 : 0;
+      const vmProj = M4.perspective(cam.fov * 0.9, canvas.width / canvas.height, 0.05, 4.0);
+      gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+      gl.useProgram(progViewmodel.p);
+      gl.uniformMatrix4fv(progViewmodel.u.uProj, false, vmProj);
+      gl.uniform1f(progViewmodel.u.uTime, shaderTime);
+      gl.uniform1f(progViewmodel.u.uSwing, Math.max(0, Math.min(1, swingP)));
+      gl.uniform1f(progViewmodel.u.uMove, viewMove);
+      gl.uniform1f(progViewmodel.u.uBob, viewBob);
+      gl.uniform1f(progViewmodel.u.uSkin, selectedSkin);
+      gl.uniform1f(progViewmodel.u.uHoriz, Math.max(0.34, Math.min(1, (canvas.width / Math.max(1, canvas.height)) / 1.6)));
+      gl.uniform1f(progViewmodel.u.uExposure, exposure * 0.9);
+      gl.uniform3f(progViewmodel.u.uSunView, V3.dot(sunDir, right), V3.dot(sunDir, up), -V3.dot(sunDir, fwd));
+      gl.uniform3fv(progViewmodel.u.uSunColor, sunColor);
+      gl.uniform3fv(progViewmodel.u.uSkyAmb, skyAmb);
+      gl.uniform3fv(progViewmodel.u.uGroundAmb, groundAmb);
+      gl.bindVertexArray(viewmodelMesh.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, viewmodelMesh.verts);
+      statDraws++; statTris += viewmodelMesh.verts / 3;
+    }
+  }
   if (gpuQuery) { gl.endQuery(timerExt.TIME_ELAPSED_EXT); gpuPending = gpuQuery; gpuQuery = null; }
 }
 
@@ -4645,6 +5219,33 @@ let footAccum = 0;
 let footVariant = 0;
 let combatPos = null;
 let subtitleTimer = 0;
+let viewBob = 0, viewMove = 0;
+let nameplateEls = [], mobEls = [], floatEls = [], floatNext = 0, overlayLast = 0, killFlashTimer = 0;
+const projOut = { x: 0, y: 0, ok: false };
+const projCache = { yaw: NaN, pitch: NaN, w: 0, h: 0, cy: 1, sy: 0, cp: 1, sp: 0, tanHalf: 0.55, aspect: 1 };
+const SKINS = [
+  { id: 'wayfarer', outfit: 'Wayfarer', blade: 'Oak & steel', note: 'Forest wool · worn leather · cold rune steel' },
+  { id: 'ember', outfit: 'Ember Warden', blade: 'Cinder edge', note: 'Charcoal wool · oxblood leather · burning ember inlay' },
+  { id: 'frost', outfit: 'Frostwatch', blade: 'Rimeguard', note: 'Storm-blue wool · pale leather · frost-lit steel' },
+  { id: 'gilded', outfit: 'Gilded Hall', blade: 'Sunsteel', note: 'Burgundy wool · cream leather · gilded blade' },
+];
+let selectedSkin = 0;
+try {
+  const rawWardrobe = JSON.parse(localStorage.getItem('vespera.wardrobe.v1') || 'null');
+  if (rawWardrobe && Number.isInteger(rawWardrobe.skin)) selectedSkin = Math.max(0, Math.min(SKINS.length - 1, rawWardrobe.skin));
+} catch (_) { /* defaults are fine */ }
+
+function setSkin(i, silent = false) {
+  selectedSkin = ((Number(i) | 0) % SKINS.length + SKINS.length) % SKINS.length;
+  try { localStorage.setItem('vespera.wardrobe.v1', JSON.stringify({ skin: selectedSkin })); } catch (_) { /* ignore */ }
+  document.body.dataset.skin = String(selectedSkin);
+  document.querySelectorAll('.skin-card').forEach((el) => {
+    const on = Number(el.dataset.skin) === selectedSkin;
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  if (!silent) audio?.ui('click');
+}
 
 function gameState() { return f32view(gameStatePtr, GAME_STATE_WORDS); }
 function gameEnemiesView() { return scene && scene.gameplay ? f32view(gameEnemiesPtr, scene.gameplay.enemyCount * GAME_ENEMY_WORDS) : null; }
@@ -4695,7 +5296,8 @@ function syncGameplayProps() {
     sn++;
   }
   sb.n = sn;
-  // Villagers: flat Blood buffer -> instanced low-poly humanoids. aux carries animation clock.
+  // Villagers: flat Blood buffer -> instanced procedural humanoids with role costumes and a rig.
+  // variation = role + 8*variant + 16*gesture + 64*state + 0.45*gestureAmount; aux = animation phase.
   const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
   const nb = gp.npcBucket;
   let nn = 0;
@@ -4705,11 +5307,18 @@ function syncGameplayProps() {
     const variant = Math.max(0, Math.min(0.999, np[o + 5]));
     const state = Math.round(np[o + 8]);
     const clock = np[o + 7];
-    const sc = role === 4 ? 0.72 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
-    const phase = clock * (state === 1 ? 6.4 : state === 0 ? 1.5 : 0.35) + variant * 6.2831853;
+    const gesture = Math.round(np[o + 12]);
+    const gTimer = np[o + 13];
+    const talkTimer = np[o + 10];
+    let gAmt = 0;
+    if (gesture === 1) gAmt = Math.max(0, Math.min(1, gTimer / 0.28, (1.6 - gTimer) / 0.28));
+    else if (gesture === 2) gAmt = Math.max(0, Math.min(1, talkTimer / 0.28)) * 0.8;
+    const sc = role === 4 ? 0.68 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
+    const speed = gesture === 1 ? 7.4 : state === 1 ? 6.4 : state === 0 ? 3.1 : 0.42;
+    const phase = clock * speed + variant * 6.2831853;
     nb.inst[b] = np[o]; nb.inst[b + 1] = np[o + 1]; nb.inst[b + 2] = np[o + 2];
     nb.inst[b + 3] = sc; nb.inst[b + 4] = np[o + 3]; nb.inst[b + 5] = phase;
-    nb.inst[b + 6] = role * 2 + Math.floor(variant * 2);
+    nb.inst[b + 6] = role + 8 * Math.floor(variant * 2) + 16 * gesture + 64 * state + gAmt * 0.45;
     nn++;
   }
   nb.n = nn;
@@ -4739,6 +5348,35 @@ function syncGameplayProps() {
     }
   }
   db.n = dn; stb.n = stn;
+  // Contact shadow batch: one instanced draw grounds villagers and slimes without touching the cached shadow map.
+  let cc = 0;
+  const cx = cam.pos[0], cz = cam.pos[2];
+  const cMax2 = 92 * 92;
+  for (let i = 0; i < gp.npcCount && cc < CONTACT_MAX - 16; i++) {
+    const o = i * GAME_NPC_WORDS;
+    const x = np[o], z = np[o + 2];
+    const dx = x - cx, dz = z - cz;
+    if (dx * dx + dz * dz > cMax2) continue;
+    const role = Math.round(np[o + 4]), variant = np[o + 5];
+    const sc = role === 4 ? 0.68 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
+    const b = cc * 5;
+    contactTmp[b] = x; contactTmp[b + 1] = np[o + 1] + 0.055; contactTmp[b + 2] = z;
+    contactTmp[b + 3] = (role === 0 ? 0.62 : 0.50) * sc + 0.06;
+    contactTmp[b + 4] = role === 0 ? 0.92 : 0.78;
+    cc++;
+  }
+  for (let i = 0; i < gp.enemyCount && cc < CONTACT_MAX; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    const x = en[o], z = en[o + 2];
+    const dx = x - cx, dz = z - cz;
+    if (dx * dx + dz * dz > cMax2) continue;
+    const b = cc * 5;
+    contactTmp[b] = x; contactTmp[b + 1] = en[o + 1] + 0.045; contactTmp[b + 2] = z;
+    contactTmp[b + 3] = 0.74 + en[o + 11] * 0.16; contactTmp[b + 4] = 0.66;
+    cc++;
+  }
+  contactCount = cc;
 }
 
 // Drain the Blood sound-event ring (state words 22..30) into Web Audio one-shots.
@@ -4806,6 +5444,174 @@ function playFootstep(x, h, z, sprinting) {
   audio.playCue(cue, { variant: footVariant, gain: sprinting ? 0.60 : 0.46, position: [x, h + 1.2, z] });
 }
 
+// Project a world point with the same camera basis the renderer uses (no allocations in hot loops).
+function projectPoint(wx, wy, wz) {
+  // Cache the camera basis + viewport trig once per yaw/pitch/resize instead of per overlay point.
+  const vw = window.innerWidth, vh = window.innerHeight;
+  if (projCache.yaw !== cam.yaw || projCache.pitch !== cam.pitch || projCache.w !== vw || projCache.h !== vh) {
+    projCache.yaw = cam.yaw; projCache.pitch = cam.pitch; projCache.w = vw; projCache.h = vh;
+    projCache.cy = Math.cos(cam.yaw); projCache.sy = Math.sin(cam.yaw);
+    projCache.cp = Math.cos(cam.pitch); projCache.sp = Math.sin(cam.pitch);
+    projCache.tanHalf = Math.tan(cam.fov * 0.5);
+    projCache.aspect = vw / Math.max(1, vh);
+  }
+  const cy = projCache.cy, sy = projCache.sy, cp = projCache.cp, sp = projCache.sp;
+  const dx = wx - cam.pos[0], dy = wy - cam.pos[1], dz = wz - cam.pos[2];
+  const z = -dx * sy * cp + dy * sp - dz * cy * cp;
+  if (z < 0.25) { projOut.ok = false; return projOut; }
+  const x = dx * cy - dz * sy;
+  const y = dx * sy * sp + dy * cp + dz * cy * sp;
+  const ndcX = x / (z * projCache.tanHalf * projCache.aspect), ndcY = y / (z * projCache.tanHalf);
+  projOut.x = (ndcX * 0.5 + 0.5) * vw;
+  projOut.y = (1 - (ndcY * 0.5 + 0.5)) * vh;
+  projOut.ok = ndcX > -1.12 && ndcX < 1.12 && ndcY > -1.12 && ndcY < 1.12;
+  return projOut;
+}
+
+function buildOverlayElements() {
+  const npWrap = document.getElementById('nameplates');
+  const mobWrap = document.getElementById('mobBars');
+  const floatWrap = document.getElementById('floatLayer');
+  if (!npWrap || !mobWrap || !scene || !scene.gameplay) return;
+  npWrap.textContent = ''; mobWrap.textContent = '';
+  nameplateEls = []; mobEls = [];
+  const gp = scene.gameplay;
+  const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
+  for (let i = 0; i < gp.npcCount; i++) {
+    const el = document.createElement('div');
+    el.className = 'nameplate';
+    el.textContent = NPC_ROLE_NAMES[Math.round(np[i * GAME_NPC_WORDS + 4])] || 'Villager';
+    npWrap.appendChild(el);
+    nameplateEls.push({ el, x: NaN, y: NaN, op: -1, show: false });
+  }
+  for (let i = 0; i < gp.enemyCount; i++) {
+    const el = document.createElement('div');
+    el.className = 'mob';
+    const nm = document.createElement('span'); nm.className = 'mob-name'; nm.textContent = 'Bramble slime';
+    const bar = document.createElement('span'); bar.className = 'mob-bar';
+    const fill = document.createElement('b'); bar.appendChild(fill);
+    el.append(nm, bar); mobWrap.appendChild(el);
+    mobEls.push({ el, fill, x: NaN, y: NaN, op: -1, w: -1, show: false });
+  }
+  if (floatWrap && floatEls.length === 0) {
+    for (let i = 0; i < 12; i++) {
+      const el = document.createElement('div');
+      el.className = 'float-text';
+      el.addEventListener('animationend', () => { el.classList.remove('run'); });
+      floatWrap.appendChild(el);
+      floatEls.push(el);
+    }
+  }
+  overlayLast = 0;
+}
+
+function hideOverlays() {
+  for (const r of nameplateEls) if (r.show) { r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1; }
+  for (const r of mobEls) if (r.show) { r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1; }
+  overlayLast = 0;
+}
+
+// Throttled world-space DOM overlays: villager nameplates, slime health bars and floating combat text.
+// Only visible elements are touched, only when their projected position/opacity actually changed.
+function refreshOverlays() {
+  if (!scene || !scene.gameplay) return;
+  const now = performance.now();
+  if (now - overlayLast < 80) return;
+  overlayLast = now;
+  const st = gameState();
+  const active = cam.mode === 'walk' && st[6] > 0.5;
+  const vw = window.innerWidth;
+  const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
+  for (let i = 0; i < nameplateEls.length; i++) {
+    const r = nameplateEls[i];
+    let show = false, sx = 0, sy = 0, op = 0;
+    if (active) {
+      const o = i * GAME_NPC_WORDS;
+      const dx = np[o] - cam.pos[0], dz = np[o + 2] - cam.pos[2];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < 144 && d2 > 0.6) {
+        const p = projectPoint(np[o], np[o + 1] + 2.05, np[o + 2]);
+        if (p.ok && p.x > 26 && p.x < vw - 26 && p.y > 44) {
+          sx = p.x; sy = p.y; op = Math.max(0.35, Math.min(1, 1.28 - Math.sqrt(d2) / 12)); show = true;
+        }
+      }
+    }
+    if (show) {
+      if (!r.show) { r.el.style.visibility = 'visible'; r.show = true; }
+      if (!(Math.abs(sx - r.x) < 0.5 && Math.abs(sy - r.y) < 0.5)) {
+        r.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0) translate(-50%,-100%)`;
+        r.x = sx; r.y = sy;
+      }
+      if (Math.abs(op - r.op) > 0.04) { r.el.style.opacity = op.toFixed(2); r.op = op; }
+    } else if (r.show) {
+      r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1;
+    }
+  }
+  const en = gameEnemiesView();
+  for (let i = 0; i < mobEls.length; i++) {
+    const r = mobEls[i];
+    let show = false, sx = 0, sy = 0, op = 0, hpFrac = 0;
+    if (active) {
+      const o = i * GAME_ENEMY_WORDS;
+      if (en[o + 6] > 0.5) {
+        const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
+        const d2 = dx * dx + dz * dz;
+        const hp = en[o + 4], maxHp = Math.max(1, en[o + 5]);
+        if (d2 < 225 && (hp < maxHp - 0.5 || d2 < 56.25)) {
+          const p = projectPoint(en[o], en[o + 1] + 1.52, en[o + 2]);
+          if (p.ok && p.x > 44 && p.x < vw - 44 && p.y > 52) {
+            sx = p.x; sy = p.y; op = Math.max(0.25, Math.min(1, 1.2 - Math.sqrt(d2) / 15)); show = true;
+            hpFrac = Math.max(0, Math.min(1, hp / maxHp));
+          }
+        }
+      }
+    }
+    if (show) {
+      if (!r.show) { r.el.style.visibility = 'visible'; r.show = true; }
+      if (!(Math.abs(sx - r.x) < 0.5 && Math.abs(sy - r.y) < 0.5)) {
+        r.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0)`;
+        r.x = sx; r.y = sy;
+      }
+      if (Math.abs(op - r.op) > 0.04) { r.el.style.opacity = op.toFixed(2); r.op = op; }
+      const wPct = Math.round(hpFrac * 100);
+      if (wPct !== r.w) { r.fill.style.width = wPct + '%'; r.w = wPct; }
+    } else if (r.show) {
+      r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1;
+    }
+  }
+}
+
+function spawnFloat(text, kind, sx, sy) {
+  if (floatEls.length === 0) return;
+  const el = floatEls[floatNext++ % floatEls.length];
+  el.textContent = text;
+  el.className = 'float-text ' + kind;
+  el.style.left = Math.max(34, Math.min(window.innerWidth - 34, sx)).toFixed(1) + 'px';
+  el.style.top = Math.max(44, Math.min(window.innerHeight - 150, sy)).toFixed(1) + 'px';
+  void el.offsetWidth;
+  el.classList.add('run');
+  // Fallback cleanup covers reduced-motion (no animationend) and rapid pool reuse.
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('run'), 920);
+}
+
+function spawnFloatWorld(text, kind, wx, wy, wz) {
+  const p = projectPoint(wx, wy, wz);
+  if (p.ok) spawnFloat(text, kind, p.x, p.y);
+}
+
+function spawnFloatCenter(text, kind, dx = 0, dy = 0) {
+  spawnFloat(text, kind, window.innerWidth * 0.5 + dx, window.innerHeight * 0.5 + dy);
+}
+
+function triggerKillFlash() {
+  const el = document.getElementById('killFlash');
+  if (!el) return;
+  el.classList.add('show');
+  clearTimeout(killFlashTimer);
+  killFlashTimer = setTimeout(() => el.classList.remove('show'), 85);
+}
+
 function showToast(msg, cls = '') {
   const el = document.getElementById('toast');
   if (!el) return;
@@ -4837,11 +5643,11 @@ function playSlash() {
 function checkQuestProgress(prevQ, prevLoop) {
   const st = gameState();
   const q = Math.round(st[11]), loop = Math.round(st[13]);
-  if (loop > prevLoop) { showToast('New bounty posted · herbs and crates refreshed', 'gold'); return; }
+  if (loop > prevLoop) { showToast('New bounty posted · herbs and crates refreshed', 'gold'); spawnFloatCenter('NEW BOUNTY', 'loot', 0, -70); return; }
   if (q > prevQ) {
-    if (q === 1) showToast('Bounty complete · +1 tonic', 'good');
-    else if (q === 2) showToast('Bramble slimes cleared · +1 tonic', 'good');
-    else if (q === 3) showToast('All bounties complete · +25 max vitality', 'gold');
+    if (q === 1) { showToast('Bounty complete · +1 tonic', 'good'); spawnFloatCenter('HERBS · +1 TONIC', 'heal', 0, -70); }
+    else if (q === 2) { showToast('Bramble slimes cleared · +1 tonic', 'good'); spawnFloatCenter('SLIMES · +1 TONIC', 'heal', 0, -70); }
+    else if (q === 3) { showToast('All bounties complete · +25 max vitality', 'gold'); spawnFloatCenter('CHAIN COMPLETE · +25 VITALITY', 'heal', 0, -70); }
   }
 }
 
@@ -4956,16 +5762,16 @@ function useGameTarget() {
     const code = Number(wasm.vespera_game_gather(BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
     if (code === 8) showToast('Herb satchel is full', 'gold');
     else if (code === 9) showToast('Already gathered');
-    else { showToast('Marsh herb gathered', 'good'); checkQuestProgress(prevQ, prevLoop); }
+    else { showToast('Marsh herb gathered', 'good'); spawnFloatCenter('+1 MARSH HERB', 'loot', 0, 34); checkQuestProgress(prevQ, prevLoop); }
   } else if (t.kind === 'crate') {
     const code = Number(wasm.vespera_game_interact(0n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
-    if (code === 10) showToast('Supply crate · +1 tonic', 'good');
+    if (code === 10) { showToast('Supply crate · +1 tonic', 'good'); spawnFloatCenter('+1 TONIC', 'loot', 0, 34); }
     else if (code === 11) showToast('Tonic pouch is full', 'gold');
     else if (code === 12) showToast('Already searched');
   } else if (t.kind === 'well') {
     const code = Number(wasm.vespera_game_interact(1n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
-    if (code === 20) showToast('Well water restores vitality', 'good');
-    else if (code === 21) checkQuestProgress(prevQ, prevLoop);
+    if (code === 20) { showToast('Well water restores vitality', 'good'); spawnFloatCenter('VITALITY RESTORED', 'heal', 0, 34); }
+    else if (code === 21) { spawnFloatCenter('VITALITY RESTORED', 'heal', 0, 34); checkQuestProgress(prevQ, prevLoop); }
   } else if (t.kind === 'hall') {
     Number(wasm.vespera_game_interact(2n, 0n, gameStatePtr, GAME_STATE_WORDS));
     checkQuestProgress(prevQ, prevLoop);
@@ -4994,7 +5800,7 @@ function useSelectedItem() {
   const sel = Math.round(st[2]);
   const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
   const code = Number(wasm.vespera_game_use(gameStatePtr, GAME_STATE_WORDS));
-  if (code === 1) showToast(sel === 0 ? 'Ate a marsh herb · +12 vitality' : 'Drank a tonic · +45 vitality', 'good');
+  if (code === 1) { showToast(sel === 0 ? 'Ate a marsh herb · +12 vitality' : 'Drank a tonic · +45 vitality', 'good'); spawnFloatCenter(sel === 0 ? '+12' : '+45', 'heal', 58, -44); }
   else if (code === 2) showToast('Already at full vitality');
   else if (code === 3) showToast('Bag slot is empty');
   else if (code === 4) showToast('Wisp embers are bounty loot');
@@ -5035,6 +5841,8 @@ function tryAttack() {
       wasm.vespera_fx_burst(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS,
         ex, ey + 0.55, ez, ex - playerCur[0], ez - playerCur[2], BigInt(kind), kind ? 1.5 : 1.0);
       if (!combatPos) combatPos = [ex, ey + 0.65, ez];
+      spawnFloatWorld(kind ? 'CLEANSED' : '-' + Math.min(34, Math.round(before[b + 1])), kind ? 'kill' : 'dmg', ex, ey + 1.72, ez);
+      if (kind) triggerKillFlash();
     }
     flashHit((ev & 2) !== 0);
     cam.pitch = Math.min(1.45, cam.pitch + 0.006);
@@ -5232,6 +6040,7 @@ function rebuildScene(preset, seed) {
   scene.props.push(herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket);
   scene.gameplay = { nodeCount: gpNodeN, enemyCount: gpEnemyN, npcCount: gpNpcN, herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket, interactables };
   gameTarget = null;
+  buildOverlayElements();
   syncGameplayProps();
   refreshGameTarget();
   refreshHud(true);
@@ -5265,6 +6074,8 @@ function rebuildScene(preset, seed) {
       target: gameTarget ? { ...gameTarget } : null,
     }),
     audio: () => audio ? audio.debug() : null,
+    wardrobe: () => ({ skin: SKINS[selectedSkin].id, outfit: SKINS[selectedSkin].outfit, blade: SKINS[selectedSkin].blade, index: selectedSkin }),
+    setSkin: (i) => { setSkin(i, true); return SKINS[selectedSkin].id; },
   };
 }
 
@@ -5326,6 +6137,7 @@ function wireHud() {
       cam.pos = [x, gy + 1.7, z];
       cam.yaw = Math.atan2(-(sx - x), -(sz - z));
       cam.pitch = -0.04;
+      viewBob = 0; viewMove = 0;
     } else if (m === 'fly') {
       cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
     }
@@ -5333,10 +6145,14 @@ function wireHud() {
     if (m === 'cine') hint.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
     else if (m === 'walk') hint.textContent = 'Click to capture mouse · WASD move · Shift sprint · Space jump · E interact · F / Click attack · R use item · 1–3 / Q items · Esc release';
     else hint.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+    layoutHud();
+    requestAnimationFrame(layoutHud);
     audio?.setScene(preset, nightFactor, m);
     refreshGameTarget();
     syncGameplayProps();
     refreshHud(true);
+    overlayLast = 0;
+    refreshOverlays();
   };
   [...modesEl.children].forEach((b) => b.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); setMode(b.dataset.mode); }));
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
@@ -5367,11 +6183,35 @@ function closeSettings() {
   if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); }
 }
 
+function closeWardrobe() {
+  const p = document.getElementById('wardrobePanel');
+  const b = document.getElementById('wardrobeBtn');
+  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); }
+}
+
+function wireWardrobe() {
+  const panel = document.getElementById('wardrobePanel'), btn = document.getElementById('wardrobeBtn');
+  if (!btn || !panel) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeSettings();
+    panel.hidden = !panel.hidden;
+    btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    audio?.unlock();
+    audio?.ui(panel.hidden ? 'back' : 'click');
+  });
+  document.getElementById('wardrobeClose')?.addEventListener('click', () => { audio?.ui('back'); closeWardrobe(); btn.focus(); });
+  panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+  panel.addEventListener('click', (e) => e.stopPropagation());
+  panel.querySelectorAll('.skin-card').forEach((el) => el.addEventListener('click', () => setSkin(Number(el.dataset.skin))));
+}
+
 function wireSettings() {
   const panel = document.getElementById('settingsPanel'), btn = document.getElementById('settingsBtn');
   if (!btn || !panel) return;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeWardrobe();
     panel.hidden = !panel.hidden;
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
@@ -5399,7 +6239,7 @@ function wireSettings() {
   });
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
-    if (e.code === 'Escape') closeSettings();
+    if (e.code === 'Escape') { closeSettings(); closeWardrobe(); }
     else if (e.code === 'KeyM' && audio) {
       const muted = audio.toggleMute();
       syncSettingsUI();
@@ -5528,6 +6368,8 @@ function stepSim(fixedDt) {
     playerCur = [st[0], st[1], st[2]];
     // Surface-aware footsteps and landing thump (presentation only; driven by the fixed step).
     const moved = Math.hypot(st[0] - fromX, st[2] - fromZ);
+    viewBob += moved * 2.6;
+    viewMove += (((!dead && moved > 0.0012) ? 1 : 0) - viewMove) * Math.min(1, fixedDt * 10);
     if (!dead && st[4] > 0.5) {
       if (!wasGrounded) {
         footAccum = 0;
@@ -5541,8 +6383,12 @@ function stepSim(fixedDt) {
       }
     }
     // Blood gameplay tick: slime AI, player damage/death/respawn timers. Zero movement inputs while dead.
+    const hpBeforeHit = gst[0];
     const gev = Number(wasm.vespera_game_step(BigInt(preset), BigInt(seed), gameStatePtr, GAME_STATE_WORDS,
       gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2]));
+    if ((gev & 1) && gst[0] < hpBeforeHit - 0.01) {
+      spawnFloatCenter('-' + Math.max(1, Math.round(hpBeforeHit - gst[0])), 'hurt', 46, 40);
+    }
     if (gev & 4) {
       const r = pickWalkSpawn(world.sites[0], world.sites[1]);
       const gy = groundAt(r[0], r[1]);
@@ -5551,8 +6397,9 @@ function stepSim(fixedDt) {
       playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
       cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
       cam.pitch = -0.04;
-      footAccum = 0;
+      footAccum = 0; viewBob = 0; viewMove = 0;
       hideSubtitle();
+      spawnFloatCenter('RESPAWNED', 'heal', 0, -20);
       showToast('You wake beside the village well', 'gold');
     }
   }
@@ -5584,6 +6431,7 @@ function frame(now) {
   if (audio) audio.setListener(cam.pos, cam.yaw);
   syncGameplayProps();
   refreshGameTarget();
+  refreshOverlays();
   if (cam.mode === 'walk') refreshHud();
   if (timerExt && gpuPending && gl.getQueryParameter(gpuPending, gl.QUERY_RESULT_AVAILABLE)) {
     if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) gpuMs = gl.getQueryParameter(gpuPending, gl.QUERY_RESULT) / 1e6;
@@ -5615,6 +6463,7 @@ async function start() {
   gl.getExtension('OES_texture_float_linear');
   await initWasm();
   propGeos = buildPropGeos();
+  buildViewmodelMesh();
   detailTex = makeDetailTexture();
   patternTex[0] = makePatternTexture(0);
   patternTex[1] = makePatternTexture(1);
@@ -5639,6 +6488,8 @@ async function start() {
   rebuildScene(preset, seed);
   wireHud();
   wireSettings();
+  wireWardrobe();
+  setSkin(selectedSkin, true);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutHud).catch(() => {});
   document.getElementById('loading').classList.add('hide');
   requestAnimationFrame(frame);
