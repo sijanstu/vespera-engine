@@ -6352,14 +6352,22 @@ function refreshHud(force = false) {
   const waveSize = Math.max(1, Math.round(st[9]) || scene.gameplay?.enemyCount || 8);
   const kills = Math.round(st[10]);
   const nextT = Math.max(0, st[13]);
-  let nearest = Infinity;
+  let nearest = Infinity, nearestArrow = '';
   const en = gameEnemiesView();
   if (en && scene.gameplay) {
     for (let i = 0; i < scene.gameplay.enemyCount; i++) {
       const o = i * GAME_ENEMY_WORDS;
       if (en[o + 6] < 0.5) continue;
-      const d = Math.hypot(en[o] - playerCur[0], en[o + 2] - playerCur[2]);
-      if (d < nearest) nearest = d;
+      const dxE = en[o] - playerCur[0], dzE = en[o + 2] - playerCur[2];
+      const d = Math.hypot(dxE, dzE);
+      if (d < nearest) {
+        nearest = d;
+        const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+        const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
+        const ang = Math.atan2(dxE * rx + dzE * rz, dxE * fx + dzE * fz);
+        const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+        nearestArrow = arrows[((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8];
+      }
     }
   }
   const setText = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
@@ -6367,7 +6375,7 @@ function refreshHud(force = false) {
   if (alive > 0) {
     setText('questTitle', 'Hunt the raiders');
     setText('questProgress', `${alive} left`);
-    setText('questReward', `Nearest raider · ${Number.isFinite(nearest) ? Math.max(1, Math.round(nearest)) + ' m' : '—'} · Kills ${kills}`);
+    setText('questReward', `Nearest raider · ${Number.isFinite(nearest) ? Math.max(1, Math.round(nearest)) + ' m ' + nearestArrow : '—'} · Kills ${kills}`);
   } else {
     setText('questTitle', 'Wave cleared');
     setText('questProgress', `${nextT.toFixed(1)}s`);
@@ -6522,7 +6530,8 @@ function rebuildScene(preset, seed) {
   wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
   // Reset the Blood combat layer: the player, first raid wave and blood FX pools.
   wasm.vespera_game_init(gameStatePtr, GAME_STATE_WORDS);
-  const gpEnemyN = Number(wasm.vespera_game_enemies_init(BigInt(preset), BigInt(seed), gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(GAME_MAX_ENEMIES)));
+  const spawn0 = pickWalkSpawn(world.sites[0], world.sites[1]);
+  const gpEnemyN = Number(wasm.vespera_game_enemies_init(BigInt(preset), BigInt(seed), spawn0[0], spawn0[1], gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(GAME_MAX_ENEMIES)));
   wasm.vespera_fx_init(fxPtr, GAME_FX_MAX * GAME_FX_WORDS, BigInt(GAME_FX_MAX));
   gameSeq = 0; footAccum = 0; combatPos = null; hideSubtitle();
   const dropBucket = makeGameplayBucket(32, GAME_FX_MAX);

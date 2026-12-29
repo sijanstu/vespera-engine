@@ -43,7 +43,7 @@ test "combo swings hit in front, chain A-B-C, and reset after the window" {
 test "killing all raiders awards score, starts the next wave and scales veterans" {
     let s: Vec<f32> = fresh()
     let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    let n: u64 = gameplay.enemies_init(0i64, 42u64, mut e, gameplay.MAX_ENEMIES)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e, gameplay.MAX_ENEMIES)
     assert n == gameplay.MAX_ENEMIES
     // Finish every raider with finisher swings (reset cooldown manually for the test).
     for i in 0..n {
@@ -72,22 +72,24 @@ test "killing all raiders awards score, starts the next wave and scales veterans
 test "raiders chase, telegraph attacks, damage a guarding player less, and respawn the player" {
     let s: Vec<f32> = fresh()
     let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    let n: u64 = gameplay.enemies_init(0i64, 42u64, mut e, gameplay.MAX_ENEMIES)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e, gameplay.MAX_ENEMIES)
     let px: f32 = e[0u64] + 1.0
     let pz: f32 = e[2u64]
     let ev: i64 = 0i64
     let saw_windup: bool = false
     for _ in 0..180u64 {
         ev = ev | gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
-        if e[12u64] == 2.0 { saw_windup = true }
+        for k in 0..n {
+            if e[k * gameplay.ENEMY_WORDS + 12u64] == 2.0 { saw_windup = true }
+        }
     }
     assert saw_windup
     assert (ev & 1i64) == 1i64 && s[0u64] < 100.0
     // Guarding with the attacker in front reduces the damage of a wind-up.
     let s2: Vec<f32> = fresh()
     let e2: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    gameplay.enemies_init(0i64, 42u64, mut e2, gameplay.MAX_ENEMIES)
-    e2[7u64] = 0.0; e2[8u64] = 0.0; e2[12u64] = 2.0; e2[13u64] = 0.10; e2[17u64] = 0.0
+    gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e2, gameplay.MAX_ENEMIES)
+    e2[3u64] = 1.5707963; e2[7u64] = 0.0; e2[8u64] = 0.0; e2[12u64] = 2.0; e2[13u64] = 0.10; e2[17u64] = 0.0
     // Face the enemy (enemy at +x => player facing +x is yaw = -pi/2).
     let epx2: f32 = e2[0u64] - 1.0
     let epz2: f32 = e2[2u64]
@@ -98,8 +100,8 @@ test "raiders chase, telegraph attacks, damage a guarding player less, and respa
     // Without guard the same hit hurts far more.
     let s3: Vec<f32> = fresh()
     let e3: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    gameplay.enemies_init(0i64, 42u64, mut e3, gameplay.MAX_ENEMIES)
-    e3[7u64] = 0.0; e3[8u64] = 0.0; e3[12u64] = 2.0; e3[13u64] = 0.10; e3[17u64] = 0.0
+    gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e3, gameplay.MAX_ENEMIES)
+    e3[3u64] = 1.5707963; e3[7u64] = 0.0; e3[8u64] = 0.0; e3[12u64] = 2.0; e3[13u64] = 0.10; e3[17u64] = 0.0
     let epx3: f32 = e3[0u64] - 1.0
     let epz3: f32 = e3[2u64]
     gameplay.step(0i64, 42u64, mut s3, mut e3, 1u64, 1.0 / 60.0, epx3, epz3, -1.5707963, 0.0)
@@ -107,9 +109,9 @@ test "raiders chase, telegraph attacks, damage a guarding player less, and respa
     // Drain health until death, then respawn timer restores the player.
     let s4: Vec<f32> = fresh()
     let e4: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    gameplay.enemies_init(0i64, 42u64, mut e4, gameplay.MAX_ENEMIES)
+    gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e4, gameplay.MAX_ENEMIES)
     s4[0u64] = 2.0
-    e4[7u64] = 0.0; e4[8u64] = 0.0; e4[12u64] = 2.0; e4[13u64] = 0.10; e4[17u64] = 0.0
+    e4[3u64] = 1.5707963; e4[7u64] = 0.0; e4[8u64] = 0.0; e4[12u64] = 2.0; e4[13u64] = 0.10; e4[17u64] = 0.0
     let epx4: f32 = e4[0u64] - 1.0
     let epz4: f32 = e4[2u64]
     let ev4: i64 = gameplay.step(0i64, 42u64, mut s4, mut e4, 1u64, 1.0 / 60.0, epx4, epz4, 0.0, 0.0)

@@ -101,26 +101,30 @@ pub fn variant_reach(variant: u64) -> f32 {
     if variant == 1u64 { 2.6 } else if variant == 2u64 { 2.2 } else { 2.35 }
 }
 
-fn place_enemy(p: world.Preset, i: u64, wave: u64, mut out: [f32], n: u64) {
+fn place_enemy(p: world.Preset, i: u64, wave: u64, px: f32, pz: f32, mut out: [f32], n: u64) {
     let b: u64 = i * ENEMY_WORDS
     let site: u64 = 0u64
-    let sf: f32 = site.to_f32()
-    let wf: f32 = wave.to_f32()
-    let ang: f32 = i.to_f32() * 6.2831853 / n.to_f32() + 0.37 + sf * 0.93 + wf * 0.23
-    let rad: f32 = 18.0 + (i % 3u64).to_f32() * 3.6 + ((i * 5u64 + wave) % 3u64).to_f32() * 1.15
-    let sp: Spot = ring_spot(p, site, ang, rad)
     let site_pos: world.Site = world.site_at(p, site)
+    let wf: f32 = wave.to_f32()
+    // Spawn the pack in a clear arc around the plaza well on the side facing the player, so the
+    // raiders are in view from the first frame instead of hidden behind houses around the map.
+    let base_ang: f32 = std.f32.atan2(pz - site_pos.z, px - site_pos.x) + wf * 0.37
+    let last: f32 = if n > 1u64 { (n - 1u64).to_f32() } else { 1.0 }
+    let off: f32 = -0.92 + i.to_f32() * (1.84 / last)
+    let ang: f32 = base_ang + off + (wf * 0.19)
+    let rad: f32 = 2.55 + (i % 3u64).to_f32() * 0.42 + ((i + wave) % 2u64).to_f32() * 0.25
+    let sp: Spot = ring_spot(p, site, ang, rad)
     let variant: u64 = i % 3u64
     let mhp: f32 = variant_hp(variant, wave)
     out[b] = sp.x
     out[b + 1u64] = sp.y
     out[b + 2u64] = sp.z
-    out[b + 3u64] = yaw_to(site_pos.x - sp.x, site_pos.z - sp.z)
+    out[b + 3u64] = yaw_to(px - sp.x, pz - sp.z)
     out[b + 4u64] = mhp
     out[b + 5u64] = mhp
     out[b + 6u64] = 1.0
     out[b + 7u64] = 0.0
-    out[b + 8u64] = 0.55 + (i % 4u64).to_f32() * 0.38
+    out[b + 8u64] = 1.6 + (i % 4u64).to_f32() * 0.45
     out[b + 9u64] = i.to_f32() * 1.73 + wf * 0.9
     out[b + 10u64] = 0.0
     out[b + 11u64] = variant.to_f32()
@@ -151,12 +155,12 @@ pub fn init(mut state: [f32]) -> u64 {
 }
 
 /// Deterministically spawn the first wave of raiders around the main village.
-pub fn enemies_init(preset_id: i64, seed: u64, mut out: [f32], max_n: u64) -> u64 {
+pub fn enemies_init(preset_id: i64, seed: u64, px: f32, pz: f32, mut out: [f32], max_n: u64) -> u64 {
     let p = world.preset(preset_id, seed)
     let cap: u64 = std.num.min(max_n, MAX_ENEMIES)
     if out.len() < cap * ENEMY_WORDS { return 0u64 }
     for i in 0..cap {
-        place_enemy(p, i, 0u64, mut out, cap)
+        place_enemy(p, i, 0u64, px, pz, mut out, cap)
     }
     cap
 }
@@ -260,7 +264,7 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             state[8u64] = 0.0
             state[13u64] = 0.0
             for i in 0..n {
-                place_enemy(p, i, wave, mut enemies, n)
+                place_enemy(p, i, wave, px, pz, mut enemies, n)
             }
             spawned = true
             ev = ev | 16i64
@@ -375,26 +379,33 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                 } else {
                     if dist > 0.05 { want_yaw = yaw_to(dx, dz) }
                     let inv: f32 = 1.0 / std.f32.max(dist, 0.001)
-                    if dist > reach - 0.15 {
-                        tx = ex + dx * inv * speed * dt
-                        tz = ez + dz * inv * speed * dt
-                    } else if dist < 1.35 {
-                        tx = ex - dx * inv * 1.8 * dt
-                        tz = ez - dz * inv * 1.8 * dt
-                    } else if enemies[base + 8u64] > 0.0 {
-                        let side: f32 = enemies[base + 16u64]
-                        tx = ex - dz * inv * side * 1.2 * dt
-                        tz = ez + dx * inv * side * 1.2 * dt
-                        if dist > 3.0 {
-                            tx = tx + dx * inv * 1.2 * dt
-                            tz = tz + dz * inv * 1.2 * dt
+                    // At most two raiders may threaten with a wind-up at once; the rest circle and cut off escape.
+                    let attackers: u64 = 0u64
+                    for j in 0..n {
+                        if j != i && enemies[j * ENEMY_WORDS + 6u64] > 0.5 && (enemies[j * ENEMY_WORDS + 12u64] + 0.5).to_u64() == 2u64 {
+                            attackers = attackers + 1u64
                         }
                     }
-                    if dist < reach + 0.1 && enemies[base + 8u64] <= 0.0 {
+                    let want_attack: bool = dist < reach + 0.1 && enemies[base + 8u64] <= 0.0 && attackers < 2u64
+                    if want_attack {
                         ai = 2u64
                         st_timer = 0.48 + variant.to_f32() * 0.05
                         hit_done = 0.0
                         emit(mut state, audio.CUE_SLIME_BITE)
+                    } else if dist > reach + 0.35 {
+                        tx = ex + dx * inv * speed * dt
+                        tz = ez + dz * inv * speed * dt
+                    } else if dist < 1.5 {
+                        tx = ex - dx * inv * 1.8 * dt
+                        tz = ez - dz * inv * 1.8 * dt
+                    } else {
+                        let side: f32 = enemies[base + 16u64]
+                        tx = ex - dz * inv * side * 1.25 * dt
+                        tz = ez + dx * inv * side * 1.25 * dt
+                        if dist > 3.0 {
+                            tx = tx + dx * inv * 1.2 * dt
+                            tz = tz + dz * inv * 1.2 * dt
+                        }
                     }
                 }
             }
@@ -405,9 +416,9 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                     let ox: f32 = tx - enemies[j * ENEMY_WORDS]
                     let oz: f32 = tz - enemies[j * ENEMY_WORDS + 2u64]
                     let od2: f32 = ox * ox + oz * oz
-                    if od2 > 0.0001 && od2 < 1.44 {
+                    if od2 > 0.0001 && od2 < 2.56 {
                         let od: f32 = std.f32.sqrt(od2)
-                        let push: f32 = (1.2 - od) * 0.5
+                        let push: f32 = (1.6 - od) * 0.5
                         tx = tx + ox / od * push
                         tz = tz + oz / od * push
                     }

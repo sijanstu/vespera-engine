@@ -8,9 +8,9 @@ pub fn game_init(mut state: [f32]) -> u64 {
 }
 
 @export("vespera_game_enemies_init")
-pub fn game_enemies_init(preset: i64, seed: u64, mut out: [f32], max_n: u64) -> u64 {
+pub fn game_enemies_init(preset: i64, seed: u64, px: f32, pz: f32, mut out: [f32], max_n: u64) -> u64 {
     if out.len() < max_n * gameplay.ENEMY_WORDS { return 0u64 }
-    gameplay.enemies_init(preset, seed, mut out, max_n)
+    gameplay.enemies_init(preset, seed, px, pz, mut out, max_n)
 }
 
 @export("vespera_game_attack")

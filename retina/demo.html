@@ -129,7 +129,7 @@
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.gold { border-left-color: var(--gold); color: #ffe9c4; }
   .toast.good { border-left-color: #d9c08a; color: #f6efe1; }
-  .hurt { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 42%, rgba(190, 18, 42, .58) 100%); transition: opacity .12s linear; }
+  #hurt { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 42%, rgba(190, 18, 42, .58) 100%); transition: opacity .12s linear; }
   .slash { position: absolute; left: 50%; top: 50%; width: 260px; height: 260px; margin: -142px 0 0 -122px; opacity: 0; pointer-events: none; filter: drop-shadow(0 0 9px rgba(242, 54, 82, .62)); }
   .slash.swing { animation: slashSweep .30s cubic-bezier(.16, .78, .32, 1) both; }
   @keyframes slashSweep { 0% { opacity: 0; transform: rotate(-46deg) scale(.78); } 16% { opacity: .95; } 62% { opacity: .55; } 100% { opacity: 0; transform: rotate(44deg) scale(1.06); } }
