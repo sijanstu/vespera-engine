@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>VESPERA · Realms — play in your browser</title>
+<meta name="description" content="Play Vespera Engine live in your browser: deterministic Blood/WASM worlds with a raw WebGL2 PBR renderer.">
+<link rel="icon" href="./favicon.svg">
+<style>
+  @font-face { font-family: "IBM Plex Mono"; src: url("./media/fonts/ibm-plex-mono-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+  @font-face { font-family: "IBM Plex Mono"; src: url("./media/fonts/ibm-plex-mono-500.woff2") format("woff2"); font-weight: 500 700; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Anton"; src: url("./media/fonts/anton.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+  :root {
+    --ground: #0a0a0a; --panel: rgba(10, 10, 10, .84); --panel-solid: #0c0c0c;
+    --ink: #f2efe9; --ink-2: #c9c5bd; --ink-3: #9a968f; --dim: #77736c;
+    --line: #1f1f1f; --line-2: #2a2a2a; --line-3: #3a3a3a;
+    --red: #dc1f3a; --red-hot: #f23652; --red-dark: #9e1226; --gold: #e0a34a;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --display: "Anton", Impact, "Arial Narrow Bold", sans-serif;
+    --bar-h: 58px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink); font: 13px/1.45 var(--mono); overflow: hidden; -webkit-font-smoothing: antialiased; }
+  @supports (height: 100dvh) { html, body { height: 100dvh; } }
+  html { touch-action: none; overscroll-behavior: none; }
+  body { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; overscroll-behavior: none; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
+  a { color: inherit; text-decoration: none; }
+  button, input { font: inherit; }
+  button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 1px solid var(--red); outline-offset: 2px; }
+
+  .hud { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; }
+  .top { display: flex; align-items: flex-start; gap: 14px; padding: max(14px, env(safe-area-inset-top, 0px)) max(18px, env(safe-area-inset-right, 0px)) 30px max(18px, env(safe-area-inset-left, 0px)); background: linear-gradient(180deg, rgba(7, 7, 7, .78), rgba(7, 7, 7, .34) 62%, transparent); }
+  .brand { white-space: nowrap; font-family: var(--display); font-weight: 400; font-size: 27px; line-height: .9; letter-spacing: .035em; color: var(--red); text-shadow: 0 2px 16px rgba(0, 0, 0, .85); }
+  .brand small { display: block; font: 500 9px/1.2 var(--mono); letter-spacing: .22em; color: #cfcbc3; margin-top: 5px; text-shadow: 0 1px 8px #000; }
+  .top-link { pointer-events: auto; margin-top: 5px; padding: 5px 8px; border: 1px solid var(--line-3); background: rgba(10, 10, 10, .72); color: var(--ink-2); font: 500 9.5px/1 var(--mono); letter-spacing: .12em; transition: color .15s, border-color .15s; }
+  .top-link:hover { color: var(--red); border-color: var(--red); }
+  .stats { margin-left: auto; text-align: right; white-space: pre-line; font: 400 10.5px/1.65 var(--mono); color: #d6d2ca; text-shadow: 0 1px 8px rgba(0, 0, 0, .95); pointer-events: none; }
+
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px max(14px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px)); border-top: 1px solid var(--line); background: rgba(10, 10, 10, .86); pointer-events: auto; align-items: center; touch-action: manipulation; }
+  .group { display: flex; gap: 3px; align-items: center; padding: 3px; border: 1px solid var(--line-2); border-radius: 0; background: rgba(12, 12, 12, .8); }
+  .group > button { border: 0; border-radius: 0; padding: 6px 9px; background: transparent; color: var(--ink-3); font: 500 11.5px/1 var(--mono); cursor: pointer; white-space: nowrap; transition: color .14s, background .14s; }
+  .group > button:hover { color: var(--ink); background: rgba(255, 255, 255, .06); }
+  .group > button.on { background: var(--red); color: #0a0a0a; font-weight: 700; }
+  label { color: var(--dim); font: 500 9.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; padding-left: 5px; }
+  input[type=range] { width: 108px; accent-color: var(--red); cursor: pointer; }
+  .bar .chip { border: 1px solid var(--line-3); border-radius: 0; padding: 6px 10px; background: rgba(12, 12, 12, .8); color: var(--ink-2); font: 500 11px/1 var(--mono); cursor: pointer; white-space: nowrap; transition: color .15s, border-color .15s; }
+  .bar .chip:hover { color: var(--ink); border-color: var(--red); }
+  .bar .chip[aria-pressed="true"] { color: var(--red); border-color: var(--red); }
+  .bar .chip[aria-expanded="true"] { color: var(--red); border-color: var(--red); }
+  .hint { position: fixed; right: max(14px, env(safe-area-inset-right, 0px)); bottom: calc(var(--bar-h) + 8px); pointer-events: none; color: #d6d2ca; font: 400 9.5px/1.5 var(--mono); text-shadow: 0 1px 6px #000, 0 0 12px rgba(0, 0, 0, .8); text-align: right; max-width: min(560px, calc(100vw - 28px)); }
+
+  .loading { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(760px 520px at 50% 38%, rgba(220, 31, 58, .16), transparent 68%), #0a0a0a; z-index: 20; transition: opacity .5s; }
+  .loading.hide { opacity: 0; pointer-events: none; }
+  .loading-box { text-align: center; }
+  .loading h1 { font-family: var(--display); font-weight: 400; font-size: clamp(48px, 9vw, 84px); line-height: .9; letter-spacing: .03em; color: var(--red); margin: 0 0 10px; }
+  .loading p { color: var(--ink-3); margin: 0; font: 400 11.5px/1.6 var(--mono); letter-spacing: .04em; }
+  .loading .ring { width: 38px; height: 38px; margin: 0 auto 22px; border-radius: 50%; border: 2px solid #262626; border-top-color: var(--red); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── Gameplay HUD (walk mode) ─────────────────────────────────────────────── */
+  .game-hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .24s ease; }
+  body[data-mode="walk"] .game-hud { opacity: 1; }
+  .quest { position: absolute; top: 74px; left: 18px; width: min(296px, calc(100vw - 36px)); padding: 11px 13px 12px;
+    border: 1px solid var(--line-2); border-left: 2px solid var(--red); border-radius: 0;
+    background: var(--panel); box-shadow: 0 12px 30px rgba(0, 0, 0, .34); }
+  .quest-kicker { font: 500 9.5px/1.3 var(--mono); letter-spacing: .15em; text-transform: uppercase; color: var(--red); margin-bottom: 5px; }
+  .quest-title { font: 500 16px/1.3 var(--mono); letter-spacing: -.015em; color: var(--ink); margin-bottom: 7px; }
+  .quest-line { display: flex; align-items: center; gap: 8px; font: 400 10.5px/1.4 var(--mono); color: var(--ink-3); margin-bottom: 8px; }
+  .quest-line b { color: var(--ink); font-weight: 500; }
+  .quest-dot { width: 3px; height: 3px; background: var(--red); }
+  .quest-bar { height: 4px; background: #1d1d1d; overflow: hidden; }
+  .quest-bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--red-dark), var(--red) 70%, var(--red-hot)); transition: width .25s ease; }
+  .vitals { position: absolute; left: 18px; bottom: calc(var(--bar-h) + 12px); display: flex; flex-direction: column; gap: 8px; width: min(348px, calc(100vw - 36px)); }
+  .health { padding: 9px 11px 10px; border: 1px solid var(--line-2); border-radius: 0; background: var(--panel); box-shadow: 0 12px 28px rgba(0, 0, 0, .3); }
+  .health-label { display: flex; justify-content: space-between; align-items: baseline; font: 500 9.5px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 7px; }
+  .health-label b { font: 500 11px/1 var(--mono); letter-spacing: .03em; color: var(--ink); }
+  .health-bar { height: 6px; background: #1d1d1d; overflow: hidden; }
+  .health-bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #9e1226, #dc1f3a 62%, #f23652); transition: width .18s ease, background .2s; }
+  .health-bar i.low { background: linear-gradient(90deg, #b8162e, #ff4d63); }
+  .health-bar i.hurt { background: linear-gradient(90deg, #f23652, #ffd9cf); }
+  .slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .slot { position: relative; display: flex; align-items: center; gap: 7px; padding: 7px 8px; border: 1px solid var(--line-2); border-radius: 0;
+    background: var(--panel); color: var(--ink-3); transition: border-color .16s, background .16s, color .16s; }
+  .slot.on { border-color: var(--red); background: rgba(42, 10, 15, .88); color: var(--ink); box-shadow: inset 0 -2px 0 var(--red); }
+  .slot kbd { font: 500 9.5px/1 var(--mono); min-width: 18px; height: 18px; display: grid; place-items: center; border: 1px solid var(--line-3); background: #111; color: var(--ink-2); }
+  .slot.on kbd { background: var(--red); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .slot svg { width: 18px; height: 18px; flex: none; }
+  .slot .nm { font: 400 10.5px/1 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .slot .ct { margin-left: auto; font: 500 11.5px/1 var(--mono); color: var(--ink); }
+  .slot.zero { opacity: .5; }
+
+  .crosshair { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; transform: translate(-50%, -50%); }
+  .crosshair::before { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: rgba(255, 250, 242, .94); box-shadow: 0 0 7px rgba(0, 0, 0, .6); }
+  .crosshair::after { content: ''; position: absolute; inset: 6px; border-radius: 50%; border: 1px solid rgba(255, 250, 242, .26); transition: border-color .15s, transform .15s; }
+  body:not([data-mode="walk"]) .crosshair { display: none; }
+  .crosshair.target::after { border-color: var(--red-hot); transform: scale(.82); }
+  .crosshair.combat::after { border-color: var(--red); background: rgba(220, 31, 58, .14); transform: scale(1.16); }
+  body.aiming .crosshair::after { border-color: var(--red-hot); transform: scale(.62); background: rgba(220, 31, 58, .10); }
+  body.aiming .crosshair::before { width: 3px; height: 3px; margin: -1.5px; background: var(--red-hot); }
+  body.crouched .crosshair::after { border-style: dashed; }
+
+  .hitmark { position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px; opacity: 0; transform: scale(.85) rotate(45deg); transition: opacity .08s; }
+  .hitmark::before, .hitmark::after { content: ''; position: absolute; background: #ffe9d2; border-radius: 1px; box-shadow: 0 0 9px rgba(242, 54, 82, .85); }
+  .hitmark::before { left: 50%; top: 0; width: 2px; height: 100%; margin-left: -1px; clip-path: polygon(0 0, 100% 0, 100% 36%, 0 36%, 0 64%, 100% 64%, 100% 100%, 0 100%); }
+  .hitmark::after { top: 50%; left: 0; height: 2px; width: 100%; margin-top: -1px; clip-path: polygon(0 0, 36% 0, 36% 100%, 0 100%, 0 0, 64% 0, 100% 0, 100% 100%, 64% 100%, 64% 0); }
+  .hitmark.show { opacity: 1; transform: scale(1) rotate(45deg); }
+  .hitmark.kill::before, .hitmark.kill::after { background: var(--red-hot); box-shadow: 0 0 12px var(--red); }
+
+  .prompt { position: absolute; left: 50%; bottom: calc(var(--bar-h) + 68px); transform: translateX(-50%) translateY(6px); display: flex; align-items: center; gap: 9px;
+    padding: 7px 12px 7px 8px; border: 1px solid var(--line-3); border-radius: 0; background: rgba(10, 10, 10, .9);
+    color: var(--ink); font: 400 11.5px/1.3 var(--mono); opacity: 0; transition: opacity .16s ease, transform .16s ease; white-space: nowrap; }
+  .prompt.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .prompt kbd { font: 700 10.5px/1 var(--mono); min-width: 22px; height: 22px; display: grid; place-items: center; background: var(--red); color: #0a0a0a; }
+
+  .subtitle { position: absolute; left: 50%; bottom: calc(var(--bar-h) + 128px); transform: translateX(-50%) translateY(8px); width: min(700px, calc(100vw - 32px));
+    padding: 11px 14px 12px; border: 1px solid var(--line-2); border-left: 2px solid var(--red); background: rgba(9, 9, 9, .93);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, .42); opacity: 0; transition: opacity .16s ease, transform .16s ease; }
+  .subtitle.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .subtitle-speaker { font: 500 9.5px/1.3 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--red); margin-bottom: 5px; }
+  .subtitle-text { font: 400 13px/1.55 var(--mono); color: var(--ink); text-wrap: pretty; }
+
+  .toast { position: absolute; left: 50%; top: 76px; transform: translateX(-50%) translateY(-6px); padding: 9px 13px; border: 1px solid var(--line-3); border-left: 2px solid var(--red); border-radius: 0;
+    background: rgba(10, 10, 10, .93); color: var(--ink); font: 400 11.5px/1.4 var(--mono); opacity: 0; transition: opacity .2s ease, transform .2s ease; white-space: nowrap; max-width: 86vw; overflow: hidden; text-overflow: ellipsis; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.gold { border-left-color: var(--gold); color: #ffe9c4; }
+  .toast.good { border-left-color: #d9c08a; color: #f6efe1; }
+  .hurt { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 42%, rgba(190, 18, 42, .58) 100%); transition: opacity .12s linear; }
+  .slash { position: absolute; left: 50%; top: 50%; width: 260px; height: 260px; margin: -142px 0 0 -122px; opacity: 0; pointer-events: none; filter: drop-shadow(0 0 9px rgba(242, 54, 82, .62)); }
+  .slash.swing { animation: slashSweep .30s cubic-bezier(.16, .78, .32, 1) both; }
+  @keyframes slashSweep { 0% { opacity: 0; transform: rotate(-46deg) scale(.78); } 16% { opacity: .95; } 62% { opacity: .55; } 100% { opacity: 0; transform: rotate(44deg) scale(1.06); } }
+  .death { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5, 5, 5, .72); opacity: 0; transition: opacity .35s ease; }
+  .death.show { opacity: 1; }
+  .death-card { text-align: center; padding: 26px 36px 28px; border: 1px solid var(--line-2); border-top: 2px solid var(--red); border-radius: 0; background: #0b0b0b; box-shadow: 0 26px 70px rgba(0, 0, 0, .6); }
+  .death-card small { font: 500 9.5px/1 var(--mono); letter-spacing: .2em; color: var(--red); }
+  .death-card h2 { font-family: var(--display); font-weight: 400; font-size: clamp(34px, 6vw, 46px); line-height: .95; letter-spacing: .02em; margin: 12px 0 8px; color: var(--red); text-transform: uppercase; }
+  .death-card p { margin: 0; font: 400 11.5px/1.5 var(--mono); color: var(--ink-3); }
+
+  /* ── Sound & accessibility panel ──────────────────────────────────────────── */
+  .settings { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(var(--bar-h) + 10px); z-index: 40; width: min(328px, calc(100vw - 32px)); max-height: calc(100vh - var(--bar-h) - 24px); max-height: calc(100dvh - var(--bar-h) - 24px); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 14px 15px 13px;
+    border: 1px solid var(--line-2); border-top: 2px solid var(--red); border-radius: 0; background: #0c0c0c; box-shadow: 0 26px 64px rgba(0, 0, 0, .72); pointer-events: auto; }
+  .settings[hidden] { display: none; }
+  .settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+  .settings-head b { font: 500 10.5px/1.3 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ink); }
+  .settings-head button { border: 1px solid var(--line-3); border-radius: 0; background: transparent; color: var(--ink-3); font: 500 10px/1 var(--mono); padding: 5px 7px; cursor: pointer; }
+  .settings-head button:hover { color: var(--red); border-color: var(--red); }
+  .set-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin: 9px 0; }
+  .set-row span { color: var(--ink-3); font: 500 9.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+  .set-row input { width: 100%; }
+  .set-row output { color: var(--ink-2); font: 400 10px/1 var(--mono); text-align: right; }
+  .set-check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--ink-2); font: 400 11.5px/1.4 var(--mono); cursor: pointer; }
+  .set-check input { accent-color: var(--red); width: 14px; height: 14px; }
+  .settings-note { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--dim); font: 400 10px/1.6 var(--mono); }
+
+  /* ── World nameplates, slime health bars, floating combat text & kill flash ─────── */
+  .nameplates, .mob-bars, .float-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .nameplate { position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; padding: 3px 6px; background: rgba(10, 10, 10, .74); border: 1px solid #2b2b2b; border-left: 2px solid var(--red); color: var(--ink); font: 500 9px/1.1 var(--mono); letter-spacing: .13em; text-transform: uppercase; white-space: nowrap; text-shadow: 0 1px 4px #000; opacity: 0; visibility: hidden; will-change: transform, opacity; contain: layout style paint; }
+  .nameplate.show { visibility: visible; }
+  .mob { position: absolute; left: 0; top: 0; width: 94px; margin-left: -47px; text-align: center; opacity: 0; visibility: hidden; will-change: transform, opacity; contain: layout style paint; }
+  .mob.show { visibility: visible; }
+  .mob-name { display: block; margin-bottom: 3px; color: var(--ink); font: 500 8px/1.1 var(--mono); letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 1px 5px #000, 0 0 10px rgba(0, 0, 0, .9); white-space: nowrap; }
+  .mob-bar { display: block; height: 5px; border: 1px solid rgba(10, 10, 10, .92); background: rgba(10, 10, 10, .78); box-shadow: 0 2px 7px rgba(0, 0, 0, .45); }
+  .mob-bar b { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--red-dark), var(--red) 65%, var(--red-hot)); transition: width .12s linear; }
+  .float-layer { z-index: 6; }
+  .float-text { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); color: #ffe9d9; font: 500 13px/1 var(--mono); letter-spacing: .04em; text-shadow: 0 1px 5px rgba(0, 0, 0, .95), 0 0 12px rgba(0, 0, 0, .55); white-space: nowrap; opacity: 0; will-change: transform, opacity; }
+  .float-text.run { animation: floatUp .82s cubic-bezier(.16, .72, .28, 1) forwards; }
+  .float-text.kill { color: #ff5c72; font-weight: 700; font-size: 15px; letter-spacing: .12em; text-transform: uppercase; }
+  .float-text.hurt { color: #ff6a55; }
+  .float-text.heal { color: #f0d79a; }
+  .float-text.loot { color: #f2d9a6; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  @keyframes floatUp {
+    0% { opacity: 0; transform: translate(-50%, -30%) scale(.82); }
+    14% { opacity: 1; transform: translate(-50%, -70%) scale(1.1); }
+    100% { opacity: 0; transform: translate(-50%, -250%) scale(.98); }
+  }
+  .kill-flash { position: absolute; inset: 0; opacity: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 40%, rgba(220, 31, 58, .36) 100%); transition: opacity .14s ease; z-index: 5; }
+  .kill-flash.show { opacity: 1; transition: none; }
+
+  /* ── Blade skin / outfit tint on the HUD slash sweep ─────────────────────────────── */
+  .slash path { stroke: currentColor; }
+  body[data-skin="0"] .slash { color: #ffe1d6; }
+  body[data-skin="1"] .slash { color: #ff8a66; filter: drop-shadow(0 0 10px rgba(242, 54, 82, .8)); }
+  body[data-skin="2"] .slash { color: #a6dcff; filter: drop-shadow(0 0 10px rgba(90, 176, 255, .75)); }
+  body[data-skin="3"] .slash { color: #ffe09a; filter: drop-shadow(0 0 10px rgba(240, 190, 92, .8)); }
+
+  /* ── Wardrobe: original outfit + blade skins ─────────────────────────────────────── */
+  .skin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 8px; }
+  .skin-card { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 9px 9px 8px; border: 1px solid var(--line-2); border-radius: 0; background: #101010; color: var(--ink-2); text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+  .skin-card:hover { border-color: #464646; background: #141414; }
+  .skin-card.on { border-color: var(--red); background: rgba(42, 10, 15, .7); box-shadow: inset 0 -2px 0 var(--red); }
+  .skin-card .swatches { display: flex; gap: 4px; }
+  .skin-card .swatches i { display: block; width: 14px; height: 14px; border: 1px solid rgba(255, 255, 255, .14); }
+  .skin-card b { font: 500 11px/1.2 var(--mono); color: var(--ink); letter-spacing: .01em; }
+  .skin-card small { font: 400 9px/1.35 var(--mono); color: var(--dim); letter-spacing: .02em; }
+  .skin-card.on small { color: var(--ink-3); }
+  .wardrobe-note { margin: 10px 0 0; color: var(--dim); font: 400 10px/1.55 var(--mono); }
+
+  /* ── Controls & key mappings panel ────────────────────────────────────────────────── */
+  .controls { width: min(370px, calc(100vw - 32px)); }
+  .map-desktop, .map-touch { display: none; }
+  body[data-touch="off"] .map-desktop { display: block; }
+  body[data-touch="on"] .map-touch { display: block; }
+  .controls h4 { margin: 12px 0 2px; font: 500 9.5px/1.3 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--red); }
+  .controls h4:first-of-type { margin-top: 4px; }
+  .map-list { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 8px 0 0; font: 400 10.5px/1.45 var(--mono); }
+  .map-list dt { color: var(--ink); font-weight: 500; white-space: nowrap; }
+  .map-list dd { margin: 0; color: var(--ink-3); }
+  .map-list kbd { display: inline-block; padding: 1px 5px; border: 1px solid var(--line-3); background: #111; color: var(--ink); font: 500 9.5px/1.4 var(--mono); }
+
+  @media (max-height: 640px) {
+    .quest { top: 62px; padding: 9px 11px 10px; } .quest-title { font-size: 14px; } .vitals { bottom: calc(var(--bar-h) + 8px); } .prompt { bottom: calc(var(--bar-h) + 62px); } .toast { top: 62px; }
+    .subtitle { bottom: calc(var(--bar-h) + 108px); padding: 9px 12px 10px; } .subtitle-text { font-size: 12px; }
+  }
+  @media (max-width: 1100px) {
+    .hint { display: none; }
+  }
+  @media (max-width: 860px) {
+    .stats { font-size: 9.5px; line-height: 1.55; }
+    input[type=range] { width: 84px; }
+  }
+  @media (max-width: 640px) {
+    .top { padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 24px max(12px, env(safe-area-inset-left, 0px)); gap: 10px; } .brand { font-size: 23px; }
+    .stats { font-size: 8.5px; max-width: 52vw; }
+    .top-link { display: none; }
+    .bar { padding: 8px 9px 9px; gap: 6px; }
+    .group > button { padding: 6px 7px; font-size: 10.5px; }
+    .bar .chip { padding: 6px 8px; font-size: 10px; }
+    input[type=range] { width: 70px; }
+    .quest { top: 64px; left: 12px; width: min(254px, calc(100vw - 24px)); padding: 9px 11px 10px; }
+    .quest-title { font-size: 14.5px; }
+    .vitals { left: 12px; bottom: calc(var(--bar-h) + 10px); width: min(330px, calc(100vw - 24px)); gap: 6px; }
+    .health { padding: 7px 10px 8px; }
+    .slot { padding: 6px 6px; gap: 5px; } .slot svg { width: 15px; height: 15px; } .slot .nm { font-size: 9.5px; }
+    .prompt { bottom: calc(var(--bar-h) + 112px); max-width: calc(100vw - 24px); font-size: 10.5px; white-space: normal; text-align: left; }
+    .subtitle { bottom: calc(var(--bar-h) + 158px); padding: 9px 11px 10px; } .subtitle-text { font-size: 12px; }
+    .toast { top: 58px; font-size: 10.5px; }
+    .settings { right: max(8px, env(safe-area-inset-right, 0px)); bottom: calc(var(--bar-h) + 10px); width: min(328px, calc(100vw - 16px)); }
+  }
+  /* ── Battle-royale controls: touch joystick, action buttons & person-view switch ─────── */
+  .bar-toggle { display: none; }
+  body[data-touch="on"] .bar-toggle { display: inline-flex; align-items: center; margin-left: auto; order: 99; position: sticky; right: 0; }
+  body[data-touch="on"] .bar { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x; padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(9px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
+  body[data-touch="on"] .bar::-webkit-scrollbar { display: none; }
+  body[data-touch="on"] .bar > * { flex: 0 0 auto; }
+  body[data-touch="on"]:not(.bar-open) .bar > :not(#modes):not(#barToggle) { display: none; }
+  body[data-touch="on"] .bar .group > button, body[data-touch="on"] .bar .chip { padding: 8px 10px; min-height: 34px; }
+  body[data-touch="on"] .slot kbd { display: none; }
+  body[data-touch="on"] .slot { touch-action: manipulation; }
+  body[data-touch="on"] input[type=range] { touch-action: none; }
+  .touch-ui { display: none; }
+  body[data-touch="on"][data-mode="walk"] .touch-ui { display: block; }
+  body[data-touch="on"] .hint { display: none; }
+  body[data-touch="on"] .prompt { pointer-events: auto; cursor: pointer; padding: 9px 14px; }
+  body[data-touch="on"] .prompt kbd { display: none; }
+  body[data-touch="on"] .slot { pointer-events: auto; cursor: pointer; }
+  .joy { position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: calc(var(--bar-h) + 20px + env(safe-area-inset-bottom, 0px)); width: 128px; height: 128px; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, .30); background: radial-gradient(circle at 50% 50%, rgba(10, 10, 10, .18), rgba(10, 10, 10, .56) 72%);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .35), 0 10px 26px rgba(0, 0, 0, .32); pointer-events: auto; touch-action: none; z-index: 33;
+    display: grid; place-items: center; user-select: none; -webkit-user-select: none; }
+  .joy::before { content: ''; position: absolute; inset: 18px; border-radius: 50%; border: 1px dashed rgba(255, 255, 255, .18); pointer-events: none; }
+  .joy.active { border-color: rgba(255, 255, 255, .55); }
+  .joy.sprint { border-color: var(--red); box-shadow: inset 0 0 0 1px rgba(220, 31, 58, .35), 0 0 0 5px rgba(220, 31, 58, .16), 0 10px 26px rgba(0, 0, 0, .32); }
+  .joy-knob { width: 52px; height: 52px; border-radius: 50%; background: rgba(242, 239, 233, .20); border: 1px solid rgba(255, 255, 255, .58);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .35), 0 4px 12px rgba(0, 0, 0, .35); pointer-events: none; will-change: transform; }
+  .joy.active .joy-knob { background: rgba(242, 239, 233, .34); }
+  .joy.sprint .joy-knob { background: rgba(220, 31, 58, .82); border-color: #ffd9cf; }
+  .joy-label { position: absolute; left: 50%; bottom: -17px; transform: translateX(-50%); white-space: nowrap; font: 500 7.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); text-shadow: 0 1px 5px #000; pointer-events: none; }
+  .tbtn { position: fixed; z-index: 35; display: grid; place-items: center; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .34);
+    background: rgba(10, 10, 10, .60); color: var(--ink); font: 600 8.5px/1.1 var(--mono); letter-spacing: .07em; text-transform: uppercase; text-align: center;
+    touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, .34);
+    transition: background .12s, border-color .12s, transform .08s, opacity .15s; }
+  .tbtn:active { transform: scale(.95); }
+  .tbtn.on { background: rgba(220, 31, 58, .88); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .tbtn-fire { --sz: 86px; right: max(18px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 24px + env(safe-area-inset-bottom, 0px));
+    width: var(--sz); height: var(--sz); background: rgba(220, 31, 58, .88); border-color: rgba(255, 255, 255, .58); color: #0a0a0a; font: 700 11px/1 var(--mono); letter-spacing: .12em;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .42); }
+  .tbtn-fire.on, .tbtn-fire:active { background: var(--red-hot); }
+  .tbtn-jump { --sz: 60px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 96px); bottom: calc(var(--bar-h) + 54px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-crouch { --sz: 54px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 100px); bottom: calc(var(--bar-h) + 122px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-aim { --sz: 58px; width: var(--sz); height: var(--sz); right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 120px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-view { --sz: 48px; width: var(--sz); height: var(--sz); right: max(29px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 186px + env(safe-area-inset-bottom, 0px)); font-size: 10px; }
+  .tbtn-view.alt { background: rgba(220, 31, 58, .82); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .tbtn-use { --sz: 58px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 100px); bottom: calc(var(--bar-h) + 184px + env(safe-area-inset-bottom, 0px)); opacity: .42; }
+  .tbtn-use.ready { opacity: 1; background: rgba(220, 31, 58, .86); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .tbtn-item { --sz: 46px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 172px); bottom: calc(var(--bar-h) + 20px + env(safe-area-inset-bottom, 0px)); font-size: 8px; }
+  body[data-touch="on"] .vitals { top: 164px; bottom: auto; left: 12px; width: min(236px, 60vw); }
+  body[data-touch="on"] .quest { width: min(252px, calc(100vw - 24px)); }
+  body[data-touch="on"] .prompt { top: 250px; bottom: auto; }
+  body[data-touch="on"] .subtitle { top: 294px; bottom: auto; width: min(340px, calc(100vw - 24px)); }
+  body[data-touch="on"] .toast { top: 294px; max-width: calc(100vw - 24px); }
+  body[data-touch="on"] .stats { font-size: 8px; max-width: 46vw; line-height: 1.45; }
+  @media (orientation: landscape) {
+    body[data-touch="on"] .quest { top: 56px; left: 12px; width: min(224px, 30vw); padding: 8px 10px 9px; }
+    body[data-touch="on"] .quest-title { font-size: 13px; }
+    body[data-touch="on"] .vitals { top: 58px; left: 50%; transform: translateX(-50%); width: min(206px, 30vw); gap: 5px; }
+    body[data-touch="on"] .health { padding: 6px 9px 7px; }
+    body[data-touch="on"] .slot { padding: 5px 5px; gap: 4px; } body[data-touch="on"] .slot .nm { display: none; }
+    body[data-touch="on"] .prompt { top: auto; bottom: calc(var(--bar-h) + 18px); max-width: min(320px, 36vw); }
+    body[data-touch="on"] .subtitle { top: auto; bottom: calc(var(--bar-h) + 62px); width: min(360px, 40vw); padding: 9px 11px 10px; }
+    body[data-touch="on"] .subtitle-text { font-size: 11.5px; }
+    body[data-touch="on"] .stats { display: none; }
+    body[data-touch="on"] .joy { width: 112px; height: 112px; bottom: calc(var(--bar-h) + 14px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .joy-knob { width: 46px; height: 46px; }
+    body[data-touch="on"] .tbtn-fire { --sz: 76px; bottom: calc(var(--bar-h) + 16px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-jump { --sz: 54px; right: calc(max(18px, env(safe-area-inset-right)) + 86px); bottom: calc(var(--bar-h) + 38px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-crouch { --sz: 48px; right: calc(max(18px, env(safe-area-inset-right)) + 90px); bottom: calc(var(--bar-h) + 98px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-aim { --sz: 52px; right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 98px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-view { --sz: 44px; right: max(28px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 156px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-use { --sz: 52px; right: calc(max(18px, env(safe-area-inset-right)) + 90px); bottom: calc(var(--bar-h) + 152px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-item { --sz: 42px; right: calc(max(18px, env(safe-area-inset-right)) + 152px); bottom: calc(var(--bar-h) + 14px + env(safe-area-inset-bottom, 0px)); }
+  }
+  @media (orientation: portrait) and (max-height: 700px) {
+    body[data-touch="on"] .vitals { top: 162px; width: min(206px, 56vw); }
+    body[data-touch="on"] .prompt { top: 246px; }
+    body[data-touch="on"] .subtitle, body[data-touch="on"] .toast { top: 288px; }
+  }
+  body[data-touch="on"] #viewBtn { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    .float-text.run { opacity: 1 !important; transform: translate(-50%, -110%) !important; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="loading" id="loading">
+  <div class="loading-box"><div class="ring"></div><h1>VESPERA</h1><p id="loadingText">Growing the world in Blood…</p></div>
+</div>
+<div class="hud">
+  <div class="top">
+    <div class="brand">VESPERA<small>REALMS · <span id="worldName">ALPINE DAWN</span></small></div>
+    <a class="top-link" href="./index.html">← SITE</a>
+    <div class="stats" id="stats"></div>
+  </div>
+  <div class="bar">
+    <div class="group" id="presets" aria-label="World presets"></div>
+    <div class="group" id="modes" aria-label="Camera modes">
+      <button data-mode="cine" class="on" type="button">Cinematic</button>
+      <button data-mode="walk" type="button">Walk</button>
+      <button data-mode="fly" type="button">Fly</button>
+    </div>
+    <div class="group"><label for="time">Time</label><input id="time" type="range" min="4" max="21" step="0.1" value="7.2"></div>
+    <div class="group"><label>Seed</label><button id="reseed" type="button">New world</button></div>
+    <button class="chip" id="settingsBtn" type="button" aria-expanded="false" aria-controls="settingsPanel" aria-pressed="false">Sound</button>
+    <button class="chip" id="viewBtn" type="button" aria-pressed="true">View 3P</button>
+    <button class="chip" id="controlsBtn" type="button" aria-expanded="false" aria-controls="controlsPanel">Controls</button>
+    <button class="chip" id="wardrobeBtn" type="button" aria-expanded="false" aria-controls="wardrobePanel">Wardrobe</button>
+    <button class="chip bar-toggle" id="barToggle" type="button" aria-expanded="true">Done</button>
+  </div>
+  <div class="hint" id="hint">Click to capture mouse · Esc releases</div>
+
+  <div class="game-hud" id="gameHud">
+    <div class="kill-flash" id="killFlash" aria-hidden="true"></div>
+    <div class="nameplates" id="nameplates" aria-hidden="true"></div>
+    <div class="mob-bars" id="mobBars" aria-hidden="true"></div>
+    <div class="float-layer" id="floatLayer" aria-hidden="true"></div>
+    <div class="quest" id="questBox">
+      <div class="quest-kicker" id="questKicker">Village bounty</div>
+      <div class="quest-title" id="questTitle">Gather marsh herbs</div>
+      <div class="quest-line"><b id="questProgress">0 / 3</b><span class="quest-dot"></span><span id="questReward">Reward · Tonic</span></div>
+      <div class="quest-bar"><i id="questBar"></i></div>
+    </div>
+    <div class="vitals">
+      <div class="health">
+        <div class="health-label"><span>Vitality</span><b id="hpText">100 / 100</b></div>
+        <div class="health-bar"><i id="hpBar"></i></div>
+      </div>
+      <div class="slots" id="slots">
+        <div class="slot on" data-slot="0"><kbd>1</kbd><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19c1.2-8 5.9-12.8 14-14-1 8.2-5.2 13-12.4 14.2M5 19c2.8-4.9 6.1-8.2 10.4-10.2" fill="none" stroke="#dc1f3a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nm">Herb</span><b class="ct" id="ct0">0</b></div>
+        <div class="slot" data-slot="1"><kbd>2</kbd><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 4h5M10.5 4v5.2L6 17.4A2 2 0 0 0 7.8 20.4h8.4A2 2 0 0 0 18 17.4l-4.5-8.2V4M8.1 14.7h7.8" fill="none" stroke="#e0a34a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nm">Tonic</span><b class="ct" id="ct1">0</b></div>
+        <div class="slot" data-slot="2"><kbd>3</kbd><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c3.1 3.6 5.4 6.4 5.4 9.4a5.4 5.4 0 0 1-10.8 0c0-2 1.1-4 2.7-6.1.7 1.4 1.4 2.2 2.1 2.6.2-2.1.3-4.2.6-5.9Z" fill="none" stroke="#f23652" stroke-width="1.7" stroke-linejoin="round"/></svg><span class="nm">Ember</span><b class="ct" id="ct2">0</b></div>
+      </div>
+    </div>
+    <div class="crosshair" id="crosshair"></div>
+    <div class="hitmark" id="hitmark"></div>
+    <div class="subtitle" id="subtitle" role="status" aria-live="polite" aria-atomic="true"><div class="subtitle-speaker" id="subtitleSpeaker"></div><div class="subtitle-text" id="subtitleText"></div></div>
+    <div class="prompt" id="prompt"><kbd>E</kbd><span id="promptText"></span></div>
+    <div class="toast" id="toast"></div>
+    <div class="hurt" id="hurt"></div>
+    <svg class="slash" id="slash" viewBox="0 0 200 200" aria-hidden="true"><path d="M24 148 C66 72 128 34 177 39 C160 92 119 146 42 165 C82 149 122 113 140 70" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg>
+    <div class="death" id="death"><div class="death-card"><small>THE VILLAGE KEEPS WATCH</small><h2>You fell</h2><p id="deathText">Returning to the plaza…</p></div></div>
+    <div class="touch-ui" id="touchUi" role="group" aria-label="Touch controls">
+      <div class="joy" id="joy" aria-label="Move joystick"><div class="joy-knob" id="joyKnob"></div><span class="joy-label">Move · edge sprints</span></div>
+      <button class="tbtn tbtn-fire" id="btnFire" type="button" aria-label="Fire or attack">Fire</button>
+      <button class="tbtn tbtn-jump" id="btnJump" type="button" aria-label="Jump">Jump</button>
+      <button class="tbtn tbtn-crouch" id="btnCrouch" type="button" aria-label="Crouch" aria-pressed="false">Crouch</button>
+      <button class="tbtn tbtn-aim" id="btnAim" type="button" aria-label="Aim" aria-pressed="false">Aim</button>
+      <button class="tbtn tbtn-use" id="btnUse" type="button" aria-label="Interact">Use</button>
+      <button class="tbtn tbtn-item" id="btnItem" type="button" aria-label="Use selected item">Item</button>
+      <button class="tbtn tbtn-view" id="btnView" type="button" aria-label="Switch to first person view">1P</button>
+    </div>
+  </div>
+
+  <aside class="settings" id="settingsPanel" hidden aria-label="Sound and accessibility settings">
+    <div class="settings-head"><b>Sound &amp; accessibility</b><button id="settingsClose" type="button">Close</button></div>
+    <label class="set-row"><span>Master</span><input id="setMaster" type="range" min="0" max="1" step="0.01" value="0.85"><output id="outMaster">85%</output></label>
+    <label class="set-row"><span>Effects</span><input id="setSfx" type="range" min="0" max="1" step="0.01" value="0.9"><output id="outSfx">90%</output></label>
+    <label class="set-row"><span>Ambience</span><input id="setAmbience" type="range" min="0" max="1" step="0.01" value="0.55"><output id="outAmbience">55%</output></label>
+    <label class="set-row"><span>Music</span><input id="setMusic" type="range" min="0" max="1" step="0.01" value="0.5"><output id="outMusic">50%</output></label>
+    <label class="set-row"><span>Voices</span><input id="setVoice" type="range" min="0" max="1" step="0.01" value="0.9"><output id="outVoice">90%</output></label>
+    <label class="set-check"><input id="setSubtitles" type="checkbox" checked> Subtitles for villager dialogue</label>
+    <label class="set-check"><input id="setMuted" type="checkbox"> Mute all sound (M)</label>
+    <p class="settings-note">Every effect, ambience loop and villager voice is synthesised in Blood — no audio files to download. Sound starts after your first click or key press.</p>
+  </aside>
+
+  <aside class="settings wardrobe" id="wardrobePanel" hidden aria-label="Wardrobe and blade skins">
+    <div class="settings-head"><b>Wardrobe</b><button id="wardrobeClose" type="button">Close</button></div>
+    <div class="skin-grid" role="group" aria-label="Outfit and blade skins">
+      <button class="skin-card on" type="button" data-skin="0" aria-pressed="true"><span class="swatches"><i style="background:#1f4a2d"></i><i style="background:#7a5233"></i><i style="background:#a8b0b8"></i></span><b>Wayfarer</b><small>Oak &amp; steel</small></button>
+      <button class="skin-card" type="button" data-skin="1" aria-pressed="false"><span class="swatches"><i style="background:#242126"></i><i style="background:#8c2a2a"></i><i style="background:#ff5a3c"></i></span><b>Ember Warden</b><small>Cinder edge</small></button>
+      <button class="skin-card" type="button" data-skin="2" aria-pressed="false"><span class="swatches"><i style="background:#3c5878"></i><i style="background:#aebfd0"></i><i style="background:#88d4ff"></i></span><b>Frostwatch</b><small>Rimeguard</small></button>
+      <button class="skin-card" type="button" data-skin="3" aria-pressed="false"><span class="swatches"><i style="background:#6e1e2a"></i><i style="background:#d9c49c"></i><i style="background:#f2c86a"></i></span><b>Gilded Hall</b><small>Sunsteel</small></button>
+    </div>
+    <p class="wardrobe-note">Original outfits and blade skins: in first person they swap the sleeve, leather, metal and glowing rune inlay; in third person they style your character's outfit and tint (Wayfarer, Ember Warden, Frostwatch, Gilded Hall). The slash trail follows. Selection is saved locally.</p>
+  </aside>
+
+  <aside class="settings controls" id="controlsPanel" hidden aria-label="Controls and key mappings">
+    <div class="settings-head"><b>Controls &amp; mappings</b><button id="controlsClose" type="button">Close</button></div>
+    <div class="map-desktop">
+      <h4>Desktop · Walk mode</h4>
+      <dl class="map-list">
+        <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows</dt><dd>Move (hold <kbd>Shift</kbd> to sprint)</dd>
+        <dt>Mouse</dt><dd>Look · click the world to capture the pointer, <kbd>Esc</kbd> releases; click-drag also looks</dd>
+        <dt>Left click</dt><dd>Fire / swing — hold to keep swinging</dd>
+        <dt>Right click</dt><dd>Hold to aim (tighter camera, slower look)</dd>
+        <dt><kbd>Space</kbd></dt><dd>Jump</dd>
+        <dt><kbd>C</kbd></dt><dd>Crouch toggle (jump stands back up)</dd>
+        <dt><kbd>F</kbd> / <kbd>E</kbd></dt><dd>Talk or use the highlighted target</dd>
+        <dt><kbd>R</kbd></dt><dd>Use the selected bag item</dd>
+        <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Q</kbd> / wheel</dt><dd>Select Herb · Tonic · Ember slot</dd>
+        <dt><kbd>V</kbd></dt><dd>Switch first-person ↔ third-person view</dd>
+        <dt><kbd>M</kbd></dt><dd>Mute / unmute sound</dd>
+      </dl>
+      <h4>Fly mode</h4>
+      <dl class="map-list">
+        <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + mouse</dt><dd>Fly · <kbd>Space</kbd> up · <kbd>Ctrl</kbd>/<kbd>C</kbd> down · <kbd>Shift</kbd> fast</dd>
+      </dl>
+    </div>
+    <div class="map-touch">
+      <h4>Touch · Walk mode</h4>
+      <dl class="map-list">
+        <dt>Joystick (left)</dt><dd>Move · push to the edge to sprint</dd>
+        <dt>Drag the world</dt><dd>Look around</dd>
+        <dt>Fire</dt><dd>Swing — hold to keep swinging</dd>
+        <dt>Aim</dt><dd>Toggle aim (tighter camera, slower look)</dd>
+        <dt>Jump</dt><dd>Jump</dd>
+        <dt>Crouch</dt><dd>Toggle crouch (jump stands back up)</dd>
+        <dt>Use</dt><dd>Talk or use the highlighted target (title prompt is tappable too)</dd>
+        <dt>Item</dt><dd>Use the selected bag item</dd>
+        <dt>Slots</dt><dd>Tap Herb · Tonic · Ember to select</dd>
+        <dt>1P / 3P</dt><dd>Switch first-person ↔ third-person view</dd>
+      </dl>
+      <h4>Menu</h4>
+      <dl class="map-list">
+        <dt>Menu</dt><dd>Show worlds, camera mode, time, seed, sound and wardrobe controls</dd>
+      </dl>
+    </div>
+  </aside>
+</div>
+<script type="module" src="./renderer.js"></script>
+</body>
+</html>

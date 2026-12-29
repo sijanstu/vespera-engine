@@ -40,7 +40,7 @@ node --check retina/renderer.js</code></pre></div>
 <h2 id="checklist">Pull request checklist</h2>
 <ul>
   <li><code>make dev-check</code> passes (check, WASM build, 51 tests, 0 lint findings).</li>
-  <li>JS syntax checks pass and the browser console stays clean for textured, <code>?notex=1</code>, <code>?noaudio</code>, <code>?nomodels=1</code> + default skinned characters, 1P/3P view switching, touch controls (<code>?touch=1</code>), crouch/aim/fire, a villager wave/talk gesture, a Wardrobe skin switch and a combat/FX path on desktop and mobile widths.</li>
+  <li>JS syntax checks pass and the browser console stays clean for <code>play.html</code> (lobby → Enter the realm → First steps → pause) and <code>demo.html</code>, textured, <code>?notex=1</code>, <code>?noaudio</code>, <code>?nomodels=1</code> + default skinned characters, <code>?q=low|med|high</code>, 1P/3P view switching, touch controls (<code>?touch=1</code>, landscape 844×390 and 667×375 plus portrait rotate gate), crouch/aim/fire, a villager wave/talk gesture, a Wardrobe skin switch and a combat/FX path.</li>
   <li>No regressions in all five presets; measured performance stays 60+ fps at 100% res with one foreground tab (<code>?res=1&amp;gpu=1</code>).</li>
   <li>Visual changes include before/after screenshots; docs and credits are updated.</li>
   <li>No secrets, no paid assets, no AI attribution trailers in commits.</li>

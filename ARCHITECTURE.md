@@ -126,6 +126,18 @@ Why two cores:
   nameplates, damaged/near slime health bars, pooled floating damage/heal/loot text and a kill flash. `layoutHud()`
   writes the measured bar height to `--bar-h` whenever the hint or wrap changes, so overlays clear the control bar on
   mobile. Gameplay HUD shows only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **Game vs showcase front ends**: `retina/play.html` (`body[data-experience="game"]`) is the actual game: live lobby
+  with realm picker/New seed, `Enter the realm` → Walk with The First Steps tutorial, compact game HUD and a pause menu
+  (`#pauseMenu`, `Esc` or pointer-lock loss). State lives in `inLobby` / `paused` / `tutorialActive`; `GAME_UI` gates
+  game-only wiring (`wireGameUI`, `setMode`, `enterGame`, `returnToLobby`, `chooseRealm`, `updateLobbyUI`).
+  `retina/demo.html` keeps the original showcase HUD (bar/presets/modes/fly/time) for demos and tests; both pages load
+  the same `renderer.js`. Portrait touch in game mode is blocked by `#rotateGate`; the game pad is landscape-first.
+- **Quality tiers**: `QUALITY`/`QCFG` select `high` (desktop: 2048 shadow, reflection, SSAO, 2-mip bloom, DPR cap 1.75),
+  `med` or `low` (touch/iOS default: 1024 shadow, no planar reflection or SSAO, single-mip bloom, DPR cap 1.5, smaller
+  prop/NPC distances, adaptive internal `resScale` floor 0.50 / ceiling 0.85). Override with `?q=`. `HDR_OK` falls back
+  to RGBA8 targets when neither float color-buffer extension exists. `resize()` handles `resize`, `orientationchange`
+  and `visualViewport` changes; iOS Safari needs the viewport-fit/viewport meta, `100dvh`, safe-area padding and
+  `touchmove`/gesture guards in both pages.
 - **Battle-royale controls & 1P/3P view**: Walk mode defaults to a third-person shoulder camera (`resolveTppCamera`
   marches from the player pivot to the desired shoulder position against terrain/colliders; colliders store absolute
   world `top` now, which also fixes fly-camera wall clipping). `viewMode` persists in `localStorage`

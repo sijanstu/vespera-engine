@@ -143,6 +143,11 @@ Renderer visibility stack (keep these when adding geometry):
   in the instanced procedural bucket. Row 0 is reserved for the third-person player avatar (`PLAYER_LOOKS` mapped from
   the Wardrobe skin). `?nomodels=1` must keep the procedural cast; never touch the cached static shadow
   map for characters. `VESPERA.models()` exposes loaded rows for browser checks.
+- Front ends & quality: `play.html` (`data-experience="game"`) is the actual game (lobby, First steps tutorial, compact
+  HUD, pause menu, landscape-only touch); `demo.html` is the showcase bar HUD used for demos/regression checks. Both
+  share `renderer.js`; keep `window.VESPERA.experience()` returning `game`/`demo`, and keep demo IDs working. `QCFG`
+  tiers (`?q=high|med|low|auto`; touch/iOS default `low`) control shadow size, reflection/AO/bloom, draw distances,
+  DPR cap and adaptive resolution. Never hard-code DPR 1.75 or SHADOW_SIZE again; always go through `QCFG`.
 - Controls & person views: Walk defaults to `viewMode = 'tpp'` (third-person shoulder camera `resolveTppCamera`, wall/
   terrain collision; viewmodel only drawn when `effectiveView() === 'fpp'`). `viewMode` persists in
   `localStorage` `vespera.view.v1`; `V`, `#viewBtn`, `#btnView` toggle it. Desktop mapping: WASD, mouse look

@@ -11,6 +11,13 @@ const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
 if (!gl) { document.getElementById('loadingText').textContent = 'WebGL2 is not available in this browser.'; throw new Error('no webgl2'); }
 const multDrawExt = gl.getExtension('WEBGL_multi_draw');
+// Half-float render targets power the HDR scene, bloom and planar reflection. iOS Safari exposes
+// EXT_color_buffer_float on recent versions and EXT_color_buffer_half_float on older ones; if
+// neither is available we transparently fall back to 8-bit targets instead of failing FBO checks.
+const HDR_OK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+// Two front ends share this engine: play.html is the full game (lobby, first steps, clean HUD)
+// and demo.html is the original showcase HUD used for demos and regression tests.
+const GAME_UI = document.body.dataset.experience === 'game';
 // Optional CC0 texture pack (Poly Haven). Procedural shading remains the fallback.
 let texPack = null;
 function makeFallbackArray(r, g, b, a) {
@@ -4237,7 +4244,26 @@ function buildFxVAOs(instances, count) {
 // ---------------------------------------------------------------------------------------------
 // Render targets
 // ---------------------------------------------------------------------------------------------
-const SHADOW_SIZE = 2048;
+// Quality tiers. Touch devices and iPhones default to the "low" tier (lighter post chain,
+// 1024 shadow map, no planar reflection, capped backing store + adaptive resolution); desktops
+// default to "high". Override with ?q=high|med|low|auto.
+const QUALITY = (() => {
+  const q = (new URLSearchParams(location.search).get('q') || '').toLowerCase();
+  if (q === 'low' || q === 'med' || q === 'high') return q;
+  const ua = navigator.userAgent || '';
+  const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const coarse = !!(window.matchMedia && (matchMedia('(pointer: coarse)').matches || (matchMedia('(hover: none)').matches && navigator.maxTouchPoints > 0)));
+  return ios || coarse ? 'low' : 'high';
+})();
+const QCFG = {
+  high: { dprCap: 1.75, resStart: 1.0, resCeil: 1.0, resFloor: 0.75, shadow: 2048, reflection: true, ao: true, bloom2: true, maxDistMul: 1.0, lowDistMul: 1.0, npcDist: 70, shadowReach: 170, label: 'high' },
+  med: { dprCap: 1.5, resStart: 0.9, resCeil: 1.0, resFloor: 0.65, shadow: 1024, reflection: true, ao: true, bloom2: true, maxDistMul: 0.85, lowDistMul: 0.8, npcDist: 55, shadowReach: 140, label: 'med' },
+  low: { dprCap: 1.5, resStart: 0.72, resCeil: 0.85, resFloor: 0.5, shadow: 1024, reflection: false, ao: false, bloom2: false, maxDistMul: 0.65, lowDistMul: 0.55, npcDist: 42, shadowReach: 120, label: 'low' },
+}[QUALITY];
+const SHADOW_SIZE = QCFG.shadow;
+// 1×1 white sampler bound in place of the SSAO texture on the low tier (AO multiplies by 1.0).
+const aoWhiteTex = texture2D(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
 const shadowTex = texture2D(SHADOW_SIZE, SHADOW_SIZE, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
 const shadowFBO = framebuffer(null, shadowTex);
 gl.bindTexture(gl.TEXTURE_2D, shadowTex);
@@ -4261,13 +4287,16 @@ function ensureTargets(w, h) {
     gl.deleteFramebuffer(renderTargets.blurAFBO); gl.deleteFramebuffer(renderTargets.blurBFBO);
     gl.deleteFramebuffer(renderTargets.blur2AFBO); gl.deleteFramebuffer(renderTargets.blur2BFBO);
   }
-  const sceneColor = texture2D(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+  const hdrI = HDR_OK ? gl.RGBA16F : gl.RGBA8;
+  const hdrT = HDR_OK ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+  const sceneColor = texture2D(w, h, hdrI, gl.RGBA, hdrT);
   const sceneDepth = texture2D(w, h, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const sceneFBO = framebuffer(sceneColor, sceneDepth);
   const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
   const qw = Math.max(1, w >> 2), qh = Math.max(1, h >> 2);
-  const reflTex = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-  const reflDepth = texture2D(qw, qh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+  const rw = QCFG.reflection ? qw : 1, rh = QCFG.reflection ? qh : 1;
+  const reflTex = texture2D(rw, rh, hdrI, gl.RGBA, hdrT);
+  const reflDepth = texture2D(rw, rh, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
   const reflFBO = framebuffer(reflTex, reflDepth);
   const ldrTex = texture2D(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const ldrFBO = framebuffer(ldrTex, null);
@@ -4275,10 +4304,11 @@ function ensureTargets(w, h) {
   const aoB = texture2D(hw, hh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const aoAFBO = framebuffer(aoA, null);
   const aoBFBO = framebuffer(aoB, null);
-  const bloomA = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-  const bloomB = texture2D(hw, hh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-  const bloom2A = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-  const bloom2B = texture2D(qw, qh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+  const bloomA = texture2D(hw, hh, hdrI, gl.RGBA, hdrT);
+  const bloomB = texture2D(hw, hh, hdrI, gl.RGBA, hdrT);
+  const bw2 = QCFG.bloom2 ? qw : 1, bh2 = QCFG.bloom2 ? qh : 1;
+  const bloom2A = texture2D(bw2, bh2, hdrI, gl.RGBA, hdrT);
+  const bloom2B = texture2D(bw2, bh2, hdrI, gl.RGBA, hdrT);
   const brightFBO = framebuffer(bloomA, null);
   const blurAFBO = framebuffer(bloomA, null);
   const blurBFBO = framebuffer(bloomB, null);
@@ -4377,10 +4407,11 @@ function applyLook(dx, dy, touch = false) {
   cam.yaw -= dx * sens;
   const lim = effectiveView() === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
   cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch - dy * sens));
+  if (dx || dy) TUTORIAL_FLAGS.look = true;
 }
 function readMoveInput() {
-  let fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
-  let strafe = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  let fwd = ((keys.KeyW || keys.ArrowUp) ? 1 : 0) - ((keys.KeyS || keys.ArrowDown) ? 1 : 0);
+  let strafe = ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
   if (moveJoy.active) { strafe += moveJoy.x; fwd -= moveJoy.y; }
   const len = Math.hypot(fwd, strafe);
   if (len > 1) { fwd /= len; strafe /= len; }
@@ -4410,7 +4441,16 @@ function syncViewUI() {
     vb.setAttribute('aria-pressed', eff === 'tpp' ? 'true' : 'false');
   }
   const tv = document.getElementById('btnView');
-  if (tv) { tv.textContent = cur; tv.classList.toggle('on', eff === 'tpp'); }
+  if (tv) {
+    // Action label: shows the view the tap switches TO (3P default → button reads 1P).
+    const target = eff === 'tpp' ? '1P' : '3P';
+    tv.textContent = target;
+    tv.setAttribute('aria-label', eff === 'tpp' ? 'Switch to first person view' : 'Switch to third person view');
+    tv.title = eff === 'tpp' ? 'Switch to first person' : 'Switch to third person';
+    tv.classList.toggle('alt', eff === 'fpp');
+  }
+  const pv = document.getElementById('pauseViewBtn');
+  if (pv) pv.textContent = 'View · ' + cur;
 }
 function toggleView() {
   if (!charPack && document.body.dataset.models === 'off') {
@@ -4441,13 +4481,34 @@ function updateHintText() {
   if (!hintEl) return;
   if (cam.mode === 'cine') hintEl.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
   else if (cam.mode === 'walk') {
-    hintEl.textContent = IS_TOUCH ? '' : `${pointerLocked ? 'Mouse look active' : 'Click world or drag to look'} · WASD move · LMB fire · RMB aim · Space jump · Shift sprint · C crouch · V view · F/E interact · R item · 1–3/Q slots · Esc release`;
+    hintEl.textContent = IS_TOUCH ? '' : `${pointerLocked ? 'Mouse look active' : 'Click or drag to look'} · WASD move · LMB fire · RMB aim · V view · Esc release`;
   } else hintEl.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
 }
 // First-open scenic landing (Alpine Dawn main village at late morning). Ends on any mode/preset/reseed interaction.
 let landing = true;
 let landingT = 0;
 const LANDING_HOUR = 10.4;
+
+// ── Actual game state: lobby, pause and the guided first steps ────────────────────────────────
+let inLobby = GAME_UI;
+let paused = false;
+let pauseOpenedAt = 0;
+let panelClosedAt = 0;
+const TUTORIAL_KEY = 'vespera.tutorial.v1';
+const TUTORIAL_STEPS = [
+  { key: 'move', title: 'Move', touch: 'Push the left joystick to walk', desktop: 'W A S D or the arrow keys' },
+  { key: 'look', title: 'Look around', touch: 'Drag the world to turn the camera', desktop: 'Move the mouse — click the world to capture it' },
+  { key: 'sprint', title: 'Sprint', touch: 'Push the joystick all the way to the edge', desktop: 'Hold Shift while moving' },
+  { key: 'jump', title: 'Jump', touch: 'Tap Jump', desktop: 'Press Space' },
+  { key: 'fire', title: 'Strike', touch: 'Tap Fire — hold it to keep swinging', desktop: 'Left click — hold it to keep swinging' },
+  { key: 'aim', title: 'Aim', touch: 'Tap Aim to tighten the camera', desktop: 'Hold right click to aim' },
+  { key: 'use', title: 'Interact', touch: 'Tap Use near a villager or the glowing prompt', desktop: 'Press F or E near a villager or target' },
+];
+const TUTORIAL_FLAGS = { move: false, look: false, sprint: false, jump: false, fire: false, aim: false, use: false };
+let tutorialDone = false;
+try { tutorialDone = localStorage.getItem(TUTORIAL_KEY) === 'done'; } catch (_) { /* ignore */ }
+let tutorialActive = false, tutorialIdx = 0, tutorialLastCheck = 0;
+const PRESET_TAGS = ['Alpine village at first light', 'Sun-baked dunes and bazaar', 'Tidal coves and sea cliffs', 'Frozen keep under snow peaks', 'Mist-wrapped swamp shrine'];
 
 function terrainAt(x, z) {
   return sampleHeight(world.heights, x, z, world.info[0]);
@@ -4574,10 +4635,13 @@ function occludedProp(x, topY, z, r, eye) {
   return hMin * 0.92 - 0.02 > tanTop;
 }
 
+function releasePointerLock() {
+  if (document.pointerLockElement === canvas) { try { document.exitPointerLock?.(); } catch (_) { /* ignore */ } }
+}
 canvas.addEventListener('click', () => {
   if (IS_TOUCH) return;
   if (cam.mode !== 'cine' && !pointerLocked) {
-    try { canvas.requestPointerLock?.(); } catch (_) { /* drag look fallback */ }
+    try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
   }
 });
 document.addEventListener('pointerlockchange', () => {
@@ -4585,9 +4649,16 @@ document.addEventListener('pointerlockchange', () => {
   if (!pointerLocked) fireHeld = false;
   updateHintText();
 });
+document.addEventListener('pointerlockerror', () => {
+  // Drag-look fallback stays usable when the browser denies pointer lock.
+  pointerLocked = false;
+  updateHintText();
+});
 canvas.addEventListener('pointerdown', (e) => {
   if (cam.mode === 'cine') return;
   if (e.pointerType === 'mouse') {
+    // Clicking the world returns focus from HUD controls (so Space/keys act in the game again).
+    if (document.activeElement && document.activeElement.tagName === 'BUTTON') document.activeElement.blur();
     if (pointerLocked || e.button !== 0) return;
     lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: true });
   } else {
@@ -4611,9 +4682,53 @@ document.addEventListener('mousemove', (e) => {
   if (!pointerLocked) return;
   applyLook(e.movementX, e.movementY, false);
 });
-window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+function isTypingTarget(t) {
+  return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable));
+}
+function clearHeldInput() {
+  for (const k in keys) keys[k] = false;
+  fireHeld = false; aimMouse = false; jumpPulse = 0;
+  moveJoy.active = false; moveJoy.id = null; moveJoy.x = 0; moveJoy.y = 0; moveJoy.mag = 0;
+  lookPointers.clear();
+  const knob = document.getElementById('joyKnob');
+  if (knob) knob.style.transform = 'translate(0px, 0px)';
+  document.getElementById('joy')?.classList.remove('active', 'sprint');
+  document.getElementById('btnFire')?.classList.remove('on');
+  document.getElementById('btnJump')?.classList.remove('on');
+  syncAimUI();
+}
+window.addEventListener('keydown', (e) => {
+  if (isTypingTarget(e.target)) return;
+  // Space/Enter on a focused HUD button activates that button instead of jumping/firing.
+  if (e.target && e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return;
+  if (cam.mode !== 'cine' && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault();
+  keys[e.code] = true;
+});
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; fireHeld = false; aimMouse = false; syncAimUI(); });
+window.addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false;
+  fireHeld = false; aimMouse = false; jumpPulse = 0;
+  if (moveJoy.active) { clearHeldInput(); }
+  syncAimUI();
+});
+// iOS Safari: stop rubber-band scrolling, pinch-zoom and double-tap zoom while playing. HUD bar,
+// settings/controls panels and range sliders opt out so they can still be scrolled/dragged.
+document.addEventListener('touchmove', (e) => {
+  if (!e.cancelable) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.bar, .settings, input[type=range]')) return;
+  e.preventDefault();
+}, { passive: false });
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => { if (e.cancelable) e.preventDefault(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    clearHeldInput();
+    releasePointerLock();
+  } else {
+    last = performance.now(); fpsAcc = 0; fpsN = 0; simAcc = 0;
+  }
+});
 
 // Keep the camera above terrain/water and out of solid props. Fly mode treats the camera as a
 // sphere that slides around buildings, trunks and rocks and lands on roofs instead of clipping inside.
@@ -4675,26 +4790,48 @@ function pickWalkSpawn(sx, sz) {
     const r = resolveCollisions(sx + 4.0, sz + 0.4);
     return r;
   }
-  let fallback = null;
-  for (const rad of [4.6, 5.2, 4.0, 5.8]) {
-    for (let k = 0; k < 16; k++) {
-      const a = k * Math.PI * 2 / 16 + 0.3;
+  let fallback = null, fallbackScore = -1;
+  for (const rad of [6.4, 7.6, 5.4, 8.8, 4.8, 6.0]) {
+    for (let k = 0; k < 24; k++) {
+      const a = k * Math.PI * 2 / 24 + 0.2;
       const x = sx + Math.cos(a) * rad, z = sz + Math.sin(a) * rad;
       const r = resolveCollisions(x, z);
       if (Math.hypot(r[0] - x, r[1] - z) > 0.3) continue;
       if (Math.hypot(r[0] - sx, r[1] - sz) < 2.4) continue;
-      if (groundAt(r[0], r[1]) <= world.info[1] + 0.6) continue;
-      if (!fallback) fallback = r;
+      const gy0 = groundAt(r[0], r[1]);
+      if (gy0 <= world.info[1] + 0.6) continue;
+      // Player needs open space around them (not squeezed between a house and the well).
+      let open = 0;
+      for (let d = 0; d < 4; d++) {
+        const da = d * Math.PI * 0.5;
+        const px = r[0] + Math.cos(da) * 1.35, pz = r[1] + Math.sin(da) * 1.35;
+        if (!tppCameraBlocked([px, Math.max(gy0 + 1.0, groundAt(px, pz) + 1.0), pz], 0.3)) open++;
+      }
+      if (open < 3) continue;
       const yaw = Math.atan2(-(sx - r[0]), -(sz - r[1]));
-      const bx = Math.sin(yaw), bz = Math.cos(yaw);
+      const bx = Math.sin(yaw), bz = Math.cos(yaw);       // behind the player
+      const rx = Math.cos(yaw), rz = -Math.sin(yaw);      // shoulder direction
       let clear = true;
-      const gy = groundAt(r[0], r[1]) + 1.35;
-      for (let i = 1; i <= 8; i++) {
-        const t = 3.8 * i / 8;
+      const gy = gy0 + 1.35;
+      // Behind path for the TPP orbit camera.
+      for (let i = 1; i <= 9; i++) {
+        const t = 4.8 * i / 9;
         const px = r[0] + bx * t, pz = r[1] + bz * t;
         if (tppCameraBlocked([px, Math.max(gy, groundAt(px, pz) + 1.2), pz], 0.32)) { clear = false; break; }
       }
-      if (clear) return r;
+      // Right-shoulder offset at normal and aimed camera distances.
+      if (clear) {
+        for (const [bd, sh] of [[2.15, 0.70], [3.55, 0.56], [3.55, 1.15], [3.2, 2.0], [2.4, 2.6], [3.2, -1.4]]) {
+          const px = r[0] + bx * bd + rx * sh, pz = r[1] + bz * bd + rz * sh;
+          if (tppCameraBlocked([px, Math.max(gy, groundAt(px, pz) + 1.2), pz], 0.34)) { clear = false; break; }
+        }
+      }
+      if (!clear) {
+        const sc = open;
+        if (sc > fallbackScore) { fallbackScore = sc; fallback = r; }
+        continue;
+      }
+      return r;
     }
   }
   return fallback || resolveCollisions(sx + 4.0, sz + 0.4);
@@ -4802,8 +4939,11 @@ function updateCamera(dt) {
         // Shoulder camera: orbits the player, pulls in on aim and shortens against walls/terrain.
         const aim = isAiming();
         const pivot = [rx, ry + eyeH * 0.93 + 0.02, rz];
-        const dist = aim ? 2.15 : 3.55;
-        const shoulder = aim ? 0.70 : 0.56;
+        // Narrow portrait screens need a little extra distance so the avatar doesn't fill the view.
+        const aspect = canvas.width / Math.max(1, canvas.height);
+        const narrow = Math.min(1.35, Math.max(1, 0.95 / Math.max(0.45, aspect)));
+        const dist = (aim ? 2.15 : 3.55) * narrow;
+        const shoulder = (aim ? 0.70 : 0.56) * Math.min(1.15, narrow);
         const desired = [
           pivot[0] - fwd[0] * dist + right[0] * shoulder,
           pivot[1] - fwd[1] * dist + 0.10,
@@ -5144,12 +5284,12 @@ function render(time) {
         if (maxDist > 0 && d > maxDist) continue;
         const dCam = Math.hypot(x - cam.pos[0], z - cam.pos[2]);
         // Per-kind draw distance + sub-pixel culling: tiny or far filler props cost nothing.
-        if (meta.maxDist && dCam > meta.maxDist) continue;
-        if (reflPass && meta.maxDist && dCam > 150) continue;
+        if (meta.maxDist && dCam > meta.maxDist * QCFG.maxDistMul) continue;
+        if (reflPass && meta.maxDist && dCam > 150 * QCFG.maxDistMul) continue;
         if (dCam > 1 && (r * pxPerUnit) / dCam < 0.35) continue;
         // Horizon occlusion: trees/rocks/buildings hidden behind nearer ridges are skipped.
         if (!shadowPass && !reflPass && occMain && occludedProp(x, y + meta.top * sc, z, r, eye)) { statCulled++; continue; }
-        if (lo && d > meta.lowDist) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
+        if (lo && d > meta.lowDist * QCFG.lowDistMul) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
         else { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
       }
       if (hc > 0) {
@@ -5190,7 +5330,7 @@ function render(time) {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     drawTerrain(shadowVP, [shadowFocus[0], shadowFocus[1], shadowFocus[2]], true, false);
     // Shadow reach is the ±115 m light box around the focus; ignore casters outside it.
-    drawPropBuckets(shadowVP, shadowFocus, true, false, 170);
+    drawPropBuckets(shadowVP, shadowFocus, true, false, QCFG.shadowReach);
     gl.colorMask(true, true, true, true);
     gl.bindVertexArray(null);
     lastShadowVP = shadowVP.slice(); lastShadowSun = sunDir.slice(); shadowCached = true;
@@ -5217,7 +5357,7 @@ function render(time) {
 
   // Water + planar reflection only when the water plane is actually inside the view frustum.
   const showWater = !location.search.includes('nowater') && waterVisible(viewProj, info[1], size);
-  const reflUsed = showWater && !location.search.includes('noreflect');
+  const reflUsed = showWater && !location.search.includes('noreflect') && QCFG.reflection;
   if (reflUsed) drawReflection();
 
   // ---- 2. Scene pass --------------------------------------------------------------------
@@ -5408,7 +5548,7 @@ function render(time) {
   // ---- 2.5 SSAO pass + bilateral-ish blur at half res --------------------------------
   gl.disable(gl.DEPTH_TEST);
   gl.bindVertexArray(emptyVAO);
-  if (!location.search.includes('noao')) {
+  if (!location.search.includes('noao') && QCFG.ao) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.aoAFBO);
     gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
     gl.useProgram(progAO.p);
@@ -5451,10 +5591,12 @@ function render(time) {
   };
   blurPass(renderTargets.bloomA, renderTargets.blurBFBO, renderTargets.hw, renderTargets.hh, 1.2, 0);
   blurPass(renderTargets.bloomB, renderTargets.blurAFBO, renderTargets.hw, renderTargets.hh, 0, 1.2);
-  blurPass(renderTargets.bloomA, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 1.6, 0);
-  blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 1.6);
-  blurPass(renderTargets.bloom2B, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 2.4, 0);
-  blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 2.4);
+  if (QCFG.bloom2) {
+    blurPass(renderTargets.bloomA, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 1.6, 0);
+    blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 1.6);
+    blurPass(renderTargets.bloom2B, renderTargets.blur2AFBO, renderTargets.qw, renderTargets.qh, 2.4, 0);
+    blurPass(renderTargets.bloom2A, renderTargets.blur2BFBO, renderTargets.qw, renderTargets.qh, 0, 2.4);
+  }
 
   // ---- 4. Composite to canvas -----------------------------------------------------------
   const sunWorld = [cam.pos[0] + sunDir[0] * 1000, cam.pos[1] + sunDir[1] * 1000, cam.pos[2] + sunDir[2] * 1000, 1];
@@ -5504,11 +5646,12 @@ function render(time) {
   gl.uniform1i(progComposite.u.uScene, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, renderTargets.bloomA);
   gl.uniform1i(progComposite.u.uBloomA, 1);
-  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, renderTargets.bloom2B);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, QCFG.bloom2 ? renderTargets.bloom2B : renderTargets.bloomA);
   gl.uniform1i(progComposite.u.uBloomB, 2);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneDepth);
   gl.uniform1i(progComposite.u.uDepth, 3);
-  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, renderTargets.aoA);
+  // Without SSAO (low tier) bind the 1×1 white fallback so AO multiplies by 1.0.
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, QCFG.ao ? renderTargets.aoA : aoWhiteTex);
   gl.uniform1i(progComposite.u.uAO, 4);
   gl.uniform1f(progComposite.u.uExposure, exposure * 0.9);
   gl.uniform1f(progComposite.u.uTime, time / 1000);
@@ -5612,7 +5755,7 @@ function makeGameplayBucket(kind, cap) {
 const CHAR_MAX = 24;
 const CHAR_JOINTS = 65;
 const CHAR_TEX_W = CHAR_JOINTS * 4;
-const CHAR_DIST = 70;
+const CHAR_DIST = QCFG.npcDist;
 let charPack = null;
 let charJointTex = null;
 const charJointData = new Float32Array(CHAR_TEX_W * CHAR_MAX * 4);
@@ -6242,6 +6385,7 @@ function useGameTarget() {
   if (!wasm || cam.mode !== 'walk') return;
   refreshGameTarget();
   if (!gameTarget) return;
+  TUTORIAL_FLAGS.use = true;
   const t = gameTarget;
   const st = gameState();
   const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
@@ -6327,6 +6471,7 @@ function tryAttack() {
   const ev = Number(wasm.vespera_game_attack(gameStatePtr, GAME_STATE_WORDS, gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS,
     BigInt(scene.gameplay.enemyCount), playerCur[0], playerCur[2], cam.yaw));
   if (ev === 8) return;
+  TUTORIAL_FLAGS.fire = true;
   playSlash();
   if (ev & 1) {
     // Blood launches deterministic ichor bursts for every slime actually damaged or cleansed.
@@ -6404,9 +6549,16 @@ function refreshHud(force = false) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.repeat || cam.mode !== 'walk') return;
-  if (e.code === 'Space' && gameState()[6] > 0.5 && f32view(playerPtr, 8)[4] > 0.5) {
-    audio?.playCue(CUE.JUMP, { gain: 0.48, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
+  if (e.repeat || cam.mode !== 'walk' || isTypingTarget(e.target)) return;
+  if (e.target && e.target.tagName === 'BUTTON' && e.code === 'Space') return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    const st = gameState();
+    if (st[6] > 0.5) {
+      jumpPulse = Math.max(jumpPulse, 0.16);
+      if (f32view(playerPtr, 8)[4] > 0.5) audio?.playCue(CUE.JUMP, { gain: 0.48, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
+    }
+    return;
   }
   if (e.code === 'KeyE' || e.code === 'KeyF') { e.preventDefault(); useGameTarget(); }
   else if (e.code === 'KeyR') { e.preventDefault(); useSelectedItem(); }
@@ -6418,13 +6570,23 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyQ') cycleGameSlot(1);
 });
 window.addEventListener('wheel', (e) => {
-  if (cam.mode === 'walk' && pointerLocked) { e.preventDefault(); cycleGameSlot(e.deltaY > 0 ? 1 : -1); }
+  if (cam.mode !== 'walk') return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.bar, .settings')) return;
+  if (e.cancelable) e.preventDefault();
+  cycleGameSlot(e.deltaY > 0 ? 1 : -1);
 }, { passive: false });
 document.addEventListener('mousedown', (e) => {
-  if (cam.mode !== 'walk') return;
+  if (cam.mode !== 'walk' || isTypingTarget(e.target)) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.bar, .settings') && e.button === 0) return;
   if (e.button === 0) {
-    if (pointerLocked) { e.preventDefault(); fireHeld = true; tryAttack(); }
+    // Fire works with pointer lock or through the drag-look / no-lock fallback.
+    if (pointerLocked || t === canvas || t === document.body) {
+      e.preventDefault(); fireHeld = true; tryAttack();
+    }
   } else if (e.button === 2) {
+    if (t && t.closest && t.closest('.settings')) return;
     e.preventDefault(); aimMouse = true; syncAimUI();
   }
 });
@@ -6432,13 +6594,19 @@ document.addEventListener('mouseup', (e) => {
   if (e.button === 0) fireHeld = false;
   else if (e.button === 2) { aimMouse = false; syncAimUI(); }
 });
-document.addEventListener('contextmenu', (e) => { if (cam.mode === 'walk') e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => {
+  if (cam.mode !== 'walk') return;
+  const t = e.target;
+  if (t && t.closest && t.closest('.settings')) return;
+  e.preventDefault();
+});
 
 // ---------------------------------------------------------------------------------------------
 // World rebuild + HUD
 // ---------------------------------------------------------------------------------------------
 function rebuildScene(preset, seed) {
   charNear.length = 0; charVisible.length = 0; charSlots.length = 0;
+  releasePointerLock();
   resetInputState();
   crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
   world = generateWorld(preset, seed);
@@ -6519,8 +6687,10 @@ function rebuildScene(preset, seed) {
   landingT = 0;
   cam.mode = 'cine';
   cam.pos = [0, groundAt(0, 0) + 24, 120];
-  document.body.dataset.mode = 'cine';
+  if (GAME_UI) { inLobby = true; paused = false; tutorialActive = false; document.body.classList.remove('paused'); }
+  document.body.dataset.mode = GAME_UI ? 'lobby' : 'cine';
   document.querySelectorAll('#modes button').forEach((c) => c.classList.toggle('on', c.dataset.mode === 'cine'));
+  if (IS_TOUCH && !GAME_UI) setBarOpen(true);
   // Reset lighting to the preset's own time of day.
   wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
   // Reset the Blood gameplay layer and gather interactables (wells, crates, hall board).
@@ -6560,8 +6730,11 @@ function rebuildScene(preset, seed) {
   syncGameplayProps();
   refreshGameTarget();
   refreshHud(true);
-  document.getElementById('worldName').textContent = PRESET_NAMES[preset] || 'REALM';
-  document.getElementById('time').value = String(sunTime);
+  const worldNameEl = document.getElementById('worldName');
+  if (worldNameEl) worldNameEl.textContent = GAME_UI ? lobbyRealmName() : (PRESET_NAMES[preset] || 'REALM');
+  const timeEl = document.getElementById('time');
+  if (timeEl) timeEl.value = String(sunTime);
+  if (GAME_UI) updateLobbyUI();
   window.VESPERA = {
     cam, get world() { return world; },
     heightAt: terrainAt,
@@ -6569,6 +6742,11 @@ function rebuildScene(preset, seed) {
     occlusion: (on) => { occEnabled = !!on; },
     freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
     stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
+    quality: () => ({ tier: QUALITY, resScale, dprCap: QCFG.dprCap, shadow: SHADOW_SIZE, reflection: QCFG.reflection, ao: QCFG.ao, bloom2: QCFG.bloom2, hdr: HDR_OK, npcDist: QCFG.npcDist }),
+    experience: GAME_UI ? 'game' : 'demo',
+    lobby: () => ({ inLobby, paused, tutorialActive, tutorialIdx, tutorialDone, preset }),
+    dismissTutorial: () => { skipTutorial(true); },
+    returnToLobby: () => { if (GAME_UI) returnToLobby(); },
     sun: () => sunDir.slice(),
     player: () => playerCur.slice(),
     teleport: (x, z, yaw) => {
@@ -6624,9 +6802,9 @@ function setAniso(tex) {
 
 let seed = DEFAULT_SEEDS[0];
 let preset = 0;
-let resScale = 1.0;
-let lastResChange = 0;
 const forceFullRes = location.search.includes('res=1');
+let resScale = forceFullRes ? 1.0 : QCFG.resStart;
+let lastResChange = 0;
 
 // Keep HUD overlays clear of the bottom control bar when it wraps (small screens / narrow windows).
 function layoutHud() {
@@ -6635,8 +6813,65 @@ function layoutHud() {
   const h = Math.ceil(bar.getBoundingClientRect().height);
   if (h > 0) document.documentElement.style.setProperty('--bar-h', h + 'px');
 }
+let walkHintShown = false;
+function setBarOpen(open) {
+  document.body.classList.toggle('bar-open', !!open);
+  const bt = document.getElementById('barToggle');
+  if (bt) {
+    bt.setAttribute('aria-expanded', open ? 'true' : 'false');
+    bt.textContent = open ? 'Done' : 'Menu';
+  }
+  layoutHud();
+  requestAnimationFrame(layoutHud);
+}
+
+function setMode(m) {
+  landing = false;
+  if (m !== 'walk') releasePointerLock();
+  resetInputState();
+  cam.mode = m;
+  document.body.dataset.mode = m;
+  document.querySelectorAll('#modes button').forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
+  if (IS_TOUCH && !GAME_UI) setBarOpen(m !== 'walk');
+  if (m === 'walk') {
+    // Spawn on the main village plaza, facing the well and houses.
+    const st = world.sites;
+    const sx = st[0], sz = st[1];
+    const [x, z] = pickWalkSpawn(sx, sz);
+    const fr = f32view(playerPtr, 8);
+    const gy = groundAt(x, z);
+    fr.set([x, gy, z, 0, 1, 0, 0, 0]);
+    playerPrev = [x, gy, z]; playerCur = [x, gy, z];
+    cam.pos = [x, gy + 1.7, z];
+    cam.yaw = Math.atan2(-(sx - x), -(sz - z));
+    cam.pitch = -0.04;
+    cam.fov = 58 * Math.PI / 180;
+    crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
+    viewBob = 0; viewMove = 0;
+    if (!walkHintShown && !GAME_UI) {
+      walkHintShown = true;
+      showToast(IS_TOUCH ? 'Joystick moves · drag the world to look · Fire strikes' : 'WASD move · mouse look · LMB fire · RMB aim · V view', 'gold');
+    }
+    if (!IS_TOUCH) {
+      try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
+    }
+  } else if (m === 'fly') {
+    cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
+  }
+  updateHintText();
+  syncCrouchUI(); syncAimUI(); syncViewUI();
+  layoutHud();
+  requestAnimationFrame(layoutHud);
+  audio?.setScene(preset, nightFactor, m);
+  refreshGameTarget();
+  syncGameplayProps();
+  refreshHud(true);
+  overlayLast = 0;
+  refreshOverlays();
+}
 
 function wireHud() {
+  if (IS_TOUCH) setBarOpen(true);
   layoutHud();
   const presetsEl = document.getElementById('presets');
   PRESET_NAMES.forEach((name, i) => {
@@ -6646,6 +6881,7 @@ function wireHud() {
     if (i === preset) b.classList.add('on');
     b.addEventListener('click', () => {
       audio?.ui('click');
+      b.blur();
       landing = false;
       preset = i;
       seed = DEFAULT_SEEDS[i];
@@ -6655,45 +6891,11 @@ function wireHud() {
     presetsEl.appendChild(b);
   });
   const modesEl = document.getElementById('modes');
-  const setMode = (m) => {
-    landing = false;
-    resetInputState();
-    cam.mode = m;
-    document.body.dataset.mode = m;
-    [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
-    if (m === 'walk') {
-      // Spawn on the main village plaza, facing the well and houses.
-      const st = world.sites;
-      const sx = st[0], sz = st[1];
-      const [x, z] = pickWalkSpawn(sx, sz);
-      const fr = f32view(playerPtr, 8);
-      const gy = groundAt(x, z);
-      fr.set([x, gy, z, 0, 1, 0, 0, 0]);
-      playerPrev = [x, gy, z]; playerCur = [x, gy, z];
-      cam.pos = [x, gy + 1.7, z];
-      cam.yaw = Math.atan2(-(sx - x), -(sz - z));
-      cam.pitch = -0.04;
-      cam.fov = 58 * Math.PI / 180;
-      crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
-      viewBob = 0; viewMove = 0;
-      if (!IS_TOUCH) {
-        try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
-      }
-    } else if (m === 'fly') {
-      cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
-    }
-    updateHintText();
-    syncCrouchUI(); syncAimUI(); syncViewUI();
-    layoutHud();
-    requestAnimationFrame(layoutHud);
-    audio?.setScene(preset, nightFactor, m);
-    refreshGameTarget();
-    syncGameplayProps();
-    refreshHud(true);
-    overlayLast = 0;
-    refreshOverlays();
-  };
-  [...modesEl.children].forEach((b) => b.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); setMode(b.dataset.mode); }));
+  [...modesEl.children].forEach((b) => b.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); b.blur(); setMode(b.dataset.mode); }));
+  document.getElementById('barToggle')?.addEventListener('click', (e) => {
+    e.stopPropagation(); audio?.unlock(); audio?.ui('click');
+    setBarOpen(!document.body.classList.contains('bar-open'));
+  });
   document.getElementById('viewBtn')?.addEventListener('click', (e) => { e.stopPropagation(); audio?.unlock(); toggleView(); });
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
   document.getElementById('reseed').addEventListener('click', () => { audio?.ui('click'); landing = false; seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
@@ -6752,9 +6954,9 @@ function wireTouchControls() {
     if (cam.mode === 'walk') tryAttack();
   }, (el) => { fireHeld = false; el.classList.remove('on'); });
   bindHold('btnJump', (el) => {
-    if (cam.mode !== 'walk') return;
+    if (cam.mode !== 'walk' || gameState()[6] < 0.5) return;
     jumpPulse = 0.16; el.classList.add('on');
-    audio?.playCue(CUE.JUMP, { gain: 0.4, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
+    if (f32view(playerPtr, 8)[4] > 0.5) audio?.playCue(CUE.JUMP, { gain: 0.4, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
   }, (el) => el.classList.remove('on'));
   tap('btnCrouch', () => { if (cam.mode === 'walk') { crouch = !crouch; syncCrouchUI(); } });
   tap('btnAim', () => { if (cam.mode === 'walk') { aimTouch = !aimTouch; syncAimUI(); } });
@@ -6796,13 +6998,35 @@ function syncSettingsUI() {
 function closeSettings() {
   const p = document.getElementById('settingsPanel');
   const b = document.getElementById('settingsBtn');
-  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); }
+  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); panelClosedAt = performance.now(); }
 }
 
 function closeWardrobe() {
   const p = document.getElementById('wardrobePanel');
   const b = document.getElementById('wardrobeBtn');
-  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); }
+  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); panelClosedAt = performance.now(); }
+}
+
+function closeControls() {
+  const p = document.getElementById('controlsPanel');
+  const b = document.getElementById('controlsBtn');
+  if (p && !p.hidden) { p.hidden = true; b?.setAttribute('aria-expanded', 'false'); panelClosedAt = performance.now(); }
+}
+
+function wireControls() {
+  const panel = document.getElementById('controlsPanel'), btn = document.getElementById('controlsBtn');
+  if (!btn || !panel) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeSettings(); closeWardrobe();
+    panel.hidden = !panel.hidden;
+    btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    audio?.unlock();
+    audio?.ui(panel.hidden ? 'back' : 'click');
+  });
+  document.getElementById('controlsClose')?.addEventListener('click', () => { audio?.ui('back'); closeControls(); btn.focus(); });
+  panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+  panel.addEventListener('click', (e) => e.stopPropagation());
 }
 
 function wireWardrobe() {
@@ -6810,7 +7034,7 @@ function wireWardrobe() {
   if (!btn || !panel) return;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    closeSettings();
+    closeSettings(); closeControls();
     panel.hidden = !panel.hidden;
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
@@ -6827,7 +7051,7 @@ function wireSettings() {
   if (!btn || !panel) return;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    closeWardrobe();
+    closeWardrobe(); closeControls();
     panel.hidden = !panel.hidden;
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
@@ -6854,8 +7078,12 @@ function wireSettings() {
     syncSettingsUI();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    if (e.code === 'Escape') { closeSettings(); closeWardrobe(); }
+    if (e.repeat || isTypingTarget(e.target)) return;
+    if (e.code === 'Escape') {
+      const anyOpen = ['settingsPanel', 'wardrobePanel', 'controlsPanel'].some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
+      closeSettings(); closeWardrobe(); closeControls();
+      if (anyOpen) { e.preventDefault(); e.stopImmediatePropagation(); }
+    }
     else if (e.code === 'KeyM' && audio) {
       const muted = audio.toggleMute();
       syncSettingsUI();
@@ -6865,17 +7093,215 @@ function wireSettings() {
   syncSettingsUI();
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Actual game front end: lobby, pause menu, realm picker and guided first steps
+// ---------------------------------------------------------------------------------------------
+function lobbyRealmName() {
+  return (PRESET_NAMES[preset] || 'Realm').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function updateLobbyUI() {
+  if (!GAME_UI) return;
+  const name = lobbyRealmName();
+  const set = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
+  set('lobbyRealm', name);
+  set('lobbyTag', PRESET_TAGS[preset] || '');
+  set('ghRealm', name);
+  set('ghPlace', PRESET_TAGS[preset] || '');
+  set('pauseRealm', name);
+  set('lobbySeed', 'Seed ' + seed);
+  document.querySelectorAll('[data-realm]').forEach((b) => {
+    const on = Number(b.dataset.realm) === preset;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function tutorialSetUI() {
+  const card = document.getElementById('stepsCard');
+  if (!card) return;
+  if (!tutorialActive) { card.hidden = true; card.classList.remove('complete'); return; }
+  card.hidden = false;
+  const step = TUTORIAL_STEPS[tutorialIdx];
+  const label = document.getElementById('stepsLabel');
+  if (label) label.textContent = `First steps · ${tutorialIdx + 1} / ${TUTORIAL_STEPS.length}`;
+  const title = document.getElementById('stepsTitle');
+  if (title) title.textContent = step.title;
+  const hint = document.getElementById('stepsHint');
+  if (hint) hint.textContent = IS_TOUCH ? step.touch : step.desktop;
+  const dots = document.getElementById('stepsDots');
+  if (dots) {
+    while (dots.children.length < TUTORIAL_STEPS.length) dots.appendChild(document.createElement('i'));
+    [...dots.children].forEach((d, i) => { d.className = i < tutorialIdx ? 'done' : (i === tutorialIdx ? 'now' : ''); });
+  }
+}
+
+function startTutorial() {
+  tutorialActive = true; tutorialIdx = 0; tutorialLastCheck = 0;
+  for (const k of Object.keys(TUTORIAL_FLAGS)) TUTORIAL_FLAGS[k] = false;
+  tutorialSetUI();
+}
+
+function skipTutorial(persist = true) {
+  tutorialActive = false;
+  if (persist) { tutorialDone = true; try { localStorage.setItem(TUTORIAL_KEY, 'done'); } catch (_) { /* ignore */ } }
+  tutorialSetUI();
+}
+
+function updateTutorial(now) {
+  if (!tutorialActive) return;
+  if (now - tutorialLastCheck < 80) return;
+  tutorialLastCheck = now;
+  if (isAiming()) TUTORIAL_FLAGS.aim = true;
+  let advanced = false;
+  while (tutorialIdx < TUTORIAL_STEPS.length && TUTORIAL_FLAGS[TUTORIAL_STEPS[tutorialIdx].key]) { tutorialIdx++; advanced = true; }
+  if (advanced && tutorialIdx >= TUTORIAL_STEPS.length) {
+    tutorialActive = false; tutorialDone = true;
+    try { localStorage.setItem(TUTORIAL_KEY, 'done'); } catch (_) { /* ignore */ }
+    tutorialSetUI();
+    showToast('First steps complete · explore the village', 'good');
+    return;
+  }
+  if (advanced) tutorialSetUI();
+}
+
+function setPaused(on) {
+  if (!GAME_UI || inLobby) return;
+  paused = !!on;
+  const pm = document.getElementById('pauseMenu');
+  if (paused) {
+    resetInputState();
+    releasePointerLock();
+    closeSettings(); closeWardrobe(); closeControls();
+    if (pm) pm.hidden = false;
+    document.body.classList.add('paused');
+    pauseOpenedAt = performance.now();
+    audio?.ui('click');
+  } else {
+    if (pm) pm.hidden = true;
+    document.body.classList.remove('paused');
+    clearHeldInput();
+    audio?.ui('back');
+    if (!IS_TOUCH) {
+      try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
+    }
+  }
+}
+
+function enterGame() {
+  if (!GAME_UI) return;
+  audio?.unlock(); audio?.ui('click');
+  closeSettings(); closeWardrobe(); closeControls();
+  const lobby = document.getElementById('lobby');
+  if (lobby) lobby.classList.add('hide');
+  inLobby = false; paused = false;
+  landing = false; landingT = 0;
+  document.body.classList.remove('paused');
+  setMode('walk');
+  if (!tutorialDone) startTutorial(); else { tutorialActive = false; tutorialSetUI(); }
+}
+
+function returnToLobby() {
+  if (!GAME_UI) return;
+  // Flip lobby state before releasing pointer lock so the lock-loss pause handler stays quiet.
+  inLobby = true;
+  paused = false;
+  const pm = document.getElementById('pauseMenu');
+  if (pm) pm.hidden = true;
+  document.body.classList.remove('paused');
+  closeSettings(); closeWardrobe(); closeControls();
+  releasePointerLock();
+  resetInputState();
+  tutorialActive = false; tutorialSetUI();
+  cam.mode = 'cine';
+  landing = true; landingT = 0;
+  sunTime = LANDING_HOUR; updateAtmosphere();
+  document.body.dataset.mode = 'lobby';
+  document.getElementById('lobby')?.classList.remove('hide');
+  audio?.setScene(preset, nightFactor, 'cine');
+  updateLobbyUI();
+  overlayLast = 0; refreshOverlays();
+}
+
+function chooseRealm(i) {
+  if (!GAME_UI || !(i >= 0 && i < PRESET_NAMES.length)) return;
+  audio?.unlock(); audio?.ui('click');
+  if (!inLobby || paused) returnToLobby();
+  landing = true; landingT = 0;
+  preset = i; seed = DEFAULT_SEEDS[i];
+  rebuildScene(preset, seed);
+}
+
+function newSeedGo() {
+  if (!GAME_UI) return;
+  audio?.unlock(); audio?.ui('click');
+  if (!inLobby || paused) returnToLobby();
+  landing = true; landingT = 0;
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  rebuildScene(preset, seed);
+}
+
+function wireGameUI() {
+  document.querySelectorAll('[data-realm]').forEach((b) => {
+    b.addEventListener('click', () => chooseRealm(Number(b.dataset.realm)));
+  });
+  document.getElementById('lobbyReseed')?.addEventListener('click', newSeedGo);
+  document.getElementById('newSeedBtn')?.addEventListener('click', newSeedGo);
+  document.getElementById('playBtn')?.addEventListener('click', enterGame);
+  document.getElementById('pauseBtn')?.addEventListener('click', () => { audio?.unlock(); setPaused(true); });
+  document.getElementById('toLobbyBtn')?.addEventListener('click', returnToLobby);
+  document.getElementById('resumeBtn')?.addEventListener('click', () => setPaused(false));
+  document.getElementById('pauseViewBtn')?.addEventListener('click', (e) => { e.stopPropagation(); toggleView(); });
+  document.getElementById('replayStepsBtn')?.addEventListener('click', () => {
+    tutorialDone = false;
+    try { localStorage.removeItem(TUTORIAL_KEY); } catch (_) { /* ignore */ }
+    setPaused(false);
+    startTutorial();
+  });
+  document.getElementById('stepsSkip')?.addEventListener('click', (e) => {
+    e.stopPropagation(); audio?.ui('click'); skipTutorial(true);
+  });
+  document.querySelectorAll('[data-open-panel]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation(); audio?.unlock(); audio?.ui('click');
+      const map = { wardrobe: 'wardrobeBtn', controls: 'controlsBtn', settings: 'settingsBtn' };
+      document.getElementById(map[b.dataset.openPanel])?.click();
+    });
+  });
+  // Esc pauses; pointer-lock loss (browser Esc / alt-tab) opens the same pause menu.
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Escape' || e.repeat || inLobby) return;
+    if (performance.now() - panelClosedAt < 160) return;
+    if (paused && performance.now() - pauseOpenedAt < 260) return;
+    const anyPanel = ['settingsPanel', 'wardrobePanel', 'controlsPanel'].some((id) => { const el = document.getElementById(id); return el && !el.hidden; });
+    if (anyPanel) return;
+    e.preventDefault();
+    setPaused(!paused);
+  });
+  let wasLocked = false;
+  document.addEventListener('pointerlockchange', () => {
+    const locked = document.pointerLockElement === canvas;
+    const had = wasLocked; wasLocked = locked;
+    if (GAME_UI && had && !locked && cam.mode === 'walk' && !inLobby && !paused) setPaused(true);
+  });
+  updateLobbyUI();
+  tutorialSetUI();
+}
+
 function applyViewportSize(cw, ch, rw, rh) {
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
   ensureTargets(rw, rh);
 }
 let pendingSize = null, resizeTimer = 0;
+function viewportBacking() {
+  const base = Math.min(window.devicePixelRatio || 1, QCFG.dprCap);
+  return [Math.max(320, Math.floor(window.innerWidth * base)), Math.max(200, Math.floor(window.innerHeight * base))];
+}
 function resize(immediate = false) {
   // Canvas backing store changes only with the window; adaptive quality scales the internal
   // render targets and the final FXAA pass upscales them. No compositor resize flashes.
-  const base = Math.min(window.devicePixelRatio || 1, 1.75);
-  const cw = Math.max(320, Math.floor(window.innerWidth * base));
-  const ch = Math.max(200, Math.floor(window.innerHeight * base));
+  const [cw, ch] = viewportBacking();
   const rw = Math.max(240, Math.floor(cw * resScale));
   const rh = Math.max(160, Math.floor(ch * resScale));
   if (!renderTargets || immediate) {
@@ -6894,16 +7320,28 @@ function resize(immediate = false) {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = 0; pendingSize = null;
-      const b = Math.min(window.devicePixelRatio || 1, 1.75);
-      const nw = Math.max(320, Math.floor(window.innerWidth * b));
-      const nh = Math.max(200, Math.floor(window.innerHeight * b));
+      const [nw, nh] = viewportBacking();
       applyViewportSize(nw, nh, Math.max(240, Math.floor(nw * resScale)), Math.max(160, Math.floor(nh * resScale)));
+      layoutHud();
     }, 90);
   }
 }
 window.addEventListener('resize', () => { resize(); layoutHud(); });
+// iOS fires resize before/after the rotation animation settles, and the dynamic toolbar changes
+// the visual viewport without a window resize; re-apply the backing store on all of them.
+let orientTimer = 0;
+function orientationResize() {
+  clearTimeout(orientTimer);
+  const pass = () => { resize(true); layoutHud(); };
+  pass();
+  setTimeout(pass, 140);
+  setTimeout(pass, 420);
+  orientTimer = setTimeout(pass, 760);
+}
+window.addEventListener('orientationchange', orientationResize);
+window.visualViewport?.addEventListener('resize', () => { clearTimeout(orientTimer); orientTimer = setTimeout(() => { resize(true); layoutHud(); }, 120); });
 
-let last = performance.now(), fpsAcc = 0, fpsN = 0, fps = 0;
+let last = performance.now(), fpsAcc = 0, fpsN = 0, fps = 0, perfStart = 0;
 let simMs = 0;
 const SIM_DT = 1 / 60;
 let simAcc = 0;
@@ -6963,11 +7401,12 @@ function stepSim(fixedDt) {
     const wasGrounded = pstate[4] > 0.5;
     const fromX = playerCur[0], fromZ = playerCur[2];
     const inp = f32view(inputPtr, 8);
-    if (!dead && crouch && (keys.Space || jumpPulse > 0)) { crouch = false; syncCrouchUI(); }
+    const wantJump = !dead && jumpPulse > 0;
+    if (wantJump) { TUTORIAL_FLAGS.jump = true; if (crouch) { crouch = false; syncCrouchUI(); } }
     const move = readMoveInput();
     inp[0] = dead ? 0 : move.fwd;
     inp[1] = dead ? 0 : move.strafe;
-    inp[2] = dead ? 0 : ((keys.Space || jumpPulse > 0) ? 1 : 0);
+    inp[2] = wantJump ? 1 : 0;
     inp[3] = dead ? 0 : (move.sprint ? 1 : 0);
     inp[4] = cam.yaw;
     inp[5] = fixedDt;
@@ -6992,6 +7431,8 @@ function stepSim(fixedDt) {
     playerGrounded = st[4] > 0.5;
     playerMoving = !dead && moved > 0.0008;
     playerSprinting = !dead && move.sprint && !crouch && playerMoving;
+    if (playerMoving) TUTORIAL_FLAGS.move = true;
+    if (playerSprinting) TUTORIAL_FLAGS.sprint = true;
     viewBob += moved * 2.6;
     viewMove += (((!dead && moved > 0.0012) ? 1 : 0) - viewMove) * Math.min(1, fixedDt * 10);
     if (!dead && st[4] > 0.5) {
@@ -7045,7 +7486,7 @@ function frame(now) {
   resize();
   if (freezeAnim) {
     if (!freezeAnimSet) { frozenTime = now; freezeAnimSet = true; }
-  } else {
+  } else if (!paused) {
     freezeAnimSet = false;
     simAcc += dt;
     let steps = 0;
@@ -7056,10 +7497,11 @@ function frame(now) {
       const st = gameState();
       if (st[6] > 0.5 && st[3] <= 0.001) tryAttack();
     }
+    if (GAME_UI) updateTutorial(now);
   }
   if (audio) audio.setListener(cam.pos, cam.yaw);
   syncGameplayProps();
-  updateCharacters(freezeAnim ? 0 : dt);
+  updateCharacters((freezeAnim || paused) ? 0 : dt);
   refreshGameTarget();
   refreshOverlays();
   if (cam.mode === 'walk') refreshHud();
@@ -7072,24 +7514,37 @@ function frame(now) {
   fpsAcc += dt; fpsN++;
   if (fpsAcc > 0.5) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
-    // Adaptive resolution: protect 60 fps, scale up toward 120 fps when frames are cheap.
+    // Adaptive resolution: protect 60 fps with fast drops and slow, cautious recovery.
     const prev = resScale;
     const nowMs = performance.now();
-    if (!forceFullRes && nowMs - lastResChange > 1500) {
-      if (fps < 50 && resScale > 0.75) resScale = Math.max(0.75, Math.round((resScale - 0.08) * 20) / 20);
-      else if (fps > 68 && resScale < 1) resScale = Math.min(1, Math.round((resScale + 0.05) * 20) / 20);
-      if (Math.abs(resScale - prev) > 0.005) { lastResChange = nowMs; resize(); }
+    const windowMs = QUALITY === 'low' ? 900 : 1500;
+    if (!forceFullRes && nowMs - perfStart > 1800 && nowMs - lastResChange > windowMs) {
+      if (fps < 52 && resScale > QCFG.resFloor) {
+        const step = fps < 38 ? 0.14 : 0.08;
+        resScale = Math.max(QCFG.resFloor, Math.round((resScale - step) * 50) / 50);
+      } else if (fps > 57.5 && resScale < QCFG.resCeil && nowMs - lastResChange > 2600) {
+        resScale = Math.min(QCFG.resCeil, Math.round((resScale + 0.06) * 50) / 50);
+      }
+      if (Math.abs(resScale - prev) > 0.001) { lastResChange = nowMs; resize(); }
     }
     const gpuTxt = timerExt ? ` · gpu ${gpuMs.toFixed(1)} ms` : '';
-    document.getElementById('stats').textContent =
-      `${Math.round(fps)} fps${gpuTxt} · ${Math.round(resScale * 100)}% res · ${(lastTris / 1000).toFixed(0)}k tris · ${lastDraws} draws · ${lastCulled} culled\n` +
-      `Blood tick ${simMs.toFixed(2)} ms · ${BOIDS_N} boids · ${world.count} props · ${GRID}² heightfield`;
+    const statsEl = document.getElementById('stats');
+    if (statsEl) {
+      if (IS_TOUCH) {
+        statsEl.textContent = `${Math.round(fps)} fps · ${Math.round(resScale * 100)}% · ${QCFG.label}\n${lastDraws} draws · ${(lastTris / 1000).toFixed(0)}k tris`;
+      } else {
+        statsEl.textContent =
+          `${Math.round(fps)} fps${gpuTxt} · ${Math.round(resScale * 100)}% res · ${(lastTris / 1000).toFixed(0)}k tris · ${lastDraws} draws · ${lastCulled} culled\n` +
+          `${QCFG.label} quality · Blood tick ${simMs.toFixed(2)} ms · ${BOIDS_N} boids · ${world.count} props · ${GRID}² heightfield`;
+      }
+    }
   }
   requestAnimationFrame(frame);
 }
 
 async function start() {
   gl.getExtension('EXT_color_buffer_float');
+  gl.getExtension('EXT_color_buffer_half_float');
   gl.getExtension('OES_texture_float_linear');
   await initWasm();
   propGeos = buildPropGeos();
@@ -7130,14 +7585,17 @@ async function start() {
   buildBirdMesh();
   resize();
   rebuildScene(preset, seed);
-  wireHud();
+  if (location.search.includes('stats=1')) document.body.classList.add('show-stats');
+  if (GAME_UI) wireGameUI(); else wireHud();
   wireSettings();
   wireWardrobe();
+  wireControls();
   wireTouchControls();
   setSkin(selectedSkin, true);
   syncCrouchUI(); syncAimUI(); syncViewUI(); updateHintText();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutHud).catch(() => {});
   document.getElementById('loading').classList.add('hide');
+  perfStart = performance.now(); lastResChange = perfStart;
   requestAnimationFrame(frame);
 }
 start().catch((e) => {

@@ -264,6 +264,15 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   procedural cast (one merged sculpted mesh with role masks, hierarchical rig, gait/wave/talk gestures, fabric/skin
   rim), which also stays for far-away villagers as the LOD proxy. Each has a contextual 48-line script across four
   bounty stages, timed subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble.
+- **Two front ends, one engine**: `retina/play.html` is the actual game — a live-backdrop **lobby** with realm picker,
+  New seed, Wardrobe/Controls/Sound, and **Enter the realm**; a clean in-game HUD (compact bounty, guided **First steps**
+  checklist, vitality + 3-slot bar, pause menu with view/wardrobe/controls/realm switch); phones play in **landscape**
+  (portrait shows a rotate gate). `retina/demo.html` keeps the original showcase HUD (presets, cinematic/fly modes, time
+  slider, bottom bar) for demos and regression tests. Both share `renderer.js`.
+- **Performance tiers**: `?q=high|med|low|auto`. Desktops default to **high** (2048 shadow, planar reflection, SSAO,
+  full bloom, DPR cap 1.75); touch devices and iPhones default to **low** (1024 shadow, no planar reflection/SSAO,
+  short bloom, DPR cap 1.5, lower prop/NPC draw distances, adaptive resolution 0.50–0.85 with fast drops and capped
+  backing store). `?res=1` pins resolution; `?stats=1` shows the stats readout in game mode.
 - **Battle-royale controls & 1P/3P person views**: Walk mode opens in a PUBG/Free Fire-style **third-person shoulder
   camera** (orbit + right-shoulder offset, wall/terrain collision, aim-to-shoulder zoom) showing the player avatar — a
   skinned Quaternius outfit mapped from the Wardrobe skin (Wayfarer, Ember Warden, Frostwatch, Gilded Hall) with idle /
@@ -275,7 +284,9 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   sprint), **drag-to-look** and circular **Fire / Jump / Crouch / Aim / Use / Item / 3P** buttons appear above the
   bottom bar. Blood owns crouch (2.6 m/s, no crouch-jump; jumping stands up), analog stick scaling and sprint speed;
   `?touch=1`/`?touch=0` force the touch UI on or off. Camera colliders now carry absolute world heights, fixing fly/TPP
-  wall clipping.
+  wall clipping. Desktop LMB fire also works without pointer lock, `Esc` releases the mouse and opens the pause menu,
+  Space is edge-triggered (no bunny-hop), arrow keys move, wheel works unlocked, and keys are ignored while a slider
+  has focus.
 - **First-person arm + blade skins**: a single static merged viewmodel (glove with finger ridges, forearm sleeve, beveled
   diamond-section blade, guard, pommel, emissive rune inlay) drawn once after post-processing in first-person view. It
   follows walk bob, breathing and the 0.42 s swing arc; the **Wardrobe** swaps sleeve/leather/metal/rune palettes and
@@ -397,7 +408,8 @@ blood build bridge --target wasm32-unknown-unknown --emit cdylib -o retina/world
 # 3. Play — or simply run `make desktop` for a vsynced Chrome/Brave app window
 cd retina && python3 -m http.server 5181
 # open http://localhost:5181/            (Blood-built landing page)
-# open http://localhost:5181/play.html   (live engine)
+# open http://localhost:5181/play.html   (actual game: lobby → first steps)
+# open http://localhost:5181/demo.html   (showcase HUD for demos/tests)
 ```
 
 ```sh
@@ -415,15 +427,21 @@ must not race), while `make textures` encodes all 32 WebPs through a `ProcessPoo
 `scripts/pack-textures.py --jobs N` scales to the machine. Texture builds, GIF/MP4 encoding, tests and preview captures
 are independent and can run side by side during development.
 
-### Controls
-- **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
-- **First open** — begins on a curated sunlit late-morning vista of the Alpine Dawn forest village (gentle drift); choosing Walk, Fly, Cinematic, a preset or New world hands over to that mode
-- **Cinematic** — automatic orbit camera with focus-pull DOF
-- **Walk** — spawns on the village plaza in a **third-person shoulder view** (PUBG/Free Fire style); `WASD` move,
-  mouse look (click to capture; drag also works), **LMB** fire / **hold** to auto-swing, **RMB** aim, `Space` jump,
-  `Shift` sprint, `C` crouch (jump stands up), `V` toggle **3P/1P** view, `F`/`E` interact or talk to villagers,
-  `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember). Touch devices get a joystick
-  (push to edge to sprint), drag-look, and Fire / Jump / Crouch / Aim / Use / Item / 3P buttons (force with `?touch=1`)
+### Game (play.html) & showcase demo (demo.html)
+- **Lobby** — live realm backdrop; pick one of five realms (Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty
+  Mire), **New seed**, open Wardrobe/Controls/Sound, then **Enter the realm**.
+- **First steps** — entering the game spawns you in the village plaza in third-person shoulder view and walks through a
+  seven-step checklist (Move, Look, Sprint, Jump, Strike, Aim, Interact) that ticks off as you play; skip at any time,
+  complete once and it stays hidden (replay from the pause menu). Touch devices must hold the phone in **landscape**.
+- **HUD & pause** — compact realm/bounty panel, vitality + 3-slot bar (Herb · Tonic · Ember), crosshair, prompt,
+  subtitles, floating combat text; top-right **Menu** (or `Esc` / releasing mouse lock) opens pause: Resume, View 3P/1P,
+  Wardrobe, Controls, First steps, realm switch, New seed, Sound and Return to lobby.
+- **Desktop mapping** — `WASD` / arrows move, mouse look (pointer lock or click-drag), **LMB** fire (hold auto-swings),
+  **RMB** hold aim, `Space` jump, `Shift` sprint, `C` crouch, `V` 3P/1P, `F`/`E` interact/talk, `R` item, `1`–`3`/`Q`/
+  wheel slots, `M` mute, `Esc` pause. **Touch mapping** — left joystick (edge sprints), drag-look, circular
+  Fire/Aim/Jump/Crouch/Use/Item/1P–3P buttons, tappable slots and prompt, top-right Menu.
+- **Demo HUD (demo.html)** — original showcase controls: presets, Cinematic/Walk/Fly, Time slider, Seed, Sound,
+  View, Controls, Wardrobe; same engine, same world, same gameplay rules. Use it for demos and tests.
 - **Sound** — press `M` to mute; the **Sound** button opens master/effects/ambience/music/voice sliders, subtitle toggle
   and mute. All effects, loop beds and villager voice barks are synthesised in Blood; sound unlocks on the first click
   or key press and settings persist in `localStorage`
@@ -433,10 +451,11 @@ are independent and can run side by side during development.
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
-- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots), `?noaudio` (disable Web Audio completely), `?nomodels` (procedural villager fallback + 1P only), `?touch=1` / `?touch=0` (force touch controls)
+- Debug: `?q=high|med|low|auto` quality tier, `?res=1` pin 100% (within tier DPR cap, disables adaptive scaling), `?gpu=1` GPU timer, `?stats=1` show stats in game, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots), `?noaudio` (disable Web Audio completely), `?nomodels` (procedural villager fallback + 1P only), `?touch=1` / `?touch=0` (force touch controls)
 - Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion/player/teleport helpers plus
   `game()` (state, enemies, nodes, npcs, fx, current interaction target), `audio()` (engine debug state),
-  `models()` (pack/rows/clips), `view()` / `setView('tpp'|'fpp')` and `controls()` (joystick/aim/crouch/fire state)
+  `models()` (pack/rows/clips), `view()` / `setView('tpp'|'fpp')`, `controls()` (joystick/aim/crouch/fire state),
+  `quality()` (tier/res/disables), `experience()` / `lobby()` (lobby, pause, tutorial state) and `dismissTutorial()`
 
 ---
 
