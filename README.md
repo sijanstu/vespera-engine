@@ -264,6 +264,18 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   procedural cast (one merged sculpted mesh with role masks, hierarchical rig, gait/wave/talk gestures, fabric/skin
   rim), which also stays for far-away villagers as the LOD proxy. Each has a contextual 48-line script across four
   bounty stages, timed subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble.
+- **Combat only — hunt the raiders**: the game is now a pure melee hunt. Blood spawns 8 humanoid raiders around
+  the village in escalating waves (`gameplay/gameplay.blood`): three archetypes (Raider, Brute, Skirmisher) with
+  chase/flank AI, telegraphed sword wind-ups, hit reactions, stagger interruption and a full `Death01` kill pose.
+  The player wields a visible longsword (third-person skinned weapon in hand + first-person viewmodel) with a
+  3-hit combo (`Sword_Regular_A/B/C`, 28/32/50 damage, 1.1 s chain window) and Guard (`Sword_Block` /
+  `Idle_Shield` pose, 78% frontal damage reduction). Herbs, bounties, wells, crates, item slots, villagers and
+  dialogue are gone from the game loop; only blood, steel and the next wave remain. The character pack now ships
+  23 clips (sword idle/combos/block, Death01, Hit_Chest, Hit_Knockback; 4.36 MB on disk).
+- **Native iPhone app**: `ios/VesperaRealms` is a landscape-only Swift/UIKit `WKWebView` wrapper with a local
+  `app://` scheme handler that serves the bundled web build offline (`web/` copied from `retina/` at build time).
+  Generate with `xcodegen`, build to the connected device with `xcodebuild -allowProvisioningUpdates`, install with
+  `xcrun devicectl device install app`. Installed and launched on the paired iPhone 13 Pro.
 - **Two front ends, one engine**: `retina/play.html` is the actual game — a live-backdrop **lobby** with realm picker,
   New seed, Wardrobe/Controls/Sound, and **Enter the realm**; a clean in-game HUD (compact bounty, guided **First steps**
   checklist, vitality + 3-slot bar, pause menu with view/wardrobe/controls/realm switch); phones play in **landscape**
@@ -431,15 +443,17 @@ are independent and can run side by side during development.
 - **Lobby** — live realm backdrop; pick one of five realms (Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty
   Mire), **New seed**, open Wardrobe/Controls/Sound, then **Enter the realm**.
 - **First steps** — entering the game spawns you in the village plaza in third-person shoulder view and walks through a
-  seven-step checklist (Move, Look, Sprint, Jump, Strike, Aim, Interact) that ticks off as you play; skip at any time,
-  complete once and it stays hidden (replay from the pause menu). Touch devices must hold the phone in **landscape**.
-- **HUD & pause** — compact realm/bounty panel, vitality + 3-slot bar (Herb · Tonic · Ember), crosshair, prompt,
-  subtitles, floating combat text; top-right **Menu** (or `Esc` / releasing mouse lock) opens pause: Resume, View 3P/1P,
-  Wardrobe, Controls, First steps, realm switch, New seed, Sound and Return to lobby.
-- **Desktop mapping** — `WASD` / arrows move, mouse look (pointer lock or click-drag), **LMB** fire (hold auto-swings),
-  **RMB** hold aim, `Space` jump, `Shift` sprint, `C` crouch, `V` 3P/1P, `F`/`E` interact/talk, `R` item, `1`–`3`/`Q`/
-  wheel slots, `M` mute, `Esc` pause. **Touch mapping** — left joystick (edge sprints), drag-look, circular
-  Fire/Aim/Jump/Crouch/Use/Item/1P–3P buttons, tappable slots and prompt, top-right Menu.
+  seven-step checklist (Move, Look, Sprint, Jump, Strike, Guard, Slay a raider) that ticks off as you play; skip at any
+  time, complete once and it stays hidden (replay from the pause menu). Touch devices play in **landscape**.
+- **HUD & pause** — compact raider-wave panel (wave, raiders left, nearest raider distance, kills), vitality +
+  Longsword chip (Guard indicator), crosshair, raider health bars with wind-up warning, floating combat text and blood
+  FX; top-right **Menu** (or `Esc` / releasing mouse lock) opens pause: Resume, View 3P/1P, Wardrobe, Controls, First
+  steps, realm switch, New seed, Sound and Return to lobby. Player death respawns at the plaza after 3 s; clearing a
+  wave starts the next, stronger one after 4 s.
+- **Desktop mapping** — `WASD` / arrows move, mouse look (pointer lock or click-drag), **LMB** sword strike (hold to
+  chain combos), **RMB** hold Guard, `Space` jump, `Shift` sprint, `C` crouch, `V` 3P/1P, `M` mute, `Esc` pause.
+  **Touch mapping** — left joystick (edge sprints), drag-look, circular Fire/Guard/Jump/Crouch/1P–3P buttons,
+  top-right Menu.
 - **Demo HUD (demo.html)** — original showcase controls: presets, Cinematic/Walk/Fly, Time slider, Seed, Sound,
   View, Controls, Wardrobe; same engine, same world, same gameplay rules. Use it for demos and tests.
 - **Sound** — press `M` to mute; the **Sound** button opens master/effects/ambience/music/voice sliders, subtitle toggle
@@ -488,7 +502,7 @@ make lint    # 0 findings
   built in parallel by
   `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
-- **Character pack**: 4 CC0 skinned GLB characters (Peasant/Ranger × male/female, 3 colourways) + 16 shared animation
+- **Character pack**: 4 CC0 skinned GLB characters (Peasant/Ranger × male/female, 3 colourways) + 23 shared animation
   clips from Quaternius's *Universal Base Characters*, *Modular Character Outfits – Fantasy* and *Universal Animation
   Library 1 & 2* Standard packs (≈ 4.08 MB on disk, 2.33 MB gzipped). Built by `scripts/build_character_pack.py` /
   `make models`; sources, modifications and credits: [`retina/models/CREDITS.md`](retina/models/CREDITS.md).

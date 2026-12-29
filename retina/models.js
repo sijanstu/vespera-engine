@@ -416,9 +416,10 @@ export class CharacterInstance {
       const hint = opts.time !== undefined ? ((opts.time % duration) + duration) % duration : 0;
       this.setClip(clipName, { time: hint, fade: opts.fade !== undefined ? opts.fade : 0.24 });
     }
+    const step = dt * (opts.speed !== undefined ? opts.speed : 1);
     if (this.clip) {
       const dur = clips[this.clip].duration || 1;
-      this.time += dt;
+      this.time += step;
       if (opts.loop === false) { if (this.time > dur) this.time = dur; }
       else this.time %= dur;
     }
@@ -429,7 +430,7 @@ export class CharacterInstance {
       if (weight >= 1) { this.prevClip = null; this.fadeDur = 0; }
       else {
         const pc = clips[this.prevClip];
-        this.prevTime += dt;
+        this.prevTime += step;
         if (pc.duration > 0) this.prevTime %= pc.duration;
         sampleClip(this.model, pc, this.prevTime, this.prevT, this.prevR, this.prevS);
       }

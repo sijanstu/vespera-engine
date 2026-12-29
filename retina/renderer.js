@@ -1424,7 +1424,7 @@ in vec4 vShadow;
 out vec4 o;
 uniform sampler2D uAlbedo, uNormal, uOrm, uHeightTex;
 uniform vec3 uFactor, uSkyAmb, uGroundAmb;
-uniform float uRoughness, uMetallic, uFogDensity, uFogHeight, uWaterLevel, uSize;
+uniform float uRoughness, uMetallic, uFogDensity, uFogHeight, uWaterLevel, uSize, uHurt;
 ${GLSL_SKY}
 ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
@@ -1462,6 +1462,7 @@ void main(){
   col += (uSkyAmb * 0.5 + uSunColor * max(dot(Nm, uSunDir), 0.0) * 0.18) * fres * 0.30;
   col *= mix(1.0, orm.r, 0.35);
   if (metal > 0.5) col = mix(col, albedo * (uSunColor * 0.3 + uSkyAmb * 0.7), 0.35);
+  col = mix(col, vec3(1.0, 0.20, 0.14) * (0.55 + 0.45 * max(dot(Nm, V), 0.0)), clamp(uHurt, 0.0, 1.0) * 0.55);
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -1653,7 +1654,7 @@ layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in float aPart;
 uniform mat4 uProj;
-uniform float uTime, uSwing, uMove, uBob, uHoriz;
+uniform float uTime, uSwing, uMove, uBob, uHoriz, uGuard;
 out vec3 vNormal, vViewPos;
 out float vPart, vLocalY;
 vec3 vRotZ(vec3 p, float a){ float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
@@ -1672,6 +1673,9 @@ void main(){
   float angZ = mix(-0.22, -0.48 + 1.65 * reach, arc);
   float angX = -0.04 - 0.30 * arc * sin(sw * 3.14159);
   float angY = -0.05 - 0.25 * arc * sin(sw * 3.14159);
+  float gd = clamp(uGuard, 0.0, 1.0);
+  angZ = mix(angZ, -1.12, gd);
+  angX = mix(angX, 0.22, gd);
   p = vRotY(vRotX(vRotZ(p, angZ), angX), angY);
   n = vRotY(vRotX(vRotZ(n, angZ), angX), angY);
   p *= 0.64;
@@ -2549,11 +2553,11 @@ let GRID = 513;
 let wasm = null;
 const BOIDS_N = 140;
 const GAME_STATE_WORDS = 32;
-const GAME_ENEMY_WORDS = 12;
+const GAME_ENEMY_WORDS = 24;
 const GAME_NODE_WORDS = 6;
 const GAME_NPC_WORDS = 16;
 const GAME_FX_WORDS = 10;
-const GAME_MAX_ENEMIES = 15;
+const GAME_MAX_ENEMIES = 8;
 const GAME_MAX_NODES = 24;
 const GAME_MAX_NPCS = 18;
 const GAME_FX_MAX = 160;
@@ -4400,10 +4404,11 @@ const lookPointers = new Map();
 
 function effectiveView() { return viewMode === 'tpp' && charPack ? 'tpp' : 'fpp'; }
 function isAiming() { return (aimTouch || aimMouse) && cam.mode === 'walk'; }
+function isGuarding() { return (aimTouch || aimMouse) && cam.mode === 'walk'; }
 function applyLook(dx, dy, touch = false) {
   if (cam.mode === 'cine') return;
   const base = touch ? 0.0042 : (pointerLocked ? 0.0022 : 0.0030);
-  const sens = base * (isAiming() ? 0.62 : 1);
+  const sens = base;
   cam.yaw -= dx * sens;
   const lim = effectiveView() === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
   cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch - dy * sens));
@@ -4428,8 +4433,10 @@ function syncCrouchUI() {
 function syncAimUI() {
   const on = isAiming();
   const el = document.getElementById('btnAim');
-  if (el) { el.classList.toggle('on', aimTouch); el.setAttribute('aria-pressed', aimTouch ? 'true' : 'false'); }
+  if (el) { el.classList.toggle('on', aimTouch); el.setAttribute('aria-pressed', aimTouch ? 'true' : 'false'); el.setAttribute('aria-label', 'Guard'); }
   document.body.classList.toggle('aiming', on);
+  const gt = document.getElementById('guardTag');
+  if (gt) gt.textContent = on ? 'Guarding' : 'Guard';
 }
 function syncViewUI() {
   const eff = effectiveView();
@@ -4500,11 +4507,11 @@ const TUTORIAL_STEPS = [
   { key: 'look', title: 'Look around', touch: 'Drag the world to turn the camera', desktop: 'Move the mouse — click the world to capture it' },
   { key: 'sprint', title: 'Sprint', touch: 'Push the joystick all the way to the edge', desktop: 'Hold Shift while moving' },
   { key: 'jump', title: 'Jump', touch: 'Tap Jump', desktop: 'Press Space' },
-  { key: 'fire', title: 'Strike', touch: 'Tap Fire — hold it to keep swinging', desktop: 'Left click — hold it to keep swinging' },
-  { key: 'aim', title: 'Aim', touch: 'Tap Aim to tighten the camera', desktop: 'Hold right click to aim' },
-  { key: 'use', title: 'Interact', touch: 'Tap Use near a villager or the glowing prompt', desktop: 'Press F or E near a villager or target' },
+  { key: 'fire', title: 'Strike', touch: 'Tap Fire — chain three swings into a combo', desktop: 'Left click — chain three swings into a combo' },
+  { key: 'guard', title: 'Guard', touch: 'Tap Guard to block strikes from the front', desktop: 'Hold right click to guard against frontal strikes' },
+  { key: 'slay', title: 'Slay a raider', touch: 'Hunt down a raider and finish them with Fire', desktop: 'Hunt down a raider and finish them with left click' },
 ];
-const TUTORIAL_FLAGS = { move: false, look: false, sprint: false, jump: false, fire: false, aim: false, use: false };
+const TUTORIAL_FLAGS = { move: false, look: false, sprint: false, jump: false, fire: false, guard: false, slay: false };
 let tutorialDone = false;
 try { tutorialDone = localStorage.getItem(TUTORIAL_KEY) === 'done'; } catch (_) { /* ignore */ }
 let tutorialActive = false, tutorialIdx = 0, tutorialLastCheck = 0;
@@ -4881,7 +4888,7 @@ function updateCamera(dt) {
   const baseFov = 58 * Math.PI / 180;
   let targetFov = baseFov;
   if (cam.mode === 'walk') {
-    if (isAiming()) targetFov = (effView === 'tpp' ? 46 : 42) * Math.PI / 180;
+    if (isGuarding()) targetFov = 55 * Math.PI / 180;
     else if (effView === 'tpp' && playerSprinting && playerMoving) targetFov = 61 * Math.PI / 180;
     const lim = effView === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
     cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch));
@@ -4937,7 +4944,7 @@ function updateCamera(dt) {
       const eyeH = 1.70 - 0.58 * crouchBlend;
       if (effView === 'tpp') {
         // Shoulder camera: orbits the player, pulls in on aim and shortens against walls/terrain.
-        const aim = isAiming();
+        const aim = false;
         const pivot = [rx, ry + eyeH * 0.93 + 0.02, rz];
         // Narrow portrait screens need a little extra distance so the avatar doesn't fill the view.
         const aspect = canvas.width / Math.max(1, canvas.height);
@@ -5396,6 +5403,7 @@ function render(time) {
       const inst = c.inst, model = inst.model;
       gl.uniformMatrix4fv(cu.uModel, false, c.mat);
       gl.uniform1i(cu.uJointRow, c.row);
+      gl.uniform1f(cu.uHurt, c.hurt || 0);
       for (const prim of model.prims) {
         const mat = prim.isOutfit ? prim.variants[Math.min(c.colorway, prim.variants.length - 1)] : prim.variants[0];
         let fr = mat.factor[0], fg = mat.factor[1], fb = mat.factor[2];
@@ -5411,6 +5419,17 @@ function render(time) {
         gl.bindVertexArray(prim.vao);
         gl.drawElements(gl.TRIANGLES, prim.indexCount, prim.indexType, 0);
         statDraws++; statTris += prim.indexCount / 3;
+      }
+      if (c.weapon && weaponMesh) {
+        gl.uniform1f(cu.uRoughness, 1.0);
+        gl.uniform1f(cu.uMetallic, 1.0);
+        gl.uniform3f(cu.uFactor, 1.0, 1.0, 1.0);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, weaponAlbedoTex);
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, weaponNormalTex);
+        gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, weaponOrmTex);
+        gl.bindVertexArray(weaponMesh.vao);
+        gl.drawElements(gl.TRIANGLES, weaponMesh.count, gl.UNSIGNED_SHORT, 0);
+        statDraws++; statTris += weaponMesh.count / 3;
       }
     }
     gl.bindVertexArray(null);
@@ -5682,6 +5701,7 @@ function render(time) {
       gl.uniform1f(progViewmodel.u.uMove, viewMove);
       gl.uniform1f(progViewmodel.u.uBob, viewBob);
       gl.uniform1f(progViewmodel.u.uSkin, selectedSkin);
+      gl.uniform1f(progViewmodel.u.uGuard, isGuarding() ? 1 : 0);
       gl.uniform1f(progViewmodel.u.uHoriz, Math.max(0.34, Math.min(1, (canvas.width / Math.max(1, canvas.height)) / 1.6)));
       gl.uniform1f(progViewmodel.u.uExposure, exposure * 0.9);
       gl.uniform3f(progViewmodel.u.uSunView, V3.dot(sunDir, right), V3.dot(sunDir, up), -V3.dot(sunDir, fwd));
@@ -5733,6 +5753,8 @@ function setSkin(i, silent = false) {
     el.classList.toggle('on', on);
     el.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
+  const wn = document.getElementById('weaponNote');
+  if (wn) wn.textContent = `${SKINS[selectedSkin].outfit} · 3-hit combo`;
   if (!silent) audio?.ui('click');
 }
 
@@ -5758,6 +5780,14 @@ const CHAR_TEX_W = CHAR_JOINTS * 4;
 const CHAR_DIST = QCFG.npcDist;
 let charPack = null;
 let charJointTex = null;
+let weaponMesh = null, weaponAlbedoTex = null, weaponNormalTex = null, weaponOrmTex = null;
+const RAIDER_NAMES = ['Raider', 'Brute', 'Skirmisher'];
+const RAIDER_LOOKS = [
+  { model: 'ranger_m', colorway: 1, scale: 1.02, hairTint: [0.13, 0.11, 0.11], skinTint: [0.88, 0.82, 0.76], outfitTint: [1.10, 0.78, 0.78] },
+  { model: 'peasant_m', colorway: 1, scale: 1.12, hairTint: [0.20, 0.15, 0.12], skinTint: [0.84, 0.78, 0.72], outfitTint: [0.96, 0.68, 0.64] },
+  { model: 'ranger_f', colorway: 1, scale: 0.94, hairTint: [0.42, 0.25, 0.16], skinTint: [0.92, 0.88, 0.84], outfitTint: [1.08, 0.72, 0.74] },
+];
+function raiderLook(variant) { return RAIDER_LOOKS[((Math.round(variant) % 3) + 3) % 3]; }
 const charJointData = new Float32Array(CHAR_TEX_W * CHAR_MAX * 4);
 const charNear = [];
 const charSlots = [];
@@ -5827,29 +5857,34 @@ function updateCharacters(dt) {
   const rx = playerPrev[0] + (playerCur[0] - playerPrev[0]) * a;
   const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
   const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
-  // Third-person player avatar: Wardrobe skin → outfit model/colourway + combat/locomotion clips.
+  // Third-person player avatar: Wardrobe skin → outfit + sword clips (combo, guard, locomotion).
   if (inWalk && effView === 'tpp' && alive) {
     const look = playerLook();
     if (!playerInst) playerInst = new CharacterInstance(charPack, look.model);
     else playerInst.setModel(look.model);
     playerInst.colorway = look.colorway;
-    let clip = 'Idle_Loop', fade = 0.2, loop = true;
-    if (st[5] > 0.001) { clip = 'Sword_Regular_A'; fade = 0.05; loop = false; }
+    let clip = 'Sword_Idle', fade = 0.18, loop = true, speed = 1;
+    if (st[5] > 0.001) {
+      const ci = Math.round(st[31]) % 3;
+      clip = ci === 0 ? 'Sword_Regular_A' : ci === 1 ? 'Sword_Regular_B' : 'Sword_Regular_C';
+      fade = 0.04; loop = false; speed = ci === 2 ? 2.15 : 1.05;
+    } else if (isGuarding()) { clip = 'Sword_Block'; fade = 0.10; loop = true; speed = 1.0; }
     else if (!playerGrounded) clip = 'Jump_Loop';
     else if (crouch) clip = playerMoving ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop';
     else if (playerMoving) clip = playerSprinting ? 'Sprint_Loop' : 'Jog_Fwd_Loop';
-    playerInst.update(dt, clip, { fade, loop, time: 0 });
+    playerInst.update(dt, clip, { fade, loop, time: 0, speed });
     charJointData.set(playerInst.joints, row * CHAR_TEX_W * 4);
     if (!playerMat) playerMat = new Float32Array(16);
     charModelMatrix(playerMat, rx, ry, rz, Math.PI - cam.yaw, 1.0);
     charVisible.push({
       row, inst: playerInst, mat: playerMat, colorway: look.colorway,
       hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint, isPlayer: true,
+      weapon: true, hurt: st[4] > 0 ? Math.min(1, st[4] / 0.38) : 0,
     });
     row++;
   }
   for (const e of charNear) {
-    const look = npcLook(e.role, e.variant);
+    const look = raiderLook(e.variant);
     let slot = charSlots[e.index];
     if (!slot) {
       slot = charSlots[e.index] = { inst: new CharacterInstance(charPack, look.model), modelKey: look.model };
@@ -5858,16 +5893,37 @@ function updateCharacters(dt) {
       slot.modelKey = look.model;
     }
     slot.inst.colorway = look.colorway;
-    const clip = npcClip(e);
-    slot.inst.update(dt, clip, {
-      fade: 0.26,
-      time: clip === 'Walk_Loop' ? e.clock * 0.9 + e.variant * 7.0 : e.variant * 2.7,
-    });
+    let clip = 'Idle_Loop', fade = 0.18, loop = true, speed = 1, hint = 0;
+    if (!e.alive) {
+      // Death01 plays once and holds its final pose until the next wave resets the raider.
+      clip = 'Death01'; fade = 0.08; loop = false; speed = 1.15; hint = 0;
+    } else if (e.ai === 4 || (e.hitKind === 1 && e.hitTimer > 0)) {
+      clip = 'Hit_Knockback'; fade = 0.05; loop = false; speed = 1.55; hint = 0;
+    } else if (e.hitTimer > 0) {
+      clip = 'Hit_Chest'; fade = 0.04; loop = false; speed = 1.0; hint = 0;
+    } else if (e.ai === 2) {
+      clip = e.variant === 1 ? 'Sword_Regular_B' : 'Sword_Regular_A';
+      fade = 0.05; loop = false; speed = e.variant === 1 ? 0.92 : 1.10; hint = 0;
+    } else if (e.ai === 3) {
+      clip = 'Sword_Idle'; fade = 0.14; loop = true; speed = 1.0; hint = 0;
+    } else if (e.moving) {
+      clip = e.ai === 1 ? (e.variant === 2 ? 'Sprint_Loop' : 'Jog_Fwd_Loop') : 'Walk_Loop';
+      fade = 0.18; loop = true; speed = 1.0;
+      hint = e.clock * (e.ai === 1 ? 1.0 : 0.5) + e.variant * 2.1;
+    } else {
+      clip = e.ai === 1 ? 'Sword_Idle' : 'Idle_Loop';
+      fade = 0.22; loop = true; speed = 1.0; hint = e.variant * 2.7 + e.clock * 0.15;
+    }
+    slot.inst.update(dt, clip, { fade, loop, time: hint, speed });
     if (row >= CHAR_MAX) continue;
     charJointData.set(slot.inst.joints, row * CHAR_TEX_W * 4);
     if (!slot.mat) slot.mat = new Float32Array(16);
     charModelMatrix(slot.mat, e.x, e.y, e.z, e.yaw, look.scale);
-    charVisible.push({ row, inst: slot.inst, mat: slot.mat, colorway: look.colorway, hairTint: look.hairTint, skinTint: look.skinTint });
+    charVisible.push({
+      row, inst: slot.inst, mat: slot.mat, colorway: look.colorway,
+      hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint,
+      weapon: true, hurt: e.alive ? Math.min(1, e.hitTimer / 0.28) : 0,
+    });
     row++;
   }
   if (row > 0) {
@@ -5888,76 +5944,28 @@ function updateCharacters(dt) {
 function syncGameplayProps() {
   if (!scene || !scene.gameplay || !wasm) return;
   const gp = scene.gameplay;
-  const noFoes = location.search.includes('nofoes');
   const st = gameState();
-  const nd = f32view(gameNodesPtr, gp.nodeCount * GAME_NODE_WORDS);
   const en = f32view(gameEnemiesPtr, gp.enemyCount * GAME_ENEMY_WORDS);
-  const hb = gp.herbBucket;
-  const mask = Math.trunc(st[19]);
-  let hn = 0;
-  for (let i = 0; i < gp.nodeCount; i++) {
-    if (mask & (1 << i)) continue;
-    const o = i * GAME_NODE_WORDS, b = hn * 7;
-    const variant = nd[o + 4];
-    hb.inst[b] = nd[o]; hb.inst[b + 1] = nd[o + 1]; hb.inst[b + 2] = nd[o + 2];
-    hb.inst[b + 3] = 0.82 + variant * 0.30;
-    hb.inst[b + 4] = variant * 6.2831853;
-    hb.inst[b + 5] = 0;
-    hb.inst[b + 6] = variant;
-    hn++;
-  }
-  hb.n = hn;
-  const sb = gp.slimeBucket;
-  let sn = 0;
-  if (!noFoes) for (let i = 0; i < gp.enemyCount; i++) {
-    const o = i * GAME_ENEMY_WORDS;
-    if (en[o + 6] < 0.5) continue;
-    const b = sn * 7;
-    const variant = en[o + 11];
-    sb.inst[b] = en[o]; sb.inst[b + 1] = en[o + 1]; sb.inst[b + 2] = en[o + 2];
-    sb.inst[b + 3] = 0.78 + variant * 0.20;
-    sb.inst[b + 4] = en[o + 3];
-    sb.inst[b + 5] = Math.min(1, Math.max(0, en[o + 7] / 0.22));
-    sb.inst[b + 6] = variant;
-    sn++;
-  }
-  sb.n = sn;
-  // Villagers: flat Blood buffer -> instanced procedural humanoids with role costumes and a rig.
-  // variation = role + 8*variant + 16*gesture + 64*state + 0.45*gestureAmount; aux = animation phase.
-  const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
-  const nb = gp.npcBucket;
-  let nn = 0;
+  // Skinned raiders: build the near list (alive plus fresh corpses for the death pose).
   charNear.length = 0;
   const useModels = !!charPack;
-  for (let i = 0; i < gp.npcCount; i++) {
-    const o = i * GAME_NPC_WORDS, b = nn * 7;
-    const role = Math.round(np[o + 4]);
-    const variant = Math.max(0, Math.min(0.999, np[o + 5]));
-    const state = Math.round(np[o + 8]);
-    const clock = np[o + 7];
-    const gesture = Math.round(np[o + 12]);
-    const gTimer = np[o + 13];
-    const talkTimer = np[o + 10];
-    if (useModels) {
-      const dx = np[o] - cam.pos[0], dz = np[o + 2] - cam.pos[2];
-      if (dx * dx + dz * dz < CHAR_DIST * CHAR_DIST) {
-        charNear.push({ index: i, x: np[o], y: np[o + 1], z: np[o + 2], yaw: np[o + 3], role, variant, state, clock, gesture, talkTimer });
-        continue;
+  if (useModels) {
+    for (let i = 0; i < gp.enemyCount; i++) {
+      const o = i * GAME_ENEMY_WORDS;
+      const alive = en[o + 6] > 0.5;
+      if (!alive && en[o + 10] > 14) continue;
+      const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
+      if (dx * dx + dz * dz < (CHAR_DIST + 10) * (CHAR_DIST + 10)) {
+        charNear.push({
+          index: i, x: en[o], y: en[o + 1], z: en[o + 2], yaw: en[o + 3],
+          variant: Math.round(en[o + 11]), alive, ai: Math.round(en[o + 12]),
+          stateTimer: en[o + 13], hitTimer: en[o + 7], hitKind: Math.round(en[o + 18]),
+          clock: en[o + 9], moving: en[o + 19] > 0.5, deadTimer: en[o + 10],
+        });
       }
     }
-    let gAmt = 0;
-    if (gesture === 1) gAmt = Math.max(0, Math.min(1, gTimer / 0.28, (1.6 - gTimer) / 0.28));
-    else if (gesture === 2) gAmt = Math.max(0, Math.min(1, talkTimer / 0.28)) * 0.8;
-    const sc = role === 4 ? 0.68 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
-    const speed = gesture === 1 ? 7.4 : state === 1 ? 6.4 : state === 0 ? 3.1 : 0.42;
-    const phase = clock * speed + variant * 6.2831853;
-    nb.inst[b] = np[o]; nb.inst[b + 1] = np[o + 1]; nb.inst[b + 2] = np[o + 2];
-    nb.inst[b + 3] = sc; nb.inst[b + 4] = np[o + 3]; nb.inst[b + 5] = phase;
-    nb.inst[b + 6] = role + 8 * Math.floor(variant * 2) + 16 * gesture + 64 * state + gAmt * 0.45;
-    nn++;
   }
-  nb.n = nn;
-  // Deterministic ichor FX -> two dynamic buckets (droplets, ground stains).
+  // Deterministic blood FX -> two dynamic buckets (droplets, ground stains).
   const fx = f32view(fxPtr, GAME_FX_MAX * GAME_FX_WORDS);
   const db = gp.dropBucket, stb = gp.stainBucket;
   let dn = 0, stn = 0;
@@ -5973,7 +5981,6 @@ function syncGameplayProps() {
       db.inst[b + 6] = (s * 0.37) % 1;
       dn++;
     } else {
-      // Stains hold full size then shrink out over their final 12% of life.
       const fade = Math.min(1, rem * 8);
       const b = stn * 7;
       stb.inst[b] = fx[o]; stb.inst[b + 1] = fx[o + 1]; stb.inst[b + 2] = fx[o + 2];
@@ -5983,7 +5990,7 @@ function syncGameplayProps() {
     }
   }
   db.n = dn; stb.n = stn;
-  // Contact shadow batch: one instanced draw grounds villagers, slimes and the third-person player.
+  // Contact shadow batch: grounds the third-person player and living raiders.
   let cc = 0;
   const cx = cam.pos[0], cz = cam.pos[2];
   const cMax2 = 92 * 92;
@@ -5993,28 +6000,17 @@ function syncGameplayProps() {
     contactTmp[b + 3] = 0.46; contactTmp[b + 4] = 0.88;
     cc++;
   }
-  for (let i = 0; i < gp.npcCount && cc < CONTACT_MAX - 16; i++) {
-    const o = i * GAME_NPC_WORDS;
-    const x = np[o], z = np[o + 2];
-    const dx = x - cx, dz = z - cz;
-    if (dx * dx + dz * dz > cMax2) continue;
-    const role = Math.round(np[o + 4]), variant = np[o + 5];
-    const sc = role === 4 ? 0.68 : (role === 2 ? 1.05 : 0.96 + variant * 0.08);
-    const b = cc * 5;
-    contactTmp[b] = x; contactTmp[b + 1] = np[o + 1] + 0.055; contactTmp[b + 2] = z;
-    contactTmp[b + 3] = (role === 0 ? 0.62 : 0.50) * sc + 0.06;
-    contactTmp[b + 4] = role === 0 ? 0.92 : 0.78;
-    cc++;
-  }
   for (let i = 0; i < gp.enemyCount && cc < CONTACT_MAX; i++) {
     const o = i * GAME_ENEMY_WORDS;
     if (en[o + 6] < 0.5) continue;
     const x = en[o], z = en[o + 2];
     const dx = x - cx, dz = z - cz;
     if (dx * dx + dz * dz > cMax2) continue;
+    const variant = Math.round(en[o + 11]) % 3;
+    const sc = RAIDER_LOOKS[variant].scale;
     const b = cc * 5;
     contactTmp[b] = x; contactTmp[b + 1] = en[o + 1] + 0.045; contactTmp[b + 2] = z;
-    contactTmp[b + 3] = 0.74 + en[o + 11] * 0.16; contactTmp[b + 4] = 0.66;
+    contactTmp[b + 3] = 0.52 * sc; contactTmp[b + 4] = 0.82;
     cc++;
   }
   contactCount = cc;
@@ -6113,26 +6109,19 @@ function buildOverlayElements() {
   const npWrap = document.getElementById('nameplates');
   const mobWrap = document.getElementById('mobBars');
   const floatWrap = document.getElementById('floatLayer');
-  if (!npWrap || !mobWrap || !scene || !scene.gameplay) return;
-  npWrap.textContent = ''; mobWrap.textContent = '';
+  if (!mobWrap || !scene || !scene.gameplay) return;
+  if (npWrap) npWrap.textContent = '';
+  mobWrap.textContent = '';
   nameplateEls = []; mobEls = [];
   const gp = scene.gameplay;
-  const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
-  for (let i = 0; i < gp.npcCount; i++) {
-    const el = document.createElement('div');
-    el.className = 'nameplate';
-    el.textContent = NPC_ROLE_NAMES[Math.round(np[i * GAME_NPC_WORDS + 4])] || 'Villager';
-    npWrap.appendChild(el);
-    nameplateEls.push({ el, x: NaN, y: NaN, op: -1, show: false });
-  }
   for (let i = 0; i < gp.enemyCount; i++) {
     const el = document.createElement('div');
     el.className = 'mob';
-    const nm = document.createElement('span'); nm.className = 'mob-name'; nm.textContent = 'Bramble slime';
+    const nm = document.createElement('span'); nm.className = 'mob-name'; nm.textContent = RAIDER_NAMES[i % 3];
     const bar = document.createElement('span'); bar.className = 'mob-bar';
     const fill = document.createElement('b'); bar.appendChild(fill);
     el.append(nm, bar); mobWrap.appendChild(el);
-    mobEls.push({ el, fill, x: NaN, y: NaN, op: -1, w: -1, show: false });
+    mobEls.push({ el, fill, x: NaN, y: NaN, op: -1, w: -1, show: false, windup: false });
   }
   if (floatWrap && floatEls.length === 0) {
     for (let i = 0; i < 12; i++) {
@@ -6152,57 +6141,31 @@ function hideOverlays() {
   overlayLast = 0;
 }
 
-// Throttled world-space DOM overlays: villager nameplates, slime health bars and floating combat text.
-// Only visible elements are touched, only when their projected position/opacity actually changed.
+// Throttled world-space DOM overlays: raider name + health bars and floating combat text.
 function refreshOverlays() {
   if (!scene || !scene.gameplay) return;
   const now = performance.now();
-  if (now - overlayLast < 80) return;
+  if (now - overlayLast < 70) return;
   overlayLast = now;
   const st = gameState();
-  const active = cam.mode === 'walk' && st[6] > 0.5;
+  const active = cam.mode === 'walk';
   const vw = window.innerWidth;
-  const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
-  for (let i = 0; i < nameplateEls.length; i++) {
-    const r = nameplateEls[i];
-    let show = false, sx = 0, sy = 0, op = 0;
-    if (active) {
-      const o = i * GAME_NPC_WORDS;
-      const dx = np[o] - cam.pos[0], dz = np[o + 2] - cam.pos[2];
-      const d2 = dx * dx + dz * dz;
-      if (d2 < 144 && d2 > 0.6) {
-        const p = projectPoint(np[o], np[o + 1] + 2.05, np[o + 2]);
-        if (p.ok && p.x > 26 && p.x < vw - 26 && p.y > 44) {
-          sx = p.x; sy = p.y; op = Math.max(0.35, Math.min(1, 1.28 - Math.sqrt(d2) / 12)); show = true;
-        }
-      }
-    }
-    if (show) {
-      if (!r.show) { r.el.style.visibility = 'visible'; r.show = true; }
-      if (!(Math.abs(sx - r.x) < 0.5 && Math.abs(sy - r.y) < 0.5)) {
-        r.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0) translate(-50%,-100%)`;
-        r.x = sx; r.y = sy;
-      }
-      if (Math.abs(op - r.op) > 0.04) { r.el.style.opacity = op.toFixed(2); r.op = op; }
-    } else if (r.show) {
-      r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1;
-    }
-  }
   const en = gameEnemiesView();
   for (let i = 0; i < mobEls.length; i++) {
     const r = mobEls[i];
-    let show = false, sx = 0, sy = 0, op = 0, hpFrac = 0;
-    if (active) {
+    let show = false, sx = 0, sy = 0, op = 0, hpFrac = 0, windup = false;
+    if (active && en) {
       const o = i * GAME_ENEMY_WORDS;
       if (en[o + 6] > 0.5) {
         const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
         const d2 = dx * dx + dz * dz;
         const hp = en[o + 4], maxHp = Math.max(1, en[o + 5]);
-        if (d2 < 225 && (hp < maxHp - 0.5 || d2 < 56.25)) {
-          const p = projectPoint(en[o], en[o + 1] + 1.52, en[o + 2]);
-          if (p.ok && p.x > 44 && p.x < vw - 44 && p.y > 52) {
-            sx = p.x; sy = p.y; op = Math.max(0.25, Math.min(1, 1.2 - Math.sqrt(d2) / 15)); show = true;
+        if (d2 < 576 && (d2 < 324 || hp < maxHp - 0.5 || st[6] < 0.5)) {
+          const p = projectPoint(en[o], en[o + 1] + 1.95, en[o + 2]);
+          if (p.ok && p.x > 40 && p.x < vw - 40 && p.y > 50) {
+            sx = p.x; sy = p.y; op = Math.max(0.3, Math.min(1, 1.3 - Math.sqrt(d2) / 24)); show = true;
             hpFrac = Math.max(0, Math.min(1, hp / maxHp));
+            windup = Math.round(en[o + 12]) === 2;
           }
         }
       }
@@ -6216,8 +6179,10 @@ function refreshOverlays() {
       if (Math.abs(op - r.op) > 0.04) { r.el.style.opacity = op.toFixed(2); r.op = op; }
       const wPct = Math.round(hpFrac * 100);
       if (wPct !== r.w) { r.fill.style.width = wPct + '%'; r.w = wPct; }
+      if (windup !== r.windup) { r.el.classList.toggle('windup', windup); r.windup = windup; }
     } else if (r.show) {
       r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1;
+      if (r.windup) { r.el.classList.remove('windup'); r.windup = false; }
     }
   }
 }
@@ -6281,90 +6246,13 @@ function playSlash() {
   el.classList.add('swing');
 }
 
-function checkQuestProgress(prevQ, prevLoop) {
-  const st = gameState();
-  const q = Math.round(st[11]), loop = Math.round(st[13]);
-  if (loop > prevLoop) { showToast('New bounty posted · herbs and crates refreshed', 'gold'); spawnFloatCenter('NEW BOUNTY', 'loot', 0, -70); return; }
-  if (q > prevQ) {
-    if (q === 1) { showToast('Bounty complete · +1 tonic', 'good'); spawnFloatCenter('HERBS · +1 TONIC', 'heal', 0, -70); }
-    else if (q === 2) { showToast('Bramble slimes cleared · +1 tonic', 'good'); spawnFloatCenter('SLIMES · +1 TONIC', 'heal', 0, -70); }
-    else if (q === 3) { showToast('All bounties complete · +25 max vitality', 'gold'); spawnFloatCenter('CHAIN COMPLETE · +25 VITALITY', 'heal', 0, -70); }
-  }
-}
+function checkQuestProgress(_prevQ, _prevLoop) { /* combat waves replace the old bounty chain */ }
 
-function findGameTarget() {
-  if (!scene || !scene.gameplay || cam.mode !== 'walk' || !wasm) return null;
-  const st = gameState();
-  if (st[6] < 0.5) return null;
-  const px = playerCur[0], pz = playerCur[2];
-  const q = Math.round(st[11]);
-  // The hall board takes priority at the hall wall/door (its centre is far from the door sill),
-  // even when a herb clump by the well is technically a little closer.
-  if (q === 3) {
-    for (const c of scene.gameplay.interactables) {
-      if (c.kind !== 8) continue;
-      if (Math.hypot(c.x - px, c.z - pz) < 3.85) return { kind: 'hall', id: 0, label: 'Read bounty board · post a new bounty' };
-    }
-  }
-  let best = null, bestD = 1e9;
-  const nd = gameNodesView();
-  const mask = Math.trunc(st[19]);
-  for (let i = 0; i < scene.gameplay.nodeCount; i++) {
-    if (mask & (1 << i)) continue;
-    const o = i * GAME_NODE_WORDS;
-    const d = Math.hypot(nd[o] - px, nd[o + 2] - pz);
-    if (d < 2.55 && d < bestD) { bestD = d; best = { kind: 'herb', id: i, label: 'Gather marsh herb' }; }
-  }
-  const crateMask = Math.trunc(st[20]);
-  for (const c of scene.gameplay.interactables) {
-    const d = Math.hypot(c.x - px, c.z - pz);
-    if (c.kind === 13) {
-      if (d < 2.55 && d < bestD && !(crateMask & (1 << c.site))) {
-        bestD = d; best = { kind: 'crate', id: c.site, label: 'Search supply crate' };
-      }
-    } else if (c.kind === 10) {
-      if (d < 3.2 && d < bestD) {
-        let label = 'Draw water from the well';
-        if (q === 2) label = 'Draw from the well · turn in bounty';
-        else if (st[0] < st[1] - 0.5) label = 'Draw water · restore vitality';
-        bestD = d; best = { kind: 'well', id: c.site, label };
-      }
-    }
-  }
-  // Villagers: talk prompt when close; nearest target of any kind wins.
-  const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
-  for (let i = 0; i < scene.gameplay.npcCount; i++) {
-    const o = i * GAME_NPC_WORDS;
-    const d = Math.hypot(np[o] - px, np[o + 2] - pz);
-    if (d < 3.0 && d < bestD) {
-      const role = Math.round(np[o + 4]);
-      bestD = d; best = { kind: 'npc', id: i, label: `Talk to ${NPC_ROLE_NAMES[role] || 'Villager'}`, x: np[o], z: np[o + 2], y: np[o + 1] };
-    }
-  }
-  return best;
-}
+function findGameTarget() { return null; }
 
 function refreshGameTarget() {
-  const el = document.getElementById('prompt');
   const cross = document.getElementById('crosshair');
-  if (!el) return;
-  gameTarget = findGameTarget();
-  if (gameTarget) {
-    if (el.dataset.label !== gameTarget.label) {
-      document.getElementById('promptText').textContent = gameTarget.label;
-      el.dataset.label = gameTarget.label;
-    }
-    el.classList.add('show');
-  } else {
-    el.classList.remove('show');
-    el.dataset.label = '';
-  }
-  const useBtn = document.getElementById('btnUse');
-  if (useBtn) useBtn.classList.toggle('ready', !!gameTarget);
-  const promptEl = document.getElementById('prompt');
-  if (promptEl) { promptEl.classList.toggle('show', !!gameTarget); }
-  if (cross) {
-    cross.classList.toggle('target', !!gameTarget);
+  if (cross && scene && scene.gameplay) {
     let combat = false;
     const en = gameEnemiesView();
     if (en && cam.mode === 'walk' && gameState()[6] > 0.5) {
@@ -6374,92 +6262,23 @@ function refreshGameTarget() {
         if (en[o + 6] < 0.5) continue;
         const dx = en[o] - playerCur[0], dz = en[o + 2] - playerCur[2];
         const d = Math.hypot(dx, dz);
-        if (d < 7.5 && d > 0.05 && (dx * fx + dz * fz) / d > 0.45) { combat = true; break; }
+        if (d < 6.5 && d > 0.05 && (dx * fx + dz * fz) / d > 0.45) { combat = true; break; }
       }
     }
     cross.classList.toggle('combat', combat);
   }
 }
 
-function useGameTarget() {
-  if (!wasm || cam.mode !== 'walk') return;
-  refreshGameTarget();
-  if (!gameTarget) return;
-  TUTORIAL_FLAGS.use = true;
-  const t = gameTarget;
-  const st = gameState();
-  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
-  if (t.kind === 'npc') {
-    const q = Math.round(st[11]);
-    const res = Number(wasm.vespera_npc_talk(BigInt(t.id), BigInt(q), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS, BigInt(scene.gameplay.npcCount)));
-    if (res > 0) {
-      const lineId = res - 1, role = Math.floor(lineId / 8), slot = lineId % 8;
-      showSubtitle(NPC_ROLE_NAMES[role] || 'Villager', NPC_LINES[role]?.[slot] || '…', 4.2);
-      const np = f32view(npcPtr, scene.gameplay.npcCount * GAME_NPC_WORDS);
-      const o = t.id * GAME_NPC_WORDS;
-      // Pair each line slot with a distinct bark variant so repeat conversations stay lively.
-      audio?.speak(role, Math.floor(Math.max(0, Math.min(0.999, np[o + 5])) * 8) + slot, [np[o], np[o + 1], np[o + 2]]);
-    }
-    refreshGameTarget();
-    refreshHud(true);
-    return;
-  }
-  if (t.kind === 'herb') {
-    const code = Number(wasm.vespera_game_gather(BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
-    if (code === 8) showToast('Herb satchel is full', 'gold');
-    else if (code === 9) showToast('Already gathered');
-    else { showToast('Marsh herb gathered', 'good'); spawnFloatCenter('+1 MARSH HERB', 'loot', 0, 34); checkQuestProgress(prevQ, prevLoop); }
-  } else if (t.kind === 'crate') {
-    const code = Number(wasm.vespera_game_interact(0n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
-    if (code === 10) { showToast('Supply crate · +1 tonic', 'good'); spawnFloatCenter('+1 TONIC', 'loot', 0, 34); }
-    else if (code === 11) showToast('Tonic pouch is full', 'gold');
-    else if (code === 12) showToast('Already searched');
-  } else if (t.kind === 'well') {
-    const code = Number(wasm.vespera_game_interact(1n, BigInt(t.id), gameStatePtr, GAME_STATE_WORDS));
-    if (code === 20) { showToast('Well water restores vitality', 'good'); spawnFloatCenter('VITALITY RESTORED', 'heal', 0, 34); }
-    else if (code === 21) { spawnFloatCenter('VITALITY RESTORED', 'heal', 0, 34); checkQuestProgress(prevQ, prevLoop); }
-  } else if (t.kind === 'hall') {
-    Number(wasm.vespera_game_interact(2n, 0n, gameStatePtr, GAME_STATE_WORDS));
-    checkQuestProgress(prevQ, prevLoop);
-  }
-  pumpGameEvents();
-  refreshGameTarget();
-  refreshHud(true);
-}
+function useGameTarget() { /* no interactables in the combat game */ }
 
-function selectGameSlot(slot) {
-  if (!wasm) return;
-  wasm.vespera_game_select(BigInt(((slot % 3) + 3) % 3), gameStatePtr, GAME_STATE_WORDS);
-  pumpGameEvents();
-  refreshHud(true);
-}
-
-function cycleGameSlot(dir) {
-  if (!wasm) return;
-  selectGameSlot(Math.round(gameState()[2]) + dir);
-}
-
-function useSelectedItem() {
-  if (!wasm || cam.mode !== 'walk') return;
-  const st = gameState();
-  if (st[6] < 0.5) return;
-  const sel = Math.round(st[2]);
-  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
-  const code = Number(wasm.vespera_game_use(gameStatePtr, GAME_STATE_WORDS));
-  if (code === 1) { showToast(sel === 0 ? 'Ate a marsh herb · +12 vitality' : 'Drank a tonic · +45 vitality', 'good'); spawnFloatCenter(sel === 0 ? '+12' : '+45', 'heal', 58, -44); }
-  else if (code === 2) showToast('Already at full vitality');
-  else if (code === 3) showToast('Bag slot is empty');
-  else if (code === 4) showToast('Wisp embers are bounty loot');
-  checkQuestProgress(prevQ, prevLoop);
-  pumpGameEvents();
-  refreshHud(true);
-}
+function selectGameSlot(_slot) { /* weapon-only combat: slots removed */ }
+function cycleGameSlot(_dir) {}
+function useSelectedItem() { /* items removed: guard and fight */ }
 
 function tryAttack() {
   if (!wasm || cam.mode !== 'walk' || !scene || !scene.gameplay) return;
   const st = gameState();
   if (st[6] < 0.5) return;
-  const prevQ = Math.round(st[11]), prevLoop = Math.round(st[13]);
   const enBefore = gameEnemiesView();
   const before = new Float32Array(scene.gameplay.enemyCount * 5);
   for (let i = 0; i < scene.gameplay.enemyCount; i++) {
@@ -6474,8 +6293,8 @@ function tryAttack() {
   TUTORIAL_FLAGS.fire = true;
   playSlash();
   if (ev & 1) {
-    // Blood launches deterministic ichor bursts for every slime actually damaged or cleansed.
     const en = gameEnemiesView();
+    const hitNames = [];
     for (let i = 0; i < scene.gameplay.enemyCount; i++) {
       const b = i * 5;
       if (before[b] < 0.5) continue;
@@ -6483,20 +6302,18 @@ function tryAttack() {
       const killed = en[o + 6] < 0.5;
       const damaged = en[o + 4] < before[b + 1] - 0.01;
       if (!killed && !damaged) continue;
+      const dmg = Math.max(1, Math.round(before[b + 1] - en[o + 4]));
       const ex = before[b + 2], ey = before[b + 3], ez = before[b + 4];
       const kind = killed ? 1 : 0;
       wasm.vespera_fx_burst(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS,
-        ex, ey + 0.55, ez, ex - playerCur[0], ez - playerCur[2], BigInt(kind), kind ? 1.5 : 1.0);
-      if (!combatPos) combatPos = [ex, ey + 0.65, ez];
-      spawnFloatWorld(kind ? 'CLEANSED' : '-' + Math.min(34, Math.round(before[b + 1])), kind ? 'kill' : 'dmg', ex, ey + 1.72, ez);
-      if (kind) triggerKillFlash();
+        ex, ey + 0.75, ez, ex - playerCur[0], ez - playerCur[2], BigInt(kind), kind ? 1.6 : 1.0);
+      if (!combatPos) combatPos = [ex, ey + 0.85, ez];
+      spawnFloatWorld(killed ? 'SLAIN' : '-' + dmg, kind ? 'kill' : 'dmg', ex, ey + 1.85, ez);
+      if (killed) { triggerKillFlash(); hitNames.push(RAIDER_NAMES[Math.round(en[o + 11]) % 3]); }
     }
     flashHit((ev & 2) !== 0);
     cam.pitch = Math.min(1.45, cam.pitch + 0.006);
-  }
-  if (ev & 2) {
-    showToast((ev & 4) ? 'Bramble slime cleansed · +1 wisp ember' : 'Bramble slime cleansed', 'good');
-    checkQuestProgress(prevQ, prevLoop);
+    if (ev & 2) showToast((hitNames[0] || 'Raider') + ' slain', 'good');
   }
   pumpGameEvents();
   refreshHud(true);
@@ -6518,33 +6335,56 @@ function refreshHud(force = false) {
   }
   const hpText = document.getElementById('hpText');
   if (hpText) hpText.textContent = `${hp} / ${hpMax}`;
-  const counts = [Math.round(st[8]), Math.round(st[9]), Math.round(st[10])];
-  const sel = Math.round(st[2]);
-  document.querySelectorAll('#slots .slot').forEach((el) => {
-    const i = Number(el.dataset.slot);
-    el.classList.toggle('on', i === sel);
-    el.classList.toggle('zero', counts[i] <= 0);
-    const ct = el.querySelector('.ct');
-    if (ct && ct.textContent !== String(counts[i])) ct.textContent = String(counts[i]);
-  });
-  const q = Math.round(st[11]), loop = Math.round(st[13]), prog = Math.round(st[12]), score = Math.round(st[21]);
-  const roman = QUEST_ROMAN[Math.min(loop, QUEST_ROMAN.length - 1)] || String(loop + 1);
-  let kicker, title, progress, reward, frac;
-  if (q === 0) { kicker = `Village bounty · ${roman}`; title = 'Gather marsh herbs'; progress = `${prog} / 3`; reward = 'Reward · Tonic'; frac = prog / 3; }
-  else if (q === 1) { kicker = `Village bounty · ${roman}`; title = 'Clear the bramble slimes'; progress = `${prog} / 3`; reward = 'Reward · Tonic'; frac = prog / 3; }
-  else if (q === 2) { kicker = `Village bounty · ${roman}`; title = 'Draw from the village well'; progress = 'Return to the plaza'; reward = 'Reward · +25 vitality'; frac = 1; }
-  else { kicker = `Score ${score}`; title = 'Bounties complete'; progress = `Loop ${loop + 1} cleared`; reward = 'Hall board · new bounty'; frac = 1; }
+  const slots = document.querySelectorAll('#slots .slot');
+  if (slots.length) {
+    const sel = Math.round(st[2]);
+    const counts = [Math.round(st[8]), Math.round(st[9]), Math.round(st[10])];
+    slots.forEach((el) => {
+      const i = Number(el.dataset.slot);
+      el.classList.toggle('on', i === sel);
+      el.classList.toggle('zero', counts[i] <= 0);
+      const ct = el.querySelector('.ct');
+      if (ct && ct.textContent !== String(counts[i])) ct.textContent = String(counts[i]);
+    });
+  }
+  const wave = Math.round(st[11]) + 1;
+  const alive = Math.round(st[12]);
+  const waveSize = Math.max(1, Math.round(st[9]) || scene.gameplay?.enemyCount || 8);
+  const kills = Math.round(st[10]);
+  const nextT = Math.max(0, st[13]);
+  let nearest = Infinity;
+  const en = gameEnemiesView();
+  if (en && scene.gameplay) {
+    for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+      const o = i * GAME_ENEMY_WORDS;
+      if (en[o + 6] < 0.5) continue;
+      const d = Math.hypot(en[o] - playerCur[0], en[o + 2] - playerCur[2]);
+      if (d < nearest) nearest = d;
+    }
+  }
   const setText = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
-  setText('questKicker', kicker); setText('questTitle', title); setText('questProgress', progress); setText('questReward', reward);
+  setText('questKicker', `Raiders · Wave ${wave}`);
+  if (alive > 0) {
+    setText('questTitle', 'Hunt the raiders');
+    setText('questProgress', `${alive} left`);
+    setText('questReward', `Nearest raider · ${Number.isFinite(nearest) ? Math.max(1, Math.round(nearest)) + ' m' : '—'} · Kills ${kills}`);
+  } else {
+    setText('questTitle', 'Wave cleared');
+    setText('questProgress', `${nextT.toFixed(1)}s`);
+    setText('questReward', `Next raiders inbound · Kills ${kills}`);
+  }
   const qb = document.getElementById('questBar');
-  if (qb) qb.style.width = (Math.max(0, Math.min(1, frac)) * 100).toFixed(1) + '%';
+  if (qb) {
+    const frac = alive > 0 ? (waveSize - alive) / waveSize : 1;
+    qb.style.width = (Math.max(0, Math.min(1, frac)) * 100).toFixed(1) + '%';
+  }
   const hurtEl = document.getElementById('hurt');
   if (hurtEl) hurtEl.style.opacity = String(Math.min(0.9, Math.max(0, st[4] / 0.36) * 0.78));
   const dead = st[6] < 0.5;
   const deathEl = document.getElementById('death');
   if (deathEl) {
     deathEl.classList.toggle('show', dead);
-    if (dead) setText('deathText', `Returning to the plaza in ${Math.max(0, st[7]).toFixed(1)}s…`);
+    if (dead) setText('deathText', `Returning to the village in ${Math.max(0, st[7]).toFixed(1)}s…`);
   }
 }
 
@@ -6560,22 +6400,9 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.code === 'KeyE' || e.code === 'KeyF') { e.preventDefault(); useGameTarget(); }
-  else if (e.code === 'KeyR') { e.preventDefault(); useSelectedItem(); }
   else if (e.code === 'KeyC') { e.preventDefault(); crouch = !crouch; syncCrouchUI(); audio?.ui('click'); }
   else if (e.code === 'KeyV') { e.preventDefault(); toggleView(); }
-  else if (e.code === 'Digit1') selectGameSlot(0);
-  else if (e.code === 'Digit2') selectGameSlot(1);
-  else if (e.code === 'Digit3') selectGameSlot(2);
-  else if (e.code === 'KeyQ') cycleGameSlot(1);
 });
-window.addEventListener('wheel', (e) => {
-  if (cam.mode !== 'walk') return;
-  const t = e.target;
-  if (t && t.closest && t.closest('.bar, .settings')) return;
-  if (e.cancelable) e.preventDefault();
-  cycleGameSlot(e.deltaY > 0 ? 1 : -1);
-}, { passive: false });
 document.addEventListener('mousedown', (e) => {
   if (cam.mode !== 'walk' || isTypingTarget(e.target)) return;
   const t = e.target;
@@ -6693,38 +6520,15 @@ function rebuildScene(preset, seed) {
   if (IS_TOUCH && !GAME_UI) setBarOpen(true);
   // Reset lighting to the preset's own time of day.
   wasm.vespera_boids_init(BigInt(preset), BigInt(seed), boidsPtr, BOIDS_N * 8, BigInt(BOIDS_N));
-  // Reset the Blood gameplay layer and gather interactables (wells, crates, hall board).
+  // Reset the Blood combat layer: the player, first raid wave and blood FX pools.
   wasm.vespera_game_init(gameStatePtr, GAME_STATE_WORDS);
-  const gpNodeN = Number(wasm.vespera_game_nodes(BigInt(preset), BigInt(seed), gameNodesPtr, GAME_MAX_NODES * GAME_NODE_WORDS, BigInt(GAME_MAX_NODES)));
   const gpEnemyN = Number(wasm.vespera_game_enemies_init(BigInt(preset), BigInt(seed), gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(GAME_MAX_ENEMIES)));
-  const gpNpcN = Number(wasm.vespera_npc_init(BigInt(preset), BigInt(seed), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS, BigInt(GAME_MAX_NPCS)));
   wasm.vespera_fx_init(fxPtr, GAME_FX_MAX * GAME_FX_WORDS, BigInt(GAME_FX_MAX));
   gameSeq = 0; footAccum = 0; combatPos = null; hideSubtitle();
-  const siteOf = (x, z) => {
-    let bi = 0, bd = 1e18;
-    for (let s = 0; s < 3; s++) {
-      const dx = x - world.sites[s * 4], dz = z - world.sites[s * 4 + 1];
-      const d = dx * dx + dz * dz;
-      if (d < bd) { bd = d; bi = s; }
-    }
-    return bi;
-  };
-  const interactables = [];
-  for (let i = 0; i < world.count; i++) {
-    const o = i * 8, kind = Math.round(world.instances[o + 5]);
-    if (kind === 10 || kind === 13 || kind === 8) {
-      const ix = world.instances[o], iz = world.instances[o + 2];
-      interactables.push({ kind, x: ix, z: iz, site: siteOf(ix, iz) });
-    }
-  }
-  scene.interactables = interactables;
-  const herbBucket = makeGameplayBucket(29, GAME_MAX_NODES);
-  const slimeBucket = makeGameplayBucket(30, GAME_MAX_ENEMIES);
-  const npcBucket = makeGameplayBucket(31, GAME_MAX_NPCS);
   const dropBucket = makeGameplayBucket(32, GAME_FX_MAX);
   const stainBucket = makeGameplayBucket(33, GAME_FX_MAX);
-  scene.props.push(herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket);
-  scene.gameplay = { nodeCount: gpNodeN, enemyCount: gpEnemyN, npcCount: gpNpcN, herbBucket, slimeBucket, npcBucket, dropBucket, stainBucket, interactables };
+  scene.props.push(dropBucket, stainBucket);
+  scene.gameplay = { nodeCount: 0, enemyCount: gpEnemyN, npcCount: 0, dropBucket, stainBucket, interactables: [] };
   gameTarget = null;
   buildOverlayElements();
   syncGameplayProps();
@@ -6961,20 +6765,6 @@ function wireTouchControls() {
   tap('btnCrouch', () => { if (cam.mode === 'walk') { crouch = !crouch; syncCrouchUI(); } });
   tap('btnAim', () => { if (cam.mode === 'walk') { aimTouch = !aimTouch; syncAimUI(); } });
   tap('btnView', () => toggleView());
-  tap('btnUse', () => { if (cam.mode === 'walk') useGameTarget(); });
-  tap('btnItem', () => { if (cam.mode === 'walk') useSelectedItem(); });
-  document.querySelectorAll('#slots .slot').forEach((el) => {
-    el.addEventListener('pointerdown', (e) => {
-      if (!IS_TOUCH || cam.mode !== 'walk') return;
-      e.preventDefault(); e.stopPropagation(); audio?.unlock();
-      selectGameSlot(Number(el.dataset.slot) || 0);
-    });
-  });
-  document.getElementById('prompt')?.addEventListener('pointerdown', (e) => {
-    if (!IS_TOUCH || cam.mode !== 'walk') return;
-    e.preventDefault(); e.stopPropagation(); audio?.unlock();
-    useGameTarget();
-  });
 }
 
 // ── Sound & accessibility settings ───────────────────────────────────────────────────────────
@@ -7153,7 +6943,8 @@ function updateTutorial(now) {
   if (!tutorialActive) return;
   if (now - tutorialLastCheck < 80) return;
   tutorialLastCheck = now;
-  if (isAiming()) TUTORIAL_FLAGS.aim = true;
+  if (isGuarding()) TUTORIAL_FLAGS.guard = true;
+  if (gameState()[10] > 0.5) TUTORIAL_FLAGS.slay = true;
   let advanced = false;
   while (tutorialIdx < TUTORIAL_STEPS.length && TUTORIAL_FLAGS[TUTORIAL_STEPS[tutorialIdx].key]) { tutorialIdx++; advanced = true; }
   if (advanced && tutorialIdx >= TUTORIAL_STEPS.length) {
@@ -7447,10 +7238,10 @@ function stepSim(fixedDt) {
         playFootstep(st[0], st[1], st[2], sprinting);
       }
     }
-    // Blood gameplay tick: slime AI, player damage/death/respawn timers. Zero movement inputs while dead.
+    // Blood combat tick: raider AI/waves, player damage/death/respawn and guard state.
     const hpBeforeHit = gst[0];
     const gev = Number(wasm.vespera_game_step(BigInt(preset), BigInt(seed), gameStatePtr, GAME_STATE_WORDS,
-      gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2]));
+      gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2], cam.yaw, isGuarding() ? 1n : 0n));
     if ((gev & 1) && gst[0] < hpBeforeHit - 0.01) {
       spawnFloatCenter('-' + Math.max(1, Math.round(hpBeforeHit - gst[0])), 'hurt', 46, 40);
     }
@@ -7468,13 +7259,9 @@ function stepSim(fixedDt) {
       spawnFloatCenter('RESPAWNED', 'heal', 0, -20);
       showToast('You wake beside the village well', 'gold');
     }
+    if (gev & 8) showToast('Wave cleared · more raiders incoming', 'gold');
+    if (gev & 16) showToast('Raiders incoming · wave ' + (Math.round(gameState()[11]) + 1), 'good');
   }
-  // Villagers stroll and greet in every camera mode; while not walking nobody is close enough to stop them.
-  const nst = f32view(gameStatePtr, GAME_STATE_WORDS);
-  const inWalk = cam.mode === 'walk';
-  const alive = inWalk && nst[6] > 0.5;
-  wasm.vespera_npc_step(BigInt(preset), BigInt(seed), npcPtr, GAME_MAX_NPCS * GAME_NPC_WORDS,
-    BigInt(scene.gameplay.npcCount), fixedDt, inWalk ? playerCur[0] : 1e6, inWalk ? playerCur[2] : 1e6, alive ? 1n : 0n);
   wasm.vespera_fx_step(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS, fixedDt);
   pumpGameEvents();
   simMs = performance.now() - t0;
@@ -7542,6 +7329,108 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+
+// Build the third-person sword once: all vertices are weighted 100% to the right-hand joint, so the
+// existing skinned character shader poses it with whatever clip is playing. A 4×1 palette texture
+// colours steel blade, gold guard and leather grip in a single draw call per character.
+function buildWeaponMesh() {
+  const hp = [-0.735, 1.425, -0.037];
+  const axX = [0.0, -0.99, 0.12], axY = [1.0, 0.0, 0.0], axZ = [0.0, 0.12, 0.99];
+  const toBind = (x, y, z) => [
+    hp[0] + axX[0] * x + axY[0] * y + axZ[0] * z,
+    hp[1] + axX[1] * x + axY[1] * y + axZ[1] * z,
+    hp[2] + axX[2] * x + axY[2] * y + axZ[2] * z,
+  ];
+  const toBindN = (x, y, z) => [
+    axX[0] * x + axY[0] * y + axZ[0] * z,
+    axX[1] * x + axY[1] * y + axZ[1] * z,
+    axX[2] * x + axY[2] * y + axZ[2] * z,
+  ];
+  const pos = [], nor = [], uv = [], idx = [];
+  const pushTri = (p0, p1, p2, u) => {
+    const e1 = V3.sub(p1, p0), e2 = V3.sub(p2, p0);
+    const n = V3.norm(V3.cross(e1, e2));
+    const base = pos.length / 3;
+    for (const p of [p0, p1, p2]) {
+      const bp = toBind(p[0], p[1], p[2]); pos.push(bp[0], bp[1], bp[2]);
+      const bn = toBindN(n[0], n[1], n[2]); nor.push(bn[0], bn[1], bn[2]);
+      uv.push(u, 0.5);
+    }
+    idx.push(base, base + 1, base + 2);
+  };
+  const pushQuad = (p0, p1, p2, p3, u) => { pushTri(p0, p1, p2, u); pushTri(p0, p2, p3, u); };
+  const addBox = (x0, x1, y0, y1, z0, z1, u) => {
+    pushQuad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], u);
+    pushQuad([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], u);
+    pushQuad([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0], u);
+    pushQuad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], u);
+    pushQuad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], u);
+    pushQuad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1], u);
+  };
+  const STEEL = 0.125, GOLD = 0.375, LEATHER = 0.625, DARK = 0.875;
+  // Tapered blade + tip.
+  const w0 = 0.048, t0 = 0.013, w1 = 0.032, t1 = 0.009, z0 = 0.12, z1 = 0.98, zt = 1.13;
+  const A = [-w0, -t0, z0], B = [w0, -t0, z0], C = [w0, t0, z0], D = [-w0, t0, z0];
+  const A2 = [-w1, -t1, z1], B2 = [w1, -t1, z1], C2 = [w1, t1, z1], D2 = [-w1, t1, z1];
+  pushQuad(A, B, B2, A2, STEEL);
+  pushQuad(B, C, C2, B2, STEEL);
+  pushQuad(C, D, D2, C2, STEEL);
+  pushQuad(D, A, A2, D2, STEEL);
+  const T = [0, 0, zt];
+  pushTri(A2, B2, T, STEEL); pushTri(B2, C2, T, STEEL);
+  pushTri(C2, D2, T, STEEL); pushTri(D2, A2, T, STEEL);
+  // Guard, wrapped grip and pommel.
+  addBox(-0.105, 0.105, -0.026, 0.026, 0.06, 0.125, GOLD);
+  addBox(-0.024, 0.024, -0.024, 0.024, -0.16, 0.06, LEATHER);
+  addBox(-0.036, 0.036, -0.036, 0.036, -0.21, -0.16, GOLD);
+  addBox(-0.012, 0.012, -0.038, 0.038, -0.215, -0.205, DARK);
+  const jointIdx = 34; // hand_r in the shared 65-joint Quaternius rig
+  const verts = pos.length / 3;
+  const stride = 16;
+  const data = new Float32Array(verts * stride);
+  for (let i = 0; i < verts; i++) {
+    const o = i * stride;
+    data[o] = pos[i * 3]; data[o + 1] = pos[i * 3 + 1]; data[o + 2] = pos[i * 3 + 2];
+    data[o + 3] = nor[i * 3]; data[o + 4] = nor[i * 3 + 1]; data[o + 5] = nor[i * 3 + 2];
+    data[o + 6] = uv[i * 2]; data[o + 7] = uv[i * 2 + 1];
+    data[o + 8] = jointIdx; data[o + 9] = 0; data[o + 10] = 0; data[o + 11] = 0;
+    data[o + 12] = 1; data[o + 13] = 0; data[o + 14] = 0; data[o + 15] = 0;
+  }
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  const ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+  const BS = stride * 4;
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, BS, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, BS, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, BS, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, BS, 32);
+  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, BS, 48);
+  gl.bindVertexArray(null);
+  const mkTex = (w, h, data, filter) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(data));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+  weaponAlbedoTex = mkTex(4, 1, [
+    190, 198, 210, 255,  198, 152, 72, 255,  96, 60, 38, 255,  52, 48, 50, 255,
+  ], gl.NEAREST);
+  weaponOrmTex = mkTex(4, 1, [
+    255, 72, 255, 255,  255, 112, 235, 255,  255, 196, 0, 255,  255, 220, 20, 255,
+  ], gl.NEAREST);
+  weaponNormalTex = mkTex(1, 1, [128, 128, 255, 255], gl.NEAREST);
+  weaponMesh = { vao, count: idx.length };
+}
+
 async function start() {
   gl.getExtension('EXT_color_buffer_float');
   gl.getExtension('EXT_color_buffer_half_float');
@@ -7549,6 +7438,7 @@ async function start() {
   await initWasm();
   propGeos = buildPropGeos();
   buildViewmodelMesh();
+  buildWeaponMesh();
   detailTex = makeDetailTexture();
   patternTex[0] = makePatternTexture(0);
   patternTex[1] = makePatternTexture(1);

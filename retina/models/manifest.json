@@ -37,7 +37,7 @@
   },
   "animations": {
     "file": "anim.glb",
-    "bytes": 343140,
+    "bytes": 524736,
     "clips": [
       "Idle_Loop",
       "Idle_FoldArms_Loop",
@@ -49,7 +49,14 @@
       "Crouch_Idle_Loop",
       "Crouch_Fwd_Loop",
       "Jump_Loop",
+      "Sword_Idle",
       "Sword_Regular_A",
+      "Sword_Regular_B",
+      "Sword_Regular_C",
+      "Sword_Block",
+      "Death01",
+      "Hit_Chest",
+      "Hit_Knockback",
       "Interact",
       "PickUp_Table",
       "Yes",
@@ -57,5 +64,5 @@
       "TreeChopping_Loop"
     ]
   },
-  "totalBytes": 4282900
+  "totalBytes": 4464496
 }

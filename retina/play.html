@@ -140,8 +140,19 @@
   .pause-btn:hover { color: var(--ink); border-color: var(--red); }
   .pause-btn svg { width: 11px; height: 11px; }
 
-  /* Health + item slots */
-  .vitals { position: absolute; left: calc(max(18px, var(--sa-l)) + 4px); bottom: calc(max(18px, var(--sa-b)) + 4px); display: flex; flex-direction: column; gap: 7px; width: 304px; }
+  /* Health + weapon */
+  .vitals { position: absolute; left: calc(max(18px, var(--sa-l)) + 4px); bottom: calc(max(18px, var(--sa-b)) + 4px); display: flex; flex-direction: column; gap: 6px; width: 304px; }
+  .weapon-chip { display: flex; align-items: center; gap: 9px; padding: 6px 10px; background: var(--panel); border: 1px solid rgba(255, 255, 255, .10); border-left: 2px solid var(--ink-3); box-shadow: 0 8px 22px rgba(0, 0, 0, .24); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  body[data-touch="on"] .weapon-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(8, 8, 8, .74); }
+  .weapon-chip > svg { width: 15px; height: 15px; color: var(--red); flex: none; }
+  .weapon-chip b { display: block; font: 500 9.5px/1.1 var(--mono); letter-spacing: .06em; color: var(--ink); }
+  .weapon-chip small { display: block; margin-top: 3px; font: 400 8px/1.1 var(--mono); color: var(--ink-3); letter-spacing: .02em; }
+  .weapon-chip .guard-tag { margin-left: auto; font: 500 7.5px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); padding: 3px 5px; border: 1px solid var(--line-3); }
+  body.aiming .weapon-chip .guard-tag { color: #0a0a0a; background: var(--red); border-color: var(--red); }
+  .mob.windup .mob-name { color: #ff7a88; }
+  .mob.windup .mob-bar b { background: #ffe0d0; }
+  .mob.windup .mob-bar { border-color: var(--red-hot); box-shadow: 0 0 10px rgba(242, 54, 82, .6); }
+  .step-dot, .steps-now > i { flex: none; }
   .health { display: flex; align-items: center; gap: 10px; padding: 8px 11px; background: var(--panel); border: 1px solid rgba(255, 255, 255, .10); box-shadow: 0 10px 26px rgba(0, 0, 0, .28); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
   body[data-touch="on"] .health, body[data-touch="on"] .slot { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(8, 8, 8, .74); }
   .health > svg { width: 17px; height: 17px; color: var(--red); flex: none; }
@@ -261,8 +272,11 @@
   .tbtn-view { width: 46px; height: 46px; right: calc(max(16px, var(--sa-r)) + 2px); bottom: calc(max(16px, var(--sa-b)) + 154px); font-size: 11px; letter-spacing: .02em; }
   .tbtn-view::after { content: 'View'; font: 500 6.5px/1 var(--mono); letter-spacing: .12em; opacity: .72; }
   .tbtn-view.alt { background: rgba(220, 31, 58, .82); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
-  body[data-touch="on"] .vitals { left: calc(max(16px, var(--sa-l)) + 126px); bottom: calc(max(16px, var(--sa-b)) + 4px); width: min(316px, calc(100vw - 136px - 222px)); gap: 5px; }
-  body[data-touch="on"] .health { padding: 6px 9px 7px; gap: 8px; }
+  body[data-touch="on"] .vitals { left: calc(max(16px, var(--sa-l)) + 126px); bottom: calc(max(16px, var(--sa-b)) + 4px); width: min(276px, calc(100vw - 136px - 204px)); gap: 4px; }
+  body[data-touch="on"] .health { padding: 5px 9px 6px; gap: 8px; }
+  body[data-touch="on"] .weapon-chip { padding: 4px 8px; gap: 7px; }
+  body[data-touch="on"] .weapon-chip small { display: none; }
+  body[data-touch="on"] .weapon-chip .guard-tag { display: none; }
   body[data-touch="on"] .health > svg { width: 14px; height: 14px; }
   body[data-touch="on"] .slot { padding: 6px 6px; gap: 5px; justify-content: center; touch-action: manipulation; }
   body[data-touch="on"] .slot .nm { display: none; }
@@ -388,9 +402,9 @@
       <div class="lobby-meta"><span id="lobbyRealm">Alpine Dawn</span><span class="dot" aria-hidden="true"></span><span id="lobbyTag">Alpine village at first light</span></div>
     </header>
     <div class="lobby-main">
-      <p class="lobby-kicker">A living world in Blood &amp; WebGL2</p>
+      <p class="lobby-kicker">Steel only · Blood owns every strike</p>
       <h1 class="lobby-title">Vespera<em>Realms</em></h1>
-      <p class="lobby-lede">Step into a hand-built village. Take a bounty from the hall, gather marsh herbs, clear the bramble slimes, and find your way home before dusk.</p>
+      <p class="lobby-lede">Raiders have taken the village. Enter the realm, hunt them down with your longsword, guard their strikes and survive the next wave. No herbs, no errands — only the fight.</p>
       <div class="lobby-actions">
         <button class="cta" id="playBtn" type="button"><span>Enter the realm</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M12 5l7 7-7 7"/></svg></button>
         <div class="lobby-secondary">
@@ -411,7 +425,7 @@
         <button class="realm-btn seed" id="lobbyReseed" type="button"><b>New seed</b><small id="lobbySeed">Seed 42</small></button>
       </div>
       <div class="lobby-side">
-        <span class="lobby-note">Landscape on phones · Headphones recommended</span>
+        <span class="lobby-note">Landscape on phones · Find the raiders · Survive the waves</span>
         <a class="lobby-link" href="./demo.html">Showcase demo</a>
       </div>
     </footer>
@@ -438,10 +452,10 @@
   <div class="gh-top">
     <div class="gh-realm"><i aria-hidden="true"></i><div><b id="ghRealm">Alpine Dawn</b><small id="ghPlace">Alpine village at first light</small></div></div>
     <div class="bounty" id="questBox">
-      <div class="bounty-kicker" id="questKicker">Village bounty</div>
-      <div class="bounty-row"><strong id="questTitle">Gather marsh herbs</strong><span id="questProgress">0 / 3</span></div>
+      <div class="bounty-kicker" id="questKicker">Raiders · Wave 1</div>
+      <div class="bounty-row"><strong id="questTitle">Hunt the raiders</strong><span id="questProgress">8 left</span></div>
       <div class="bounty-bar"><i id="questBar"></i></div>
-      <div class="bounty-reward" id="questReward">Reward · Tonic</div>
+      <div class="bounty-reward" id="questReward">Nearest raider · — · Kills 0</div>
     </div>
   <aside class="steps" id="stepsCard" hidden aria-label="First steps">
     <div class="steps-head"><span id="stepsLabel">First steps · 1 / 7</span><button id="stepsSkip" type="button">Skip</button></div>
@@ -465,26 +479,23 @@
         <div class="health-bar"><i id="hpBar"></i></div>
       </div>
     </div>
-    <div class="slots" id="slots">
-      <div class="slot on" data-slot="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19c1.2-8 5.9-12.8 14-14-1 8.2-5.2 13-12.4 14.2M5 19c2.8-4.9 6.1-8.2 10.4-10.2" fill="none" stroke="#dc1f3a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nm">Herb</span><b class="ct" id="ct0">0</b><kbd>1</kbd></div>
-      <div class="slot" data-slot="1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 4h5M10.5 4v5.2L6 17.4A2 2 0 0 0 7.8 20.4h8.4A2 2 0 0 0 18 17.4l-4.5-8.2V4M8.1 14.7h7.8" fill="none" stroke="#e0a34a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="nm">Tonic</span><b class="ct" id="ct1">0</b><kbd>2</kbd></div>
-      <div class="slot" data-slot="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c3.1 3.6 5.4 6.4 5.4 9.4a5.4 5.4 0 0 1-10.8 0c0-2 1.1-4 2.7-6.1.7 1.4 1.4 2.2 2.1 2.6.2-2.1.3-4.2.6-5.9Z" fill="none" stroke="#f23652" stroke-width="1.7" stroke-linejoin="round"/></svg><span class="nm">Ember</span><b class="ct" id="ct2">0</b><kbd>3</kbd></div>
+    <div class="weapon-chip">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M14 5h5v5M9.5 14.5l3 3M8 16l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><b>Longsword</b><small id="weaponNote">Wayfarer · 3-hit combo</small></div>
+      <span class="guard-tag" id="guardTag">Guard</span>
     </div>
   </div>
 
-  <div class="prompt" id="prompt"><kbd>F</kbd><span id="promptText"></span></div>
   <div class="subtitle" id="subtitle" role="status" aria-live="polite" aria-atomic="true"><div class="subtitle-speaker" id="subtitleSpeaker"></div><div class="subtitle-text" id="subtitleText"></div></div>
   <div class="toast" id="toast"></div>
-  <div class="death" id="death"><div class="death-card"><small>THE VILLAGE KEEPS WATCH</small><h2>You fell</h2><p id="deathText">Returning to the plaza…</p></div></div>
+  <div class="death" id="death"><div class="death-card"><small>THE RAIDERS CLOSE IN</small><h2>You fell</h2><p id="deathText">Returning to the village…</p></div></div>
 
   <div class="touch-ui" id="touchUi" role="group" aria-label="Touch controls">
     <div class="joy" id="joy" aria-label="Move joystick"><div class="joy-knob" id="joyKnob"></div><span class="joy-label">Move · edge sprints</span></div>
     <button class="tbtn tbtn-fire" id="btnFire" type="button" aria-label="Fire or attack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M14 5h5v5M9.5 14.5l3 3M8 16l-2.5 2.5"/></svg><span>Fire</span></button>
-    <button class="tbtn tbtn-aim" id="btnAim" type="button" aria-label="Aim" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Aim</span></button>
+    <button class="tbtn tbtn-aim" id="btnAim" type="button" aria-label="Guard" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.9 8.1 7 10 4.1-1.9 7-5.6 7-10V6l-7-3Z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg><span>Guard</span></button>
     <button class="tbtn tbtn-jump" id="btnJump" type="button" aria-label="Jump"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span>Jump</span></button>
     <button class="tbtn tbtn-crouch" id="btnCrouch" type="button" aria-label="Crouch" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v7M8 9l4 4 4-4M5 19h14"/></svg><span>Crouch</span></button>
-    <button class="tbtn tbtn-use" id="btnUse" type="button" aria-label="Interact"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10M8 7l4-4 4 4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span>Use</span></button>
-    <button class="tbtn tbtn-item" id="btnItem" type="button" aria-label="Use selected item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3.5h5M10.5 3.5v5.2L6 17.4A2 2 0 0 0 7.8 20.4h8.4A2 2 0 0 0 18 17.4l-4.5-8.2V3.5"/></svg><span>Item</span></button>
     <button class="tbtn tbtn-view" id="btnView" type="button" aria-label="Switch to first person view">1P</button>
   </div>
 </div>
@@ -551,13 +562,10 @@
     <dl class="map-list">
       <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows</dt><dd>Move · hold <kbd>Shift</kbd> to sprint</dd>
       <dt>Mouse</dt><dd>Look · click the world to capture the pointer, <kbd>Esc</kbd> pauses; click-drag also looks</dd>
-      <dt>Left click</dt><dd>Fire / swing — hold to keep swinging</dd>
-      <dt>Right click</dt><dd>Hold to aim (tighter camera, slower look)</dd>
+      <dt>Left click</dt><dd>Sword strike — chain three hits into a combo (hold to keep swinging)</dd>
+      <dt>Right click</dt><dd>Hold to Guard: blocks 78% of frontal damage</dd>
       <dt><kbd>Space</kbd></dt><dd>Jump</dd>
       <dt><kbd>C</kbd></dt><dd>Crouch toggle (jump stands back up)</dd>
-      <dt><kbd>F</kbd> / <kbd>E</kbd></dt><dd>Talk or use the highlighted target</dd>
-      <dt><kbd>R</kbd></dt><dd>Use the selected bag item</dd>
-      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Q</kbd> / wheel</dt><dd>Select Herb · Tonic · Ember</dd>
       <dt><kbd>V</kbd></dt><dd>Switch first-person ↔ third-person view</dd>
       <dt><kbd>M</kbd></dt><dd>Mute / unmute sound</dd>
       <dt><kbd>Esc</kbd></dt><dd>Pause · resume or return to the lobby</dd>
@@ -568,13 +576,10 @@
     <dl class="map-list">
       <dt>Joystick (left)</dt><dd>Move · push to the edge to sprint</dd>
       <dt>Drag the world</dt><dd>Look around</dd>
-      <dt>Fire</dt><dd>Swing — hold to keep swinging</dd>
-      <dt>Aim</dt><dd>Toggle aim (tighter camera, slower look)</dd>
+      <dt>Fire</dt><dd>Sword strike — chain three hits into a combo (hold to keep swinging)</dd>
+      <dt>Guard</dt><dd>Toggle Guard: blocks 78% of frontal damage</dd>
       <dt>Jump</dt><dd>Jump</dd>
       <dt>Crouch</dt><dd>Toggle crouch (jump stands back up)</dd>
-      <dt>Use</dt><dd>Talk or use the highlighted target (the prompt is tappable too)</dd>
-      <dt>Item</dt><dd>Use the selected bag item</dd>
-      <dt>Slots</dt><dd>Tap Herb · Tonic · Ember to select</dd>
       <dt>1P / 3P</dt><dd>Switch first-person ↔ third-person view</dd>
       <dt>Menu</dt><dd>Pause, switch realm, wardrobe, controls and sound</dd>
     </dl>

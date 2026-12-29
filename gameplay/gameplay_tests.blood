@@ -6,147 +6,117 @@ fn fresh() -> Vec<f32> {
     s
 }
 
-test "quest chain: gather herbs, slay slimes, draw from the well and post a new bounty" {
+test "combo swings hit in front, chain A-B-C, and reset after the window" {
     let s: Vec<f32> = fresh()
-    assert s[0u64] == 100.0 && s[1u64] == 100.0 && s[6u64] == 1.0
-    assert gameplay.gather(0u64, mut s) == 1i64
-    assert gameplay.gather(0u64, mut s) == 9i64
-    assert gameplay.gather(1u64, mut s) == 1i64
-    assert gameplay.gather(2u64, mut s) == 2i64
-    assert s[11u64] == 1.0 && s[9u64] == 1.0 && s[8u64] == 3.0
-    // Quest 1: slay three slimes with the melee swing. Facing +x uses yaw = -pi/2.
-    let e: Vec<f32> = Vec.filled<f32>(gameplay.ENEMY_WORDS, 0.0)
-    e[0u64] = 1.2; e[1u64] = 0.0; e[2u64] = 0.0; e[4u64] = 60.0; e[5u64] = 60.0; e[6u64] = 1.0
-    assert (gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
-    assert e[4u64] == 26.0
-    assert s[3u64] > 0.0
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    // Facing +x uses yaw = -pi/2. Put one enemy in front and one behind.
+    e[0u64] = 1.2; e[1u64] = 0.0; e[2u64] = 0.0; e[4u64] = 200.0; e[5u64] = 200.0; e[6u64] = 1.0
+    let b: u64 = gameplay.ENEMY_WORDS
+    e[b] = -1.2; e[b + 2u64] = 0.0; e[b + 4u64] = 100.0; e[b + 5u64] = 100.0; e[b + 6u64] = 1.0
+    assert (gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
+    assert s[31u64] == 0.0 && e[4u64] == 172.0 && e[b + 4u64] == 100.0
+    assert e[12u64] == 4.0 && e[7u64] > 0.0
     // Cooldown blocks an instant second swing.
-    assert gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) == 8i64
-    // Swing behind the player misses at reach; two connected hits kill a slime.
-    e[0u64] = 2.0
+    assert gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, -1.5707963) == 8i64
+    // Second hit in the chain uses Sword B damage.
     s[3u64] = 0.0
-    assert gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, 1.5707963) == 0i64
-    e[0u64] = 1.2
-    for _ in 0..3u64 {
-        e[6u64] = 1.0; e[4u64] = 60.0
-        s[3u64] = 0.0
-        gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963)
-        s[3u64] = 0.0
-        let kill_ev: i64 = gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963)
-        assert (kill_ev & 2i64) == 2i64
-    }
-    assert s[14u64] == 3.0
-    assert s[11u64] == 2.0
-    assert s[10u64] == 3.0 && s[9u64] == 2.0
-    // Quest 2: draw from the well -> max health upgrade and loop complete.
-    s[0u64] = 10.0
-    assert gameplay.interact_well(0u64, mut s) == 21i64
-    assert s[11u64] == 3.0 && s[1u64] == 125.0 && s[0u64] == 125.0
-    assert gameplay.interact_crate(0u64, mut s) == 10i64
-    assert s[9u64] == 3.0
-    assert gameplay.interact_crate(0u64, mut s) == 12i64
-    // New bounty regrows nodes, crates and resets the chain.
-    assert gameplay.interact_hall(mut s) == 30i64
-    assert s[13u64] == 1.0 && s[11u64] == 0.0 && s[19u64] == 0.0 && s[20u64] == 0.0
-    assert gameplay.gather(0u64, mut s) == 1i64
+    e[0u64] = 1.2; e[2u64] = 0.0
+    assert (gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
+    assert s[31u64] == 1.0 && e[4u64] == 140.0
+    // Third hit finisher deals 50 and kills after two more combos; cooldown long.
+    s[3u64] = 0.0
+    e[0u64] = 1.2; e[2u64] = 0.0
+    assert (gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
+    assert s[31u64] == 2.0 && e[4u64] == 90.0 && s[3u64] > 0.7
+    // Combo window expires -> back to A.
+    s[3u64] = 0.0; s[16u64] = 0.0
+    e[0u64] = 1.2; e[2u64] = 0.0
+    assert (gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
+    assert s[31u64] == 0.0 && e[4u64] == 62.0
+    // Facing away misses at reach.
+    s[3u64] = 0.0; s[16u64] = 0.0
+    e[0u64] = 1.2; e[2u64] = 0.0; e[4u64] = 62.0; e[b + 6u64] = 0.0
+    assert gameplay.attack(mut s, mut e, 2u64, 0.0, 0.0, 1.5707963) == 0i64
+    assert e[4u64] == 62.0
 }
 
-test "inventory healing, caps and selection behave deterministically" {
+test "killing all raiders awards score, starts the next wave and scales veterans" {
     let s: Vec<f32> = fresh()
-    assert gameplay.use_item(mut s) == 3i64 // empty herb slot
-    gameplay.gather(0u64, mut s)
-    s[0u64] = 50.0
-    assert gameplay.use_item(mut s) == 1i64
-    assert s[0u64] == 62.0 && s[8u64] == 0.0
-    gameplay.select_slot(1u64, mut s)
-    assert s[2u64] == 1.0
-    assert gameplay.use_item(mut s) == 3i64
-    // Full health never consumes a tonic.
-    s[0u64] = 100.0
-    s[9u64] = 2.0
-    assert gameplay.use_item(mut s) == 2i64 && s[9u64] == 2.0
-    s[0u64] = 30.0
-    assert gameplay.use_item(mut s) == 1i64 && s[0u64] == 75.0 && s[9u64] == 1.0
-    gameplay.select_slot(2u64, mut s)
-    assert gameplay.use_item(mut s) == 4i64
-    // Herb cap: 9 maximum, then gathering reports full.
-    let s2: Vec<f32> = fresh()
-    for i in 0..9u64 {
-        let r: i64 = gameplay.gather(i, mut s2)
-        assert r == 1i64 || r == 2i64
-    }
-    assert s2[8u64] == 9.0
-    assert gameplay.gather(9u64, mut s2) == 8i64
-}
-
-test "enemies spawn deterministically, chase, hit and respawn; player can die and recover" {
-    let a: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    let b: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
-    let n: u64 = gameplay.enemies_init(0i64, 42u64, mut a, gameplay.MAX_ENEMIES)
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, mut e, gameplay.MAX_ENEMIES)
     assert n == gameplay.MAX_ENEMIES
-    gameplay.enemies_init(0i64, 42u64, mut b, gameplay.MAX_ENEMIES)
-    for i in 0..n * gameplay.ENEMY_WORDS {
-        assert a[i] == b[i]
+    // Finish every raider with finisher swings (reset cooldown manually for the test).
+    for i in 0..n {
+        let b: u64 = i * gameplay.ENEMY_WORDS
+        let ex: f32 = e[b]
+        let ez: f32 = e[b + 2u64]
+        for _ in 0..4u64 {
+            s[3u64] = 0.0; s[16u64] = 0.0
+            gameplay.attack(mut s, mut e, n, ex - 1.0, ez, -1.5707963)
+        }
+        assert e[b + 6u64] < 0.5
     }
-    let nodes: Vec<f32> = Vec.filled<f32>(gameplay.MAX_NODES * gameplay.NODE_WORDS, 0.0)
-    assert gameplay.nodes_for(0i64, 42u64, mut nodes, gameplay.MAX_NODES) == gameplay.MAX_NODES
-    let p = world.preset(0i64, 42u64)
-    for i in 0..gameplay.MAX_NODES {
-        let ox: u64 = i * gameplay.NODE_WORDS
-        let h: f32 = world.height_at(p, nodes[ox], nodes[ox + 2u64])
-        assert nodes[ox + 1u64] >= h - 0.05
+    assert s[10u64] == 8.0
+    // Step: wave clears, 4 s timer begins, then the next wave spawns stronger.
+    let ev: i64 = gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, 0.0, 0.0, 0.0, 0.0)
+    assert (ev & 8i64) == 8i64 && s[13u64] > 0.0 && s[12u64] == 0.0
+    assert e[10u64] > 0.0 // corpses keep their death timer
+    for _ in 0..260u64 {
+        ev = ev | gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, 0.0, 0.0, 0.0, 0.0)
     }
-    // Put the player next to the first slime and let it strike.
-    let s: Vec<f32> = fresh()
-    let px: f32 = a[0u64] + 0.8
-    let pz: f32 = a[2u64]
-    let ev: i64 = 0i64
-    for _ in 0..90u64 {
-        ev = ev | gameplay.step(0i64, 42u64, mut s, mut a, n, 1.0 / 60.0, px, pz)
-    }
-    assert (ev & 1i64) == 1i64
-    assert s[0u64] < 100.0
-    // Drain health until death, then respawn timer restores the player.
-    s[0u64] = 4.0
-    a[8u64] = 0.0
-    let ev2: i64 = gameplay.step(0i64, 42u64, mut s, mut a, n, 1.0 / 60.0, px, pz)
-    assert (ev2 & 2i64) == 2i64 && s[6u64] == 0.0
-    let ev3: i64 = 0i64
-    for _ in 0..160u64 {
-        ev3 = ev3 | gameplay.step(0i64, 42u64, mut s, mut a, n, 1.0 / 60.0, px, pz)
-    }
-    assert (ev3 & 4i64) == 4i64
-    assert s[6u64] == 1.0 && s[0u64] > 0.0
+    assert (ev & 16i64) == 16i64
+    assert s[11u64] == 1.0 && s[13u64] == 0.0 && s[12u64] == 8.0
+    assert e[4u64] > gameplay.variant_hp(0u64, 0u64) && e[6u64] == 1.0
 }
 
-test "actions emit sound cues into the ring without affecting deterministic rules" {
+test "raiders chase, telegraph attacks, damage a guarding player less, and respawn the player" {
     let s: Vec<f32> = fresh()
-    assert s[22u64] == 0.0
-    // Select emits slot tick (cue 25); gather emits gather chime (19).
-    gameplay.select_slot(1u64, mut s)
-    assert s[22u64] == 1.0 && s[23u64] == 25.0
-    gameplay.gather(0u64, mut s)
-    assert s[22u64] == 2.0 && s[24u64] == 19.0
-    // Third herb completes the first bounty: gather + quest-done fanfare (24).
-    gameplay.gather(1u64, mut s)
-    gameplay.gather(2u64, mut s)
-    assert s[22u64] == 5.0
-    assert s[25u64] == 19.0 && s[26u64] == 19.0 && s[27u64] == 24.0
-    // Swing, hit (13) and kill (14) cues.
-    let e: Vec<f32> = Vec.filled<f32>(gameplay.ENEMY_WORDS, 0.0)
-    e[0u64] = 1.2; e[4u64] = 60.0; e[5u64] = 60.0; e[6u64] = 1.0
-    let seq0: u64 = s[22u64].to_u64()
-    assert (gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) & 1i64) == 1i64
-    assert s[22u64] == (seq0 + 2u64).to_f32()
-    assert s[23u64 + (seq0 % 8u64)] == 12.0
-    assert s[23u64 + ((seq0 + 1u64) % 8u64)] == 13.0
-    s[3u64] = 0.0
-    let seq1: u64 = s[22u64].to_u64()
-    assert (gameplay.attack(mut s, mut e, 1u64, 0.0, 0.0, -1.5707963) & 2i64) == 2i64
-    assert s[23u64 + (seq1 % 8u64)] == 12.0
-    assert s[23u64 + ((seq1 + 1u64) % 8u64)] == 14.0
-    // Ring wraps cleanly after many events while the sequence keeps counting.
-    for _ in 0..30u64 { gameplay.select_slot(0u64, mut s) }
-    assert s[22u64] == 39.0
-    assert s[23u64 + (38u64 % 8u64)] == 25.0
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, mut e, gameplay.MAX_ENEMIES)
+    let px: f32 = e[0u64] + 1.0
+    let pz: f32 = e[2u64]
+    let ev: i64 = 0i64
+    let saw_windup: bool = false
+    for _ in 0..180u64 {
+        ev = ev | gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
+        if e[12u64] == 2.0 { saw_windup = true }
+    }
+    assert saw_windup
+    assert (ev & 1i64) == 1i64 && s[0u64] < 100.0
+    // Guarding with the attacker in front reduces the damage of a wind-up.
+    let s2: Vec<f32> = fresh()
+    let e2: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    gameplay.enemies_init(0i64, 42u64, mut e2, gameplay.MAX_ENEMIES)
+    e2[7u64] = 0.0; e2[8u64] = 0.0; e2[12u64] = 2.0; e2[13u64] = 0.10; e2[17u64] = 0.0
+    // Face the enemy (enemy at +x => player facing +x is yaw = -pi/2).
+    let epx2: f32 = e2[0u64] - 1.0
+    let epz2: f32 = e2[2u64]
+    let ev2: i64 = gameplay.step(0i64, 42u64, mut s2, mut e2, 1u64, 1.0 / 60.0, epx2, epz2, -1.5707963, 1.0)
+    assert (ev2 & 1i64) == 1i64
+    let guarded_hp: f32 = s2[0u64]
+    assert guarded_hp > 90.0
+    // Without guard the same hit hurts far more.
+    let s3: Vec<f32> = fresh()
+    let e3: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    gameplay.enemies_init(0i64, 42u64, mut e3, gameplay.MAX_ENEMIES)
+    e3[7u64] = 0.0; e3[8u64] = 0.0; e3[12u64] = 2.0; e3[13u64] = 0.10; e3[17u64] = 0.0
+    let epx3: f32 = e3[0u64] - 1.0
+    let epz3: f32 = e3[2u64]
+    gameplay.step(0i64, 42u64, mut s3, mut e3, 1u64, 1.0 / 60.0, epx3, epz3, -1.5707963, 0.0)
+    assert s3[0u64] < guarded_hp
+    // Drain health until death, then respawn timer restores the player.
+    let s4: Vec<f32> = fresh()
+    let e4: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    gameplay.enemies_init(0i64, 42u64, mut e4, gameplay.MAX_ENEMIES)
+    s4[0u64] = 2.0
+    e4[7u64] = 0.0; e4[8u64] = 0.0; e4[12u64] = 2.0; e4[13u64] = 0.10; e4[17u64] = 0.0
+    let epx4: f32 = e4[0u64] - 1.0
+    let epz4: f32 = e4[2u64]
+    let ev4: i64 = gameplay.step(0i64, 42u64, mut s4, mut e4, 1u64, 1.0 / 60.0, epx4, epz4, 0.0, 0.0)
+    assert (ev4 & 2i64) == 2i64 && s4[6u64] == 0.0 && s4[7u64] > 0.0
+    let ev5: i64 = 0i64
+    for _ in 0..190u64 {
+        ev5 = ev5 | gameplay.step(0i64, 42u64, mut s4, mut e4, 1u64, 1.0 / 60.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    assert (ev5 & 4i64) == 4i64 && s4[6u64] == 1.0 && s4[0u64] == 100.0
 }

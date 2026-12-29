@@ -37,8 +37,11 @@ CLIPS = [
     ("Idle_Loop", 1), ("Idle_FoldArms_Loop", 2), ("Idle_Lantern_Loop", 2),
     ("Idle_Talking_Loop", 1), ("Walk_Loop", 1), ("Jog_Fwd_Loop", 1),
     ("Sprint_Loop", 1), ("Crouch_Idle_Loop", 1), ("Crouch_Fwd_Loop", 1),
-    ("Jump_Loop", 1), ("Sword_Regular_A", 2), ("Interact", 1),
-    ("PickUp_Table", 1), ("Yes", 2), ("Farm_Harvest", 2), ("TreeChopping_Loop", 2),
+    ("Jump_Loop", 1), ("Sword_Idle", 1), ("Sword_Regular_A", 2),
+    ("Sword_Regular_B", 2), ("Sword_Regular_C", 2), ("Sword_Block", 2),
+    ("Death01", 1), ("Hit_Chest", 1), ("Hit_Knockback", 2),
+    ("Interact", 1), ("PickUp_Table", 1), ("Yes", 2),
+    ("Farm_Harvest", 2), ("TreeChopping_Loop", 2),
 ]
 
 MODELS = [

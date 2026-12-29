@@ -143,6 +143,11 @@ Renderer visibility stack (keep these when adding geometry):
   in the instanced procedural bucket. Row 0 is reserved for the third-person player avatar (`PLAYER_LOOKS` mapped from
   the Wardrobe skin). `?nomodels=1` must keep the procedural cast; never touch the cached static shadow
   map for characters. `VESPERA.models()` exposes loaded rows for browser checks.
+- Combat game: `gameplay/gameplay.blood` is combat-only (waves of 8 raiders, combo attack, guard, death/respawn,
+  sound ring); `ENEMY_WORDS = 24` and `GAME_ENEMY_WORDS` in `renderer.js` must stay in sync. Raider visuals are
+  skinned characters from the enemy buffer (`charNear`), with clips Death01/Hit_Chest/Hit_Knockback/Sword_* and a
+  hand-joint-skinned sword VAO. Do not reintroduce herbs, items, villagers, prompts or slots into the game loop. The
+  iOS wrapper lives in `ios/VesperaRealms` (XcodeGen; `web/` is synced at build time; landscape only).
 - Front ends & quality: `play.html` (`data-experience="game"`) is the actual game (lobby, First steps tutorial, compact
   HUD, pause menu, landscape-only touch); `demo.html` is the showcase bar HUD used for demos/regression checks. Both
   share `renderer.js`; keep `window.VESPERA.experience()` returning `game`/`demo`, and keep demo IDs working. `QCFG`

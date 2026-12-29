@@ -31,3 +31,8 @@ node_modules/
 # Blood-built landing page toolchain and build output
 site/.blood-web/
 site/target/
+
+# iOS app build output
+ios/**/build/
+ios/**/xcuserdata/
+.DS_Store

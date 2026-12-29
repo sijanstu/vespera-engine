@@ -1,38 +1,35 @@
 namespace gameplay
 
-/// Deterministic gameplay layer: interaction, inventory, quests and a melee combat prototype.
-/// All truth lives in Blood; the renderer uploads the flat f32 state/enemy/node buffers to the HUD and props.
+/// Deterministic combat layer: the player hunts raiders around the village in escalating waves.
+/// All truth lives in Blood; the renderer uploads player/state and enemy buffers and draws the HUD,
+/// skinned raiders, weapons, blood FX and sound cues.
 ///
 /// State words (`STATE_WORDS` = 32):
-///  0 hp, 1 max_hp, 2 selected_slot (0 herb, 1 tonic, 2 ember), 3 attack_cd, 4 hurt_flash, 5 swing,
-///  6 alive, 7 respawn_timer, 8 herb_count, 9 tonic_count, 10 ember_count,
-///  11 quest_index (0 herbs, 1 slimes, 2 well, 3 all done), 12 quest_progress, 13 quest_loop,
-///  14 kills, 15 herbs_total, 16 crates_opened, 17 wells_used, 18 elapsed_s,
-///  19 harvested_mask (24 bits), 20 crate_mask (3 bits), 21 score,
-///  22 event sequence, 23..30 eight-slot sound event ring (cue IDs from `audio`), 31 reserved.
-/// `retina/audio.js` drains the ring by tracking the sequence counter; events never affect rules.
-/// Node words (`NODE_WORDS` = 6): x, y, z, kind (0 herb), variant, site.
-/// Enemy words (`ENEMY_WORDS` = 12): x, y, z, yaw, hp, max_hp, alive, hurt_timer, attack_cd, anim_phase, respawn_timer, variant.
+///  0 hp, 1 max_hp, 2 unused, 3 attack_cd, 4 hurt_flash, 5 swing_timer, 6 alive, 7 respawn_timer,
+///  8 wave_kills, 9 wave_size, 10 total_kills, 11 wave (0-based), 12 enemies_alive,
+///  13 next_wave_timer, 14 score, 15 combo_next (0..2), 16 combo_timer, 17 guarding,
+///  18 elapsed_s, 19..21 reserved, 22 event seq, 23..30 eight-slot sound event ring,
+///  31 last_combo (clip/damage used by the most recent swing).
+///
+/// Enemy words (`ENEMY_WORDS` = 24):
+///  0 x, 1 y, 2 z, 3 yaw, 4 hp, 5 max_hp, 6 alive, 7 hit_timer, 8 attack_cd, 9 anim_clock,
+///  10 dead_timer, 11 variant (0 Raider, 1 Brute, 2 Skirmisher), 12 ai_state
+///  (0 patrol, 1 chase, 2 windup/attack, 3 recover, 4 stagger), 13 state_timer,
+///  14 home_x, 15 home_z, 16 strafe_sign, 17 attack_hit_done, 18 hit_kind (0 light, 1 heavy),
+///  19 moving, 20..23 reserved.
 pub const STATE_WORDS: u64 = 32u64
-pub const NODE_WORDS: u64 = 6u64
-pub const ENEMY_WORDS: u64 = 12u64
-pub const SITE_COUNT: u64 = 3u64
-pub const HERBS_PER_SITE: u64 = 8u64
-pub const ENEMIES_PER_SITE: u64 = 5u64
-pub const MAX_NODES: u64 = 24u64
-pub const MAX_ENEMIES: u64 = 15u64
-
+pub const ENEMY_WORDS: u64 = 24u64
+pub const MAX_ENEMIES: u64 = 8u64
 pub const HP_BASE: f32 = 100.0
-pub const SLIME_HP: f32 = 60.0
-pub const ATTACK_DAMAGE: f32 = 34.0
-pub const ATTACK_REACH: f32 = 3.0
-pub const ATTACK_COOLDOWN: f32 = 0.42
-pub const SLIME_DAMAGE: f32 = 7.0
-pub const MAX_HERBS: f32 = 9.0
-pub const MAX_TONICS: f32 = 3.0
-pub const MAX_EMBERS: f32 = 9.0
-pub const QUEST_HERBS: f32 = 3.0
-pub const QUEST_KILLS: f32 = 3.0
+pub const ATTACK_REACH: f32 = 2.9
+pub const ATTACK_CONE: f32 = 0.05
+pub const COMBO_WINDOW: f32 = 1.10
+pub const SWING_SECONDS: f32 = 0.34
+pub const WAVE_DELAY: f32 = 4.0
+pub const RESPAWN_SECONDS: f32 = 3.0
+pub const AGGRO_RADIUS: f32 = 8.5
+pub const LOSE_RADIUS: f32 = 30.0
+pub const WINDUP_HIT_AT: f32 = 0.24
 
 @derive(Copy)
 pub struct Spot { pub x: f32, pub y: f32, pub z: f32 }
@@ -43,18 +40,9 @@ fn rand01(mut r: math.Rng) -> f32 {
 
 fn clampf(v: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(v, lo, hi) }
 
-fn bit_for(idx: u64) -> f32 {
-    let b: f32 = 1.0
-    for _ in 0..idx {
-        b *= 2.0
-    }
-    b
-}
-
-fn has_bit(mask: f32, idx: u64) -> bool {
-    let b: f32 = bit_for(idx)
-    let q: f32 = std.f32.floor(mask / (b * 2.0)) * (b * 2.0)
-    (mask - q) >= b
+fn yaw_to(dx: f32, dz: f32) -> f32 {
+    // Local +Z is the character's face; matches charModelMatrix's Y rotation in the renderer.
+    std.f32.atan2(-dx, dz)
 }
 
 /// Append a cue id to the 8-slot sound event ring (words 23..30) and bump the sequence in word 22.
@@ -64,7 +52,6 @@ fn emit(mut state: [f32], cue: u64) {
     state[22u64] = (seq + 1u64).to_f32()
 }
 
-/// Ring spot around a settlement, nudged inward if the band falls over water.
 fn ring_spot(p: world.Preset, site: u64, angle: f32, radius: f32) -> Spot {
     let st: world.Site = world.site_at(p, site)
     let x0: f32 = st.x + std.f32.cos(angle) * radius
@@ -73,183 +60,119 @@ fn ring_spot(p: world.Preset, site: u64, angle: f32, radius: f32) -> Spot {
     if h0 >= p.water_level + 0.25 {
         Spot { x: x0, y: h0, z: z0 }
     } else {
-        let r2: f32 = radius * 0.70
-        let x1: f32 = st.x + std.f32.cos(angle + 0.55) * r2
-        let z1: f32 = st.z + std.f32.sin(angle + 0.55) * r2
-        let h1: f32 = world.height_at(p, x1, z1)
-        Spot { x: x1, y: std.f32.max(h1, p.water_level + 0.12), z: z1 }
+        // Keep the ring radius: rotate to the nearest dry arc instead of pulling inward toward the village.
+        let xa: f32 = st.x + std.f32.cos(angle + 0.38) * radius
+        let za: f32 = st.z + std.f32.sin(angle + 0.38) * radius
+        let ha: f32 = world.height_at(p, xa, za)
+        if ha >= p.water_level + 0.25 {
+            Spot { x: xa, y: ha, z: za }
+        } else {
+            let xb: f32 = st.x + std.f32.cos(angle - 0.45) * radius
+            let zb: f32 = st.z + std.f32.sin(angle - 0.45) * radius
+            let hb: f32 = world.height_at(p, xb, zb)
+            if hb >= p.water_level + 0.25 {
+                Spot { x: xb, y: hb, z: zb }
+            } else {
+                let r2: f32 = radius * 0.82
+                let x1: f32 = st.x + std.f32.cos(angle + 0.55) * r2
+                let z1: f32 = st.z + std.f32.sin(angle + 0.55) * r2
+                let h1: f32 = world.height_at(p, x1, z1)
+                Spot { x: x1, y: std.f32.max(h1, p.water_level + 0.12), z: z1 }
+            }
+        }
     }
 }
 
-fn enemy_home(p: world.Preset, i: u64) -> Spot {
-    let site: u64 = (i / ENEMIES_PER_SITE) % SITE_COUNT
-    let slot: u64 = i % ENEMIES_PER_SITE
-    let ang: f32 = slot.to_f32() * 6.2831853 / ENEMIES_PER_SITE.to_f32() + site.to_f32() * 0.93 + 0.42
-    let rad: f32 = 15.15 + (slot % 2u64).to_f32() * 0.55
-    ring_spot(p, site, ang, rad)
+pub fn variant_hp(variant: u64, wave: u64) -> f32 {
+    let base: f32 = if variant == 1u64 { 100.0 } else if variant == 2u64 { 50.0 } else { 66.0 }
+    base * (1.0 + wave.to_f32() * 0.14)
 }
 
-/// Reset the whole gameplay state to a fresh character.
+pub fn variant_damage(variant: u64, wave: u64) -> f32 {
+    let base: f32 = if variant == 1u64 { 20.0 } else if variant == 2u64 { 11.0 } else { 14.0 }
+    base * (1.0 + wave.to_f32() * 0.08)
+}
+
+pub fn variant_speed(variant: u64) -> f32 {
+    if variant == 1u64 { 3.0 } else if variant == 2u64 { 4.7 } else { 3.8 }
+}
+
+pub fn variant_reach(variant: u64) -> f32 {
+    if variant == 1u64 { 2.6 } else if variant == 2u64 { 2.2 } else { 2.35 }
+}
+
+fn place_enemy(p: world.Preset, i: u64, wave: u64, mut out: [f32], n: u64) {
+    let b: u64 = i * ENEMY_WORDS
+    let site: u64 = 0u64
+    let sf: f32 = site.to_f32()
+    let wf: f32 = wave.to_f32()
+    let ang: f32 = i.to_f32() * 6.2831853 / n.to_f32() + 0.37 + sf * 0.93 + wf * 0.23
+    let rad: f32 = 18.0 + (i % 3u64).to_f32() * 3.6 + ((i * 5u64 + wave) % 3u64).to_f32() * 1.15
+    let sp: Spot = ring_spot(p, site, ang, rad)
+    let site_pos: world.Site = world.site_at(p, site)
+    let variant: u64 = i % 3u64
+    let mhp: f32 = variant_hp(variant, wave)
+    out[b] = sp.x
+    out[b + 1u64] = sp.y
+    out[b + 2u64] = sp.z
+    out[b + 3u64] = yaw_to(site_pos.x - sp.x, site_pos.z - sp.z)
+    out[b + 4u64] = mhp
+    out[b + 5u64] = mhp
+    out[b + 6u64] = 1.0
+    out[b + 7u64] = 0.0
+    out[b + 8u64] = 0.55 + (i % 4u64).to_f32() * 0.38
+    out[b + 9u64] = i.to_f32() * 1.73 + wf * 0.9
+    out[b + 10u64] = 0.0
+    out[b + 11u64] = variant.to_f32()
+    out[b + 12u64] = 0.0
+    out[b + 13u64] = 0.0
+    out[b + 14u64] = sp.x
+    out[b + 15u64] = sp.z
+    out[b + 16u64] = if i % 2u64 == 0u64 { 1.0 } else { -1.0 }
+    out[b + 17u64] = 0.0
+    out[b + 18u64] = 0.0
+    out[b + 19u64] = 0.0
+    out[b + 20u64] = 0.0
+    out[b + 21u64] = 0.0
+    out[b + 22u64] = 0.0
+    out[b + 23u64] = 0.0
+}
+
+/// Reset the whole gameplay state to a fresh combatant.
 pub fn init(mut state: [f32]) -> u64 {
     for i in 0..STATE_WORDS {
         state[i] = 0.0
     }
     state[0u64] = HP_BASE
     state[1u64] = HP_BASE
-    state[2u64] = 0.0
     state[6u64] = 1.0
+    state[9u64] = MAX_ENEMIES.to_f32()
     STATE_WORDS
 }
 
-/// Deterministically place 8 harvestable marsh-herb clumps around each settlement.
-pub fn nodes_for(preset_id: i64, seed: u64, mut out: [f32], max_nodes: u64) -> u64 {
-    let p = world.preset(preset_id, seed)
-    let cap: u64 = std.num.min(max_nodes, MAX_NODES)
-    if out.len() < cap * NODE_WORDS { return 0u64 }
-    let rng = math.Rng.new(p.seed ^ 0x6a3d51a7u64)
-    let count: u64 = 0u64
-    for site in 0..SITE_COUNT {
-        for k in 0..HERBS_PER_SITE {
-            if count < cap {
-                // Herbs grow in a ring around each plaza well: easy to find, clear of houses and fences.
-                let ang: f32 = k.to_f32() * 6.2831853 / HERBS_PER_SITE.to_f32() + site.to_f32() * 0.71 + (rand01(mut rng) - 0.5) * 0.30
-                let rad: f32 = 2.55 + rand01(mut rng) * 0.85
-                let sp: Spot = ring_spot(p, site, ang, rad)
-                let base: u64 = count * NODE_WORDS
-                out[base] = sp.x
-                out[base + 1u64] = sp.y
-                out[base + 2u64] = sp.z
-                out[base + 3u64] = 0.0
-                out[base + 4u64] = rand01(mut rng)
-                out[base + 5u64] = site.to_f32()
-                count = count + 1u64
-            }
-        }
-    }
-    count
-}
-
-/// Spawn the bramble slimes around all three settlements. Same seed -> identical layout.
+/// Deterministically spawn the first wave of raiders around the main village.
 pub fn enemies_init(preset_id: i64, seed: u64, mut out: [f32], max_n: u64) -> u64 {
     let p = world.preset(preset_id, seed)
     let cap: u64 = std.num.min(max_n, MAX_ENEMIES)
     if out.len() < cap * ENEMY_WORDS { return 0u64 }
-    let rng = math.Rng.new(p.seed ^ 0x51a3b00du64)
     for i in 0..cap {
-        let home: Spot = enemy_home(p, i)
-        let base: u64 = i * ENEMY_WORDS
-        out[base] = home.x
-        out[base + 1u64] = home.y
-        out[base + 2u64] = home.z
-        out[base + 3u64] = 0.0
-        out[base + 4u64] = SLIME_HP
-        out[base + 5u64] = SLIME_HP
-        out[base + 6u64] = 1.0
-        out[base + 7u64] = 0.0
-        out[base + 8u64] = 0.0
-        out[base + 9u64] = rand01(mut rng) * 6.2831853
-        out[base + 10u64] = 0.0
-        out[base + 11u64] = rand01(mut rng)
+        place_enemy(p, i, 0u64, mut out, cap)
     }
     cap
 }
 
-/// Harvest a herb node. Returns 1 gathered, 2 gathered + quest complete, 8 inventory full, 9 already taken.
-pub fn gather(node_id: u64, mut state: [f32]) -> i64 {
-    let id: u64 = node_id % MAX_NODES
-    if has_bit(state[19u64], id) { emit(mut state, audio.CUE_EMPTY); return 9i64 }
-    if state[8u64] >= MAX_HERBS { emit(mut state, audio.CUE_EMPTY); return 8i64 }
-    state[19u64] = state[19u64] + bit_for(id)
-    state[8u64] = state[8u64] + 1.0
-    state[15u64] = state[15u64] + 1.0
-    state[21u64] = state[21u64] + 5.0
-    emit(mut state, audio.CUE_GATHER)
-    if state[11u64] == 0.0 {
-        state[12u64] = state[12u64] + 1.0
-        if state[12u64] >= QUEST_HERBS {
-            state[11u64] = 1.0
-            state[12u64] = 0.0
-            state[9u64] = clampf(state[9u64] + 1.0, 0.0, MAX_TONICS)
-            state[21u64] = state[21u64] + 75.0
-            emit(mut state, audio.CUE_QUEST_DONE)
-            return 2i64
-        }
-    }
-    1i64
-}
-
-pub fn select_slot(slot: u64, mut state: [f32]) -> i64 {
-    state[2u64] = (slot % 3u64).to_f32()
-    emit(mut state, audio.CUE_SLOT)
-    1i64
-}
-
-/// Use the selected bag item. Returns 1 healed, 2 full health, 3 empty, 4 cannot use.
-pub fn use_item(mut state: [f32]) -> i64 {
-    if state[6u64] < 0.5 { emit(mut state, audio.CUE_EMPTY); return 4i64 }
-    let slot: u64 = state[2u64].to_u64() % 3u64
-    if slot == 2u64 { emit(mut state, audio.CUE_EMPTY); return 4i64 }
-    let have: f32 = state[8u64 + slot]
-    if have < 1.0 { emit(mut state, audio.CUE_EMPTY); return 3i64 }
-    if state[0u64] >= state[1u64] - 0.01 { emit(mut state, audio.CUE_EMPTY); return 2i64 }
-    let heal: f32 = if slot == 0u64 { 12.0 } else { 45.0 }
-    state[0u64] = std.f32.min(state[1u64], state[0u64] + heal)
-    state[8u64 + slot] = have - 1.0
-    emit(mut state, if slot == 0u64 { audio.CUE_GATHER } else { audio.CUE_TONIC })
-    1i64
-}
-
-/// Search a settlement supply crate. Returns 10 looted tonic, 11 bag full, 12 already searched.
-pub fn interact_crate(site_in: u64, mut state: [f32]) -> i64 {
-    let site: u64 = site_in % SITE_COUNT
-    if has_bit(state[20u64], site) { emit(mut state, audio.CUE_EMPTY); return 12i64 }
-    if state[9u64] >= MAX_TONICS { emit(mut state, audio.CUE_EMPTY); return 11i64 }
-    state[20u64] = state[20u64] + bit_for(site)
-    state[9u64] = state[9u64] + 1.0
-    state[16u64] = state[16u64] + 1.0
-    state[21u64] = state[21u64] + 10.0
-    emit(mut state, audio.CUE_CRATE)
-    10i64
-}
-
-/// Draw water from the well: full heal and turns in the final quest. Returns 20 healed, 21 healed + all quests done.
-pub fn interact_well(site_in: u64, mut state: [f32]) -> i64 {
-    let _site: u64 = site_in % SITE_COUNT
-    if state[6u64] < 0.5 { return 0i64 }
-    state[17u64] = state[17u64] + 1.0
-    state[0u64] = state[1u64]
-    emit(mut state, audio.CUE_WELL)
-    if state[11u64] == 2.0 {
-        state[11u64] = 3.0
-        state[12u64] = 0.0
-        state[1u64] = state[1u64] + 25.0
-        state[0u64] = state[1u64]
-        state[21u64] = state[21u64] + 150.0
-        emit(mut state, audio.CUE_QUEST_DONE)
-        return 21i64
-    }
-    20i64
-}
-
-/// Read the hall bounty board after clearing the chain: starts a new loop and regrows herbs/crates.
-/// Returns 30 new bounty posted, 31 chain not finished yet.
-pub fn interact_hall(mut state: [f32]) -> i64 {
-    if state[11u64] < 2.5 { emit(mut state, audio.CUE_EMPTY); return 31i64 }
-    state[13u64] = state[13u64] + 1.0
-    state[11u64] = 0.0
-    state[12u64] = 0.0
-    state[19u64] = 0.0
-    state[20u64] = 0.0
-    state[21u64] = state[21u64] + 50.0
-    emit(mut state, audio.CUE_BOARD)
-    30i64
-}
-
-/// Player melee swing. Bitmask: 1 hit, 2 killed, 4 ember looted, 8 swing on cooldown.
+/// Player sword swing with a three-hit combo. Bitmask: 1 hit, 2 killed, 8 swing on cooldown.
 pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, yaw: f32) -> i64 {
     if state[6u64] < 0.5 || state[3u64] > 0.0 { return 8i64 }
-    state[3u64] = ATTACK_COOLDOWN
-    state[5u64] = 0.34
+    let combo: u64 = state[15u64].to_u64() % 3u64
+    if state[16u64] <= 0.0 { combo = 0u64 }
+    let dmg: f32 = if combo == 0u64 { 28.0 } else if combo == 1u64 { 32.0 } else { 50.0 }
+    let cd: f32 = if combo == 0u64 { 0.42 } else if combo == 1u64 { 0.48 } else { 0.72 }
+    state[3u64] = cd
+    state[5u64] = SWING_SECONDS
+    state[31u64] = combo.to_f32()
+    state[15u64] = ((combo + 1u64) % 3u64).to_f32()
+    state[16u64] = COMBO_WINDOW
     emit(mut state, audio.CUE_SWING)
     let fx: f32 = -std.f32.sin(yaw)
     let fz: f32 = -std.f32.cos(yaw)
@@ -262,37 +185,31 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
             let d: f32 = std.f32.hypot(dx, dz)
             if d < ATTACK_REACH {
                 let facing: f32 = if d > 0.05 { (dx * fx + dz * fz) / d } else { 1.0 }
-                if facing > 0.15 || d < 1.5 {
-                    let hp: f32 = enemies[base + 4u64] - ATTACK_DAMAGE
-                    enemies[base + 7u64] = 0.22
+                if facing > ATTACK_CONE || d < 1.2 {
+                    let hp: f32 = enemies[base + 4u64] - dmg
+                    enemies[base + 7u64] = 0.28
+                    enemies[base + 18u64] = if combo == 2u64 { 1.0 } else { 0.0 }
+                    // Any clean hit interrupts an enemy wind-up and staggers them.
+                    enemies[base + 12u64] = 4.0
+                    enemies[base + 13u64] = if combo == 2u64 { 0.65 } else { 0.32 }
+                    enemies[base + 17u64] = 0.0
+                    enemies[base + 8u64] = std.f32.max(enemies[base + 8u64], 0.45)
+                    let kb: f32 = if combo == 2u64 { 0.95 } else { 0.38 }
+                    if d > 0.05 {
+                        enemies[base] = enemies[base] + dx / d * kb
+                        enemies[base + 2u64] = enemies[base + 2u64] + dz / d * kb
+                    }
                     if hp <= 0.0 {
                         enemies[base + 4u64] = 0.0
                         enemies[base + 6u64] = 0.0
-                        enemies[base + 10u64] = 24.0
-                        state[14u64] = state[14u64] + 1.0
-                        state[21u64] = state[21u64] + 25.0
-                        ev = ev | 1i64 | 2i64
+                        enemies[base + 10u64] = 0.0
+                        enemies[base + 13u64] = 0.0
+                        state[10u64] = state[10u64] + 1.0
+                        state[14u64] = state[14u64] + 25.0 * (state[11u64] + 1.0)
                         emit(mut state, audio.CUE_KILL)
-                        if state[10u64] < MAX_EMBERS {
-                            state[10u64] = state[10u64] + 1.0
-                            ev = ev | 4i64
-                        }
-                        if state[11u64] == 1.0 {
-                            state[12u64] = state[12u64] + 1.0
-                            if state[12u64] >= QUEST_KILLS {
-                                state[11u64] = 2.0
-                                state[12u64] = 0.0
-                                state[9u64] = clampf(state[9u64] + 1.0, 0.0, MAX_TONICS)
-                                state[21u64] = state[21u64] + 100.0
-                                emit(mut state, audio.CUE_QUEST_DONE)
-                            }
-                        }
+                        ev = ev | 1i64 | 2i64
                     } else {
                         enemies[base + 4u64] = hp
-                        if d > 0.05 {
-                            enemies[base] = enemies[base] + dx / d * 0.45
-                            enemies[base + 2u64] = enemies[base + 2u64] + dz / d * 0.45
-                        }
                         ev = ev | 1i64
                         emit(mut state, audio.CUE_HIT)
                     }
@@ -303,15 +220,23 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
     ev
 }
 
-/// Fixed-tick enemy AI, timers and player damage. Bitmask: 1 damaged, 2 died, 4 respawned.
-pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: u64, dt_in: f32, px: f32, pz: f32) -> i64 {
+/// Fixed-tick raider AI, player damage, respawn and wave loop.
+/// Bitmask: 1 player damaged, 2 player died, 4 player respawned, 8 wave cleared, 16 next wave started.
+pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: u64, dt_in: f32, px: f32, pz: f32, pyaw: f32, guard_in: f32) -> i64 {
     let p = world.preset(preset_id, seed)
     let dt: f32 = clampf(dt_in, 0.001, 0.05)
     let ev: i64 = 0i64
     state[3u64] = std.f32.max(state[3u64] - dt, 0.0)
     state[4u64] = std.f32.max(state[4u64] - dt, 0.0)
     state[5u64] = std.f32.max(state[5u64] - dt, 0.0)
+    state[16u64] = std.f32.max(state[16u64] - dt, 0.0)
     state[18u64] = state[18u64] + dt
+    state[17u64] = if guard_in > 0.5 { 1.0 } else { 0.0 }
+    state[9u64] = n.to_f32()
+    let half: f32 = p.size * 0.5 - 6.0
+    let pfx: f32 = -std.f32.sin(pyaw)
+    let pfz: f32 = -std.f32.cos(pyaw)
+
     if state[6u64] < 0.5 {
         let rt: f32 = state[7u64] - dt
         state[7u64] = rt
@@ -319,97 +244,219 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             state[6u64] = 1.0
             state[0u64] = state[1u64]
             state[7u64] = 0.0
+            state[4u64] = 0.0
             ev = ev | 4i64
             emit(mut state, audio.CUE_RESPAWN)
         }
     }
+
+    let spawned: bool = false
+    let nt: f32 = state[13u64]
+    if nt > 0.0 {
+        let nt2: f32 = nt - dt
+        if nt2 <= 0.0 {
+            let wave: u64 = state[11u64].to_u64() + 1u64
+            state[11u64] = wave.to_f32()
+            state[8u64] = 0.0
+            state[13u64] = 0.0
+            for i in 0..n {
+                place_enemy(p, i, wave, mut enemies, n)
+            }
+            spawned = true
+            ev = ev | 16i64
+            emit(mut state, audio.CUE_BOARD)
+        } else {
+            state[13u64] = nt2
+        }
+    }
+
+    let wave: u64 = state[11u64].to_u64()
+    let player_alive: bool = state[6u64] > 0.5
+
     for i in 0..n {
         let base: u64 = i * ENEMY_WORDS
-        let alive: bool = enemies[base + 6u64] > 0.5
-        if !alive {
-            let rt: f32 = enemies[base + 10u64] - dt
-            enemies[base + 10u64] = rt
-            if rt <= 0.0 {
-                let home: Spot = enemy_home(p, i)
-                enemies[base] = home.x
-                enemies[base + 1u64] = home.y
-                enemies[base + 2u64] = home.z
-                enemies[base + 4u64] = enemies[base + 5u64]
-                enemies[base + 6u64] = 1.0
-                enemies[base + 7u64] = 0.0
-                enemies[base + 8u64] = 0.5
-                enemies[base + 10u64] = 0.0
-            }
+        if enemies[base + 6u64] < 0.5 {
+            enemies[base + 10u64] = enemies[base + 10u64] + dt
+            enemies[base + 19u64] = 0.0
         } else {
             enemies[base + 7u64] = std.f32.max(enemies[base + 7u64] - dt, 0.0)
             enemies[base + 8u64] = std.f32.max(enemies[base + 8u64] - dt, 0.0)
-            enemies[base + 9u64] = enemies[base + 9u64] + dt * 3.0
+            enemies[base + 9u64] = enemies[base + 9u64] + dt
+            enemies[base + 13u64] = std.f32.max(enemies[base + 13u64] - dt, 0.0)
             let ex: f32 = enemies[base]
             let ez: f32 = enemies[base + 2u64]
-            let home: Spot = enemy_home(p, i)
+            let variant: u64 = (enemies[base + 11u64] + 0.5).to_u64() % 3u64
+            let ai: u64 = (enemies[base + 12u64] + 0.5).to_u64() % 8u64
+            let st_timer: f32 = enemies[base + 13u64]
+            let hit_done: f32 = enemies[base + 17u64]
             let dx: f32 = px - ex
             let dz: f32 = pz - ez
             let dist: f32 = std.f32.hypot(dx, dz)
-            let home_dist: f32 = std.f32.hypot(ex - home.x, ez - home.z)
-            let aggro: bool = state[6u64] > 0.5 && dist < 9.5 && home_dist < 22.0
             let tx: f32 = ex
             let tz: f32 = ez
-            let moving: bool = false
-            if aggro {
-                let inv: f32 = 1.0 / std.f32.max(dist, 0.001)
-                enemies[base + 3u64] = std.f32.atan2(-dx * inv, dz * inv)
-                if dist > 1.65 {
-                    tx = ex + dx * inv * 2.7 * dt
-                    tz = ez + dz * inv * 2.7 * dt
-                    moving = true
-                }
-                if dist < 2.25 && enemies[base + 8u64] <= 0.0 && state[6u64] > 0.5 {
-                    enemies[base + 8u64] = 1.8
-                    state[0u64] = state[0u64] - SLIME_DAMAGE
-                    state[4u64] = 0.36
-                    ev = ev | 1i64
-                    emit(mut state, audio.CUE_SLIME_BITE)
-                    if state[0u64] <= 0.0 {
-                        state[0u64] = 0.0
-                        state[6u64] = 0.0
-                        state[7u64] = 2.5
-                        ev = ev | 2i64
-                        emit(mut state, audio.CUE_HURT)
-                        emit(mut state, audio.CUE_DEATH)
-                    } else {
-                        emit(mut state, audio.CUE_HURT)
+            let want_yaw: f32 = enemies[base + 3u64]
+            let reach: f32 = variant_reach(variant)
+            let speed: f32 = variant_speed(variant)
+
+            if !player_alive {
+                if ai == 1u64 || ai == 2u64 { ai = 0u64; st_timer = 0.0; hit_done = 0.0 }
+            }
+
+            if ai == 4u64 {
+                // Staggered by a hit: finish the animation, then re-engage.
+                if st_timer <= 0.0 { ai = 1u64 }
+                if player_alive && dist > 0.05 { want_yaw = yaw_to(dx, dz) }
+            } else if ai == 2u64 {
+                // Wind-up: face the player, then resolve the strike at WINDUP_HIT_AT remaining.
+                if player_alive && dist > 0.05 { want_yaw = yaw_to(dx, dz) }
+                if hit_done < 0.5 && st_timer <= WINDUP_HIT_AT {
+                    hit_done = 1.0
+                    if player_alive && dist < reach + 0.55 {
+                        let efx: f32 = -std.f32.sin(enemies[base + 3u64])
+                        let efz: f32 = std.f32.cos(enemies[base + 3u64])
+                        let face: f32 = if dist > 0.05 { (dx * efx + dz * efz) / dist } else { 1.0 }
+                        if face > -0.25 {
+                            let dmg: f32 = variant_damage(variant, wave)
+                            let pface: f32 = if dist > 0.05 { ((-dx) * pfx + (-dz) * pfz) / dist } else { 1.0 }
+                            let blocked: bool = guard_in > 0.5 && pface > 0.1
+                            if blocked {
+                                dmg = dmg * 0.22
+                                state[4u64] = std.f32.max(state[4u64], 0.14)
+                                emit(mut state, audio.CUE_EMPTY)
+                            } else {
+                                state[4u64] = 0.38
+                                emit(mut state, audio.CUE_HURT)
+                            }
+                            state[0u64] = state[0u64] - dmg
+                            ev = ev | 1i64
+                            if state[0u64] <= 0.0 {
+                                state[0u64] = 0.0
+                                state[6u64] = 0.0
+                                state[7u64] = RESPAWN_SECONDS
+                                ev = ev | 2i64
+                                emit(mut state, audio.CUE_DEATH)
+                            }
+                        }
                     }
                 }
-            } else if home_dist > 1.15 {
-                let inv: f32 = 1.0 / std.f32.max(home_dist, 0.001)
-                let hx: f32 = home.x - ex
-                let hz: f32 = home.z - ez
-                enemies[base + 3u64] = std.f32.atan2(-hx * inv, hz * inv)
-                tx = ex + hx * inv * 1.7 * dt
-                tz = ez + hz * inv * 1.7 * dt
-                moving = true
+                if st_timer <= 0.0 {
+                    ai = 3u64
+                    st_timer = 0.42 + variant.to_f32() * 0.08
+                    enemies[base + 8u64] = 1.05 + variant.to_f32() * 0.16 + (i % 3u64).to_f32() * 0.12
+                    hit_done = 0.0
+                }
+            } else if ai == 3u64 {
+                // Recovery: briefly open after the swing.
+                if player_alive && dist > 0.05 { want_yaw = yaw_to(dx, dz) }
+                if st_timer <= 0.0 { ai = 1u64 }
+            } else if ai == 0u64 {
+                // Patrol around the home ring until the player comes near.
+                if player_alive && (dist < AGGRO_RADIUS || enemies[base + 7u64] > 0.0) {
+                    ai = 1u64
+                } else {
+                    let wob: f32 = enemies[base + 9u64] * 0.32 + i.to_f32() * 1.7
+                    let hx: f32 = enemies[base + 14u64] + std.f32.cos(wob) * 2.1
+                    let hz: f32 = enemies[base + 15u64] + std.f32.sin(wob * 0.8) * 2.1
+                    let mdx: f32 = hx - ex
+                    let mdz: f32 = hz - ez
+                    let md: f32 = std.f32.hypot(mdx, mdz)
+                    if md > 0.35 {
+                        tx = ex + mdx / md * 1.05 * dt
+                        tz = ez + mdz / md * 1.05 * dt
+                        want_yaw = yaw_to(mdx, mdz)
+                    } else if dist > 0.05 {
+                        want_yaw = yaw_to(dx, dz)
+                    }
+                }
+            } else {
+                // Chase, flank and strike.
+                if !player_alive || dist > LOSE_RADIUS {
+                    ai = 0u64
+                } else {
+                    if dist > 0.05 { want_yaw = yaw_to(dx, dz) }
+                    let inv: f32 = 1.0 / std.f32.max(dist, 0.001)
+                    if dist > reach - 0.15 {
+                        tx = ex + dx * inv * speed * dt
+                        tz = ez + dz * inv * speed * dt
+                    } else if dist < 1.35 {
+                        tx = ex - dx * inv * 1.8 * dt
+                        tz = ez - dz * inv * 1.8 * dt
+                    } else if enemies[base + 8u64] > 0.0 {
+                        let side: f32 = enemies[base + 16u64]
+                        tx = ex - dz * inv * side * 1.2 * dt
+                        tz = ez + dx * inv * side * 1.2 * dt
+                        if dist > 3.0 {
+                            tx = tx + dx * inv * 1.2 * dt
+                            tz = tz + dz * inv * 1.2 * dt
+                        }
+                    }
+                    if dist < reach + 0.1 && enemies[base + 8u64] <= 0.0 {
+                        ai = 2u64
+                        st_timer = 0.48 + variant.to_f32() * 0.05
+                        hit_done = 0.0
+                        emit(mut state, audio.CUE_SLIME_BITE)
+                    }
+                }
             }
-            // Soft separation so a pack of slimes does not stack into one blob.
+
+            // Soft separation so raiders fan out instead of stacking into one body.
             for j in 0..n {
                 if j != i && enemies[j * ENEMY_WORDS + 6u64] > 0.5 {
                     let ox: f32 = tx - enemies[j * ENEMY_WORDS]
                     let oz: f32 = tz - enemies[j * ENEMY_WORDS + 2u64]
                     let od2: f32 = ox * ox + oz * oz
-                    if od2 > 0.0001 && od2 < 1.32 {
+                    if od2 > 0.0001 && od2 < 1.44 {
                         let od: f32 = std.f32.sqrt(od2)
-                        let push: f32 = (1.15 - od) * 0.5
+                        let push: f32 = (1.2 - od) * 0.5
                         tx = tx + ox / od * push
                         tz = tz + oz / od * push
                     }
                 }
             }
-            if moving || std.f32.abs(tx - ex) + std.f32.abs(tz - ez) > 0.0001 {
-                let g: f32 = std.f32.max(world.height_at(p, tx, tz), p.water_level + 0.05)
+            if player_alive && dist < 0.80 && dist > 0.001 {
+                let push: f32 = 0.80 - dist
+                tx = tx - dx / dist * push
+                tz = tz - dz / dist * push
+            }
+            tx = clampf(tx, -half, half)
+            tz = clampf(tz, -half, half)
+
+            let moved: f32 = std.f32.hypot(tx - ex, tz - ez)
+            if moved > 0.00005 {
                 enemies[base] = tx
-                enemies[base + 1u64] = g
                 enemies[base + 2u64] = tz
+                let g: f32 = std.f32.max(world.height_at(p, tx, tz), p.water_level + 0.05)
+                enemies[base + 1u64] = g
+                enemies[base + 19u64] = 1.0
+            } else {
+                enemies[base + 19u64] = 0.0
+            }
+            // Smooth facing turn toward the desired direction.
+            let cur_yaw: f32 = enemies[base + 3u64]
+            let diff: f32 = std.f32.atan2(std.f32.sin(want_yaw - cur_yaw), std.f32.cos(want_yaw - cur_yaw))
+            let rate: f32 = if ai == 2u64 { 8.0 } else if ai == 1u64 { 6.5 } else { 3.6 }
+            enemies[base + 3u64] = cur_yaw + clampf(diff, -rate * dt, rate * dt)
+            enemies[base + 12u64] = ai.to_f32()
+            enemies[base + 13u64] = st_timer
+            enemies[base + 17u64] = hit_done
+            // Idle enemies that never moved still track ground height.
+            if moved <= 0.00005 {
+                enemies[base + 1u64] = std.f32.max(world.height_at(p, ex, ez), p.water_level + 0.05)
             }
         }
+    }
+
+    let alive_n: u64 = 0u64
+    for i in 0..n {
+        if enemies[i * ENEMY_WORDS + 6u64] > 0.5 { alive_n = alive_n + 1u64 }
+    }
+    state[9u64] = n.to_f32()
+    state[12u64] = alive_n.to_f32()
+    state[8u64] = (n - alive_n).to_f32()
+    if !spawned && alive_n == 0u64 && state[6u64] > 0.5 && state[13u64] <= 0.0 {
+        state[13u64] = WAVE_DELAY
+        ev = ev | 8i64
+        emit(mut state, audio.CUE_QUEST_DONE)
     }
     ev
 }

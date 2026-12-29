@@ -126,6 +126,16 @@ Why two cores:
   nameplates, damaged/near slime health bars, pooled floating damage/heal/loot text and a kill flash. `layoutHud()`
   writes the measured bar height to `--bar-h` whenever the hint or wrap changes, so overlays clear the control bar on
   mobile. Gameplay HUD shows only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **Combat loop**: `gameplay/gameplay.blood` owns the pure melee hunt: state words (hp, attack_cd, combo, guard,
+  wave, kills, wave timer, sound ring), 24-word raider buffer (position, hp, AI state 0 patrol / 1 chase / 2 wind-up /
+  3 recover / 4 stagger, variant, timers, home, hit kind, moving) and 8 raiders per wave with scaled hp/damage.
+  `bridge/gameplay_api.blood` exports init/enemies_init/attack/step (step takes player yaw + guard). Renderer draws
+  raiders through the skinned character pass (23 clips), third-person weapons via a hand-joint-skinned VAO + 4×1
+  palette textures, and enemy health bars/nameplates. Herbs/villagers/items are no longer referenced by the game.
+- **iOS app**: `ios/VesperaRealms` (XcodeGen project) wraps `retina/play.html` in a landscape-only `WKWebView`;
+  `WebSchemeHandler` serves bundled files under `web/` over `app://local/` with MIME types (including wasm/glb/webp);
+  a pre-build script copies only play assets (not guides/site) into the app bundle. Team `TNR236MWJP`, bundle
+  `np.sijanbhandari.vesperarealms`.
 - **Game vs showcase front ends**: `retina/play.html` (`body[data-experience="game"]`) is the actual game: live lobby
   with realm picker/New seed, `Enter the realm` → Walk with The First Steps tutorial, compact game HUD and a pause menu
   (`#pauseMenu`, `Esc` or pointer-lock loss). State lives in `inLobby` / `paused` / `tutorialActive`; `GAME_UI` gates

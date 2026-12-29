@@ -1,16 +1,10 @@
 namespace bridge
 
-/// WASM exports for the live Blood gameplay layer: state, nodes, slimes, combat and interaction.
+/// WASM exports for the live Blood combat layer: state, raider waves and sword combat.
 @export("vespera_game_init")
 pub fn game_init(mut state: [f32]) -> u64 {
     if state.len() < gameplay.STATE_WORDS { return 0u64 }
     gameplay.init(mut state)
-}
-
-@export("vespera_game_nodes")
-pub fn game_nodes(preset: i64, seed: u64, mut out: [f32], max_nodes: u64) -> u64 {
-    if out.len() < max_nodes * gameplay.NODE_WORDS { return 0u64 }
-    gameplay.nodes_for(preset, seed, mut out, max_nodes)
 }
 
 @export("vespera_game_enemies_init")
@@ -19,42 +13,14 @@ pub fn game_enemies_init(preset: i64, seed: u64, mut out: [f32], max_n: u64) -> 
     gameplay.enemies_init(preset, seed, mut out, max_n)
 }
 
-@export("vespera_game_step")
-pub fn game_step(preset: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: u64, dt: f32, px: f32, pz: f32) -> i64 {
-    if state.len() < gameplay.STATE_WORDS || enemies.len() < n * gameplay.ENEMY_WORDS { return 0i64 }
-    gameplay.step(preset, seed, mut state, mut enemies, n, dt, px, pz)
-}
-
 @export("vespera_game_attack")
 pub fn game_attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, yaw: f32) -> i64 {
     if state.len() < gameplay.STATE_WORDS || enemies.len() < n * gameplay.ENEMY_WORDS { return 0i64 }
     gameplay.attack(mut state, mut enemies, n, px, pz, yaw)
 }
 
-@export("vespera_game_gather")
-pub fn game_gather(node_id: u64, mut state: [f32]) -> i64 {
-    if state.len() < gameplay.STATE_WORDS { return 0i64 }
-    gameplay.gather(node_id, mut state)
-}
-
-@export("vespera_game_select")
-pub fn game_select(slot: u64, mut state: [f32]) -> i64 {
-    if state.len() < gameplay.STATE_WORDS { return 0i64 }
-    gameplay.select_slot(slot, mut state)
-}
-
-@export("vespera_game_use")
-pub fn game_use(mut state: [f32]) -> i64 {
-    if state.len() < gameplay.STATE_WORDS { return 0i64 }
-    gameplay.use_item(mut state)
-}
-
-/// target kind: 0 crate, 1 well, 2 hall bounty board; site 0..2 (unused by hall).
-@export("vespera_game_interact")
-pub fn game_interact(kind: u64, site: u64, mut state: [f32]) -> i64 {
-    if state.len() < gameplay.STATE_WORDS { return 0i64 }
-    if kind == 0u64 { gameplay.interact_crate(site, mut state) }
-    else if kind == 1u64 { gameplay.interact_well(site, mut state) }
-    else if kind == 2u64 { gameplay.interact_hall(mut state) }
-    else { 0i64 }
+@export("vespera_game_step")
+pub fn game_step(preset: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: u64, dt: f32, px: f32, pz: f32, pyaw: f32, guard: u64) -> i64 {
+    if state.len() < gameplay.STATE_WORDS || enemies.len() < n * gameplay.ENEMY_WORDS { return 0i64 }
+    gameplay.step(preset, seed, mut state, mut enemies, n, dt, px, pz, pyaw, if guard > 0u64 { 1.0 } else { 0.0 })
 }
