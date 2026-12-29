@@ -4,7 +4,7 @@
 
 ### A dual-core game engine — **Blood is the brain, the GPU is the retina.**
 
-**Deterministic Blood simulation compiled to WebAssembly · WebGL2 PBR renderer · procedural worlds + CC0 PBR texture pack**
+**Deterministic Blood simulation compiled to WebAssembly · WebGL2 PBR renderer · procedural worlds + CC0 PBR textures + optional CC0 skinned characters**
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.25-ff5a3c?style=for-the-badge&logo=rust&logoColor=white)](#blood-is-the-brain)
 [![WebGL2](https://img.shields.io/badge/WebGL2-PBR%20Retina-38bdf8?style=for-the-badge&logo=webgl2&logoColor=white)](#retina-is-the-retina)
@@ -29,9 +29,9 @@
 Blood (a deterministic systems language) and compiled to WebAssembly; its renderer is a raw
 WebGL2 pipeline with no third-party 3D libraries. The Blood side grows worlds, carves rivers, grades village pads,
 scatters forests and settlements, runs physics/flocking/sun/wind and a full gameplay layer (interaction, inventory,
-bounty quests, slime melee combat), 18 costumed plaza villagers with procedural rigs, gestures and contextual
-dialogue, deterministic ichor splatter and Blood-synthesised audio at a fixed 60 Hz, and streams typed buffers straight
-to the GPU. The GPU side
+bounty quests, slime melee combat), 18 plaza villagers with textured skinned models and animations (with a
+procedural fallback cast), contextual dialogue, deterministic ichor splatter and Blood-synthesised audio at a fixed
+60 Hz, and streams typed buffers straight to the GPU. The GPU side
 paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog, cinematic post-processing and
 an engineered visibility stack. Even the landing page and guides site are generated with Blood itself:
 `site/app/main.blood` renders the landing page through `anomalyco/blood-web`, with a custom WebGL2 blood-ink fluid
@@ -41,8 +41,10 @@ hero and Tier 1 client ops.
 snowflake and star is built by code at startup. A **CC0 PBR texture pack** from
 [Poly Haven](https://polyhaven.com) (17 sets: 1024² albedo WebPs plus packed 512² normal/roughness/AO WebPs, ~7.5 MB)
 layers real photographic surface detail, roughness, AO and normal maps over the procedural materials via two WebGL2
-`TEXTURE_2D_ARRAY`s, and falls back seamlessly to the fully procedural look when absent (`?notex=1`). See
-**[docs/ASSETS.md](docs/ASSETS.md)** for the curated list of CC0 asset sites we recommend.
+`TEXTURE_2D_ARRAY`s, and falls back seamlessly to the fully procedural look when absent (`?notex=1`). An optional
+**CC0 skinned character pack** from [Quaternius](https://quaternius.com) (4 textured outfits with 3 colourways each,
+10 skeletal animation clips, ≈ 4 MB) loads through a raw-WebGL2 glTF 2.0 loader and falls back to the procedural cast
+with `?nomodels=1`. See **[docs/ASSETS.md](docs/ASSETS.md)** for the curated list of CC0 asset sites we recommend.
 
 ---
 
@@ -250,15 +252,16 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   bar at any width. Everything is DOM/CSS over the canvas (no `backdrop-filter`) and keyboard-first, with deterministic
   `gameplay`, `audio`, `npc` and `fx` test suites covering quests, inventory caps, enemy AI, damage, death/respawn,
   PCM synthesis determinism, dialogue context/timers and droplet integration.
-- **Villagers, costumes & rig**: 18 original humanoids live around the three plazas — Elder (robe, stole, wide hat, long
-  beard, staff), Herbalist (cream apron, straw hat, herb satchel), Smith (heavy leather apron, bracers, shoulder pad,
-  belted hammer, moustache), Wayfarer (open hood, wrapped scarf, travel pack + bedroll), Child (round cap, neckerchief,
-  tiny pack) and Villager (headscarf, half apron, wicker basket), each with two palette variants. One merged mesh carries
-  every costume (masked per role in the vertex shader) and a hierarchical procedural rig: thighs/shins, upper arms/
-  forearms, head nod/tilt, torso bob/breathing, cloak and tunic/robe hem secondary sway, walking gait, a timed greeting
-  wave and two-handed talk gestures selected by `npc/` state. Natural skin/fabric/leather/hair/metal shading plus a soft
-  skin rim keeps them alive in sun and shade. Each has a contextual 48-line script across four bounty stages, timed
-  subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble when you approach.
+- **Villagers, costumes & rig**: 18 villagers live around the three plazas — Elder, Herbalist, Smith, Wayfarer, Child
+  and Villager, with 3 outfit colourways each. Near villagers (within 70 m) render as **real textured, skinned,
+  animated characters** from the optional CC0 Quaternius pack: Peasant/Ranger outfits in male/female cuts with
+  PBR albedo/normal/ORM maps, attached base heads, eyes, brows and hairstyles, 65-joint skeletal skinning and
+  10 clips (`Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Talking_Loop`, `Walk_Loop`, `Yes`, …) crossfaded per Blood NPC
+  state (strolling → walk, attentive → greet/turn, talking → talk loop). `retina/models.js` is a raw-WebGL2 glTF 2.0
+  loader + CPU animation sampler with joint matrices in an RGBA32F texture; `?nomodels=1` falls back to the original
+  procedural cast (one merged sculpted mesh with role masks, hierarchical rig, gait/wave/talk gestures, fabric/skin
+  rim), which also stays for far-away villagers as the LOD proxy. Each has a contextual 48-line script across four
+  bounty stages, timed subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble.
 - **First-person arm + blade skins**: a single static merged viewmodel (glove with finger ridges, forearm sleeve, beveled
   diamond-section blade, guard, pommel, emissive rune inlay) drawn once after post-processing. It follows walk bob,
   breathing and the 0.42 s swing arc; the **Wardrobe** swaps sleeve/leather/metal/rune palettes and the HUD slash tint.
@@ -446,6 +449,10 @@ make lint    # 0 findings
   built in parallel by
   `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
+- **Character pack**: 4 CC0 skinned GLB characters (Peasant/Ranger × male/female, 3 colourways) + 10 shared animation
+  clips from Quaternius's *Universal Base Characters*, *Modular Character Outfits – Fantasy* and *Universal Animation
+  Library 1 & 2* Standard packs (≈ 3.97 MB on disk, 2.3 MB gzipped). Built by `scripts/build_character_pack.py` /
+  `make models`; sources, modifications and credits: [`retina/models/CREDITS.md`](retina/models/CREDITS.md).
 - **Full asset-source guide**: [`docs/ASSETS.md`](docs/ASSETS.md) — where to get more CC0 PBR textures, models,
   HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…),
   a Poly Haven audit (why each bundled texture set won, CC0 model references and per-realm **HDRI** picks such as
@@ -453,9 +460,10 @@ make lint    # 0 findings
   rules for contributing them. Paid libraries such as **GameTextures.com** and
   **Textures.com/library** are quality references only and cannot be redistributed in an open-source repo — use the
   CC0 equivalents above.
-- Everything else (geometry, shaders, textures generated at startup, HUD, procedural audio/voices, villagers and FX) is
-  original MIT code. **No audio files, voice recordings or character models are bundled**: all sound, barks, dialogue
-  and villagers are generated at runtime from Blood and WebGL2.
+- Everything else (geometry, shaders, textures generated at startup, HUD, procedural audio/voices, procedural
+  villagers and FX, the glTF loader) is original MIT code. **No audio or voice files are bundled** (all sound, barks
+  and dialogue are generated at runtime from Blood and WebGL2), and the character pack is optional — `?nomodels=1`
+  removes it and the procedural cast returns.
 
 ## Status & honest limits
 
@@ -465,10 +473,11 @@ roads, rivers, snow, deserts, wildflowers, a solar day cycle, horizon-accurate l
 reflections, effects, an animated sunset-over-water hero, a deterministic gameplay loop (herb gathering, bounties,
 bramble-slime melee combat, villagers with contextual dialogue, procedural audio and ichor splatter) and 60–120 fps at
 full resolution.
-The art direction is **stylised-realistic procedural with real CC0 PBR materials**: trees, rocks, buildings, birds and
-props are still original generated geometry and painted sprites, so it is not photoreal AAA. Reaching that last mile
-needs hero meshes, 4K texture sets, rigged/skeletal animated characters, recorded or TTS voice packs, deeper quests and
-netcode — the dual-core split is designed so each can be added without touching the simulation or renderer core.
+The art direction is **stylised-realistic procedural with real CC0 PBR materials and skinned CC0 characters**:
+trees, rocks, buildings, birds and props are still original generated geometry and painted sprites, so it is not
+photoreal AAA. Reaching that last mile needs hero environment meshes, 4K texture sets, more enemy/creature models,
+recorded or TTS voice packs, deeper quests and netcode — the dual-core split is designed so each can be added without
+touching the simulation or renderer core.
 
 ## Roadmap
 - [ ] Cascaded sun shadows + screen-space global illumination / reflections for buildings
@@ -476,7 +485,8 @@ netcode — the dual-core split is designed so each can be added without touchin
 - [x] Deterministic villagers, contextual dialogue, trail/attention states and ichor splatter FX
 - [x] Role costumes, hierarchical procedural rig, wave/talk gestures, contact shadows, nameplates/health bars/floating text
 - [x] First-person arm + blade viewmodel with four original Wardrobe outfit/blade skins
-- [ ] Optional rigged skeletal glTF character pack / recorded voice pack
+- [x] Optional CC0 skinned glTF character pack (4 outfits × 3 colourways, 10 clips, raw-WebGL2 skinning loader, `?nomodels=1` fallback)
+- [ ] Recorded/TTS voice pack and additional creature models
 - [x] PBR material maps for terrain and buildings + heightfield horizon sun shadows
 - [x] Proximity-aware scatter, bent-normal leaf cards, lush grass tufts, fern atlas and feathered bird wings
 - [x] Forest/plains clustering, Misty Mire swamp realm, understory props, world-fixed grass and feathered birds

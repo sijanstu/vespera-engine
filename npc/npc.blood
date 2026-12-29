@@ -36,7 +36,7 @@ fn anchor_for(site: u64, role: u64) -> Anchor {
     // Two loose rings between the well and the house line, one spot per role.
     let k: u64 = role % ROLE_COUNT;
     let ang: f32 = k.to_f32() * 6.2831853 / ROLE_COUNT.to_f32() + site.to_f32() * 0.61 + 0.35;
-    let rad: f32 = if k % 2u64 == 0u64 { 4.55 } else { 3.55 } + site.to_f32() * 0.18;
+    let rad: f32 = if k % 2u64 == 0u64 { 3.80 } else { 3.30 } + site.to_f32() * 0.08;
     Anchor { ang, rad, phase: k.to_f32() * 1.37 + site.to_f32() * 0.9 }
 }
 

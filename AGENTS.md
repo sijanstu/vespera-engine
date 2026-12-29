@@ -136,6 +136,12 @@ Renderer visibility stack (keep these when adding geometry):
   part). FS_PROPS selects role palettes from `role = mod(floor(vVar+0.5), 8)` and `variant` and adds a skin rim. Do not
   let materials 32–35 enter the foliage `leaf` branch (it stops at 31.5). Stains use `vUv` radial coords; droplets are
   origin-centred beads. Ichor FX comes only from Blood `fx.burst`; never mutate `fxPtr` from JS.
+- Skinned character pack: `retina/models.js` loads `retina/models/*.glb` (Quaternius CC0 glTF 2.0, quantized +
+  WebP, 65 joints) into VAOs/textures and samples LINEAR clips on the CPU (`CharacterInstance`). `renderer.js`
+  maps role/variant to `peasant_m/f` or `ranger_m/f` + 3 colourways in `npcLook()`, picks clips in `npcClip()`, packs
+  joint matrices into `charJointTex` (RGBA32F 260×24) and draws `progCharacter` for near NPCs (< 70 m); far NPCs stay
+  in the instanced procedural bucket. `?nomodels=1` must keep the procedural cast; never touch the cached static shadow
+  map for characters. `VESPERA.models()` exposes loaded rows for browser checks.
 - Viewmodel & contact shadows: `buildViewmodelMesh()` is one static merged VAO drawn after FXAA in Walk mode
   (`progViewmodel`), with part ids 0 sleeve, 1 glove, 2 blade, 3 guard, 4 rune, 5 trim; `uHoriz` shrinks the horizontal
   offset on narrow screens. Contact shadows use one instanced quad batch (`progContact`, `CONTACT_MAX 56`) drawn after

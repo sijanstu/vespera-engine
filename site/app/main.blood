@@ -192,9 +192,9 @@ priv fn home_page(css_url: str, fluid_url: str) -> web.Document {
                         v.span { v => v.class("stamp"); v.text("Blood") }
                         v.text(" grows five procedural worlds, physics, flocking, bounties, villagers and sound at a fixed 60 Hz in WebAssembly. ")
                         v.span { v => v.class("stamp"); v.text("WebGL2") }
-                        v.text(" paints every tree, beam and wave with PBR light, shadows, water and volumetric fog. No 3D libraries. No runtime dependencies.")
+                        v.text(" paints every tree, beam, wave and animated villager with PBR light, shadows, water and volumetric fog. No 3D libraries. No runtime dependencies.")
                     }
-                    v.p { v => v.class("hero-warning"); v.text("early prototype. MIT licensed. 51 automated Blood tests, 0 lint. Procedural audio, voices and villagers — zero media files. CC0 textures with a fully procedural fallback.") }
+                    v.p { v => v.class("hero-warning"); v.text("early prototype. MIT licensed. 51 automated Blood tests, 0 lint. Procedural audio and voices — zero audio files. CC0 PBR textures and a CC0 skinned character pack (Quaternius), each with a procedural fallback.") }
                     v.div { v =>
                         v.class("term")
                         v.div { v =>
@@ -226,8 +226,8 @@ priv fn home_page(css_url: str, fluid_url: str) -> web.Document {
                         v.class("hero-meta")
                         v.span { v => v.text("5 procedural realms") }
                         v.span { v => v.text("51 tests passing") }
-                        v.span { v => v.text("0 audio or model files") }
-                        v.span { v => v.text("17 CC0 PBR sets · 18 villagers · 4 skins") }
+                        v.span { v => v.text("0 audio files") }
+                        v.span { v => v.text("17 CC0 PBR sets · 4 skinned outfits · 10 clips") }
                     }
                 }
             }
@@ -297,7 +297,7 @@ priv fn home_page(css_url: str, fluid_url: str) -> web.Document {
                     feature("span-6", "Engineered frame time", "Fast by construction.", "<p>Per-kind far LODs, sub-pixel prop culling, 64-bin horizon occlusion, cached shadow/horizon maps, boid compaction, adaptive internal render targets and world-fixed grass. All five presets hold <strong>60+ fps at 100% resolution</strong>; the cinematic orbit reaches 120 fps.</p>", "", mut v)
                     feature("span-6", "Agent-ready repository", "Docs a human or agent can build on.", "<p><span class=\"code\">AGENTS.md</span>, <span class=\"code\">ARCHITECTURE.md</span>, <span class=\"code\">llms.txt</span> and seven guides describe the ABI, Blood rules, renderer caches and asset pipeline. <span class=\"code\">make dev-check</span> runs the full check, build, test and lint gate.</p>", "", mut v)
                     feature("span-4", "Procedural audio & voices", "Zero audio files.", "<p><strong>26 cues, three seamless ambience loops and six formant voice archetypes</strong> are rendered to 48 kHz PCM in Blood. Gameplay emits cue ids into an 8-slot sound-event ring; Web Audio spatialises, mixes and persists settings for <span class=\"code\">sfx</span>, <span class=\"code\">ambience</span>, <span class=\"code\">music</span> and <span class=\"code\">voice</span>. <span class=\"code\">?noaudio=1</span> stays silent.</p>", "", mut v)
-                    feature("span-4", "Villagers & dialogue", "A plaza that talks back.", "<p><strong>18 costumed villagers</strong> (Elder, Herbalist, Smith, Wayfarer, Child, Villager) share one merged mesh that carries all six role outfits. A hierarchical procedural rig drives walking gait, cloak and hem sway, a greeting wave and two-handed talk gestures; timed subtitles carry 48 context-aware lines. No glTF, no skeletons, no model files.</p>", "", mut v)
+                    feature("span-4", "Villagers & dialogue", "A plaza that talks back.", "<p><strong>18 villagers</strong> (Elder, Herbalist, Smith, Wayfarer, Child, Villager) use a real <strong>CC0 Quaternius skinned character pack</strong> — 4 textured outfits × 3 colourways, attached heads/hair, 65-joint skeletons and 10 animation clips, loaded by a raw-WebGL2 glTF 2.0 skinner. Blood's NPC state picks idle, walk, greet and talk clips with crossfades; timed subtitles carry 48 context-aware lines. <span class=\"code\">?nomodels=1</span> restores the procedural cast.</p>", "", mut v)
                     feature("span-4", "Ichor splatter FX", "Combat that leaves a mark.", "<p>Melee hits launch <strong>8 deterministic droplets</strong>; cleanses launch 20 plus three puddles. Droplets arc under gravity inside Blood, settle into stains where they hit the terrain and fade cleanly — drawn as instanced crimson props with zero renderer-side simulation.</p>", "", mut v)
                     feature("span-6", "Wardrobe, contact shadows & game feel", "The illusion of realism, cheaply.", "<p>Equip four original first-person outfit + blade skins from the <strong>Wardrobe</strong> — Wayfarer, Ember Warden, Frostwatch and Gilded Hall — with glowing rune inlays, bob/swing animation and slash-trail tinting. Dynamic contact shadows ground characters in one instanced quad batch without touching the cached shadow map, while pooled projected nameplates, slime health bars, floating damage numbers and a kill flash run at ~12.5 Hz.</p>", "", mut v)
                 }
@@ -482,11 +482,11 @@ priv fn home_page(css_url: str, fluid_url: str) -> web.Document {
                 v.div { v =>
                     v.class("guide-grid")
                     guide_card("/guides/quick-start.html", "01", "Quick start", "Play in the browser, run locally, build the WASM brain, controls and debug flags.", "Read guide", mut v)
-                    guide_card("/guides/gameplay.html", "02", "Gameplay", "Bounties, inventory, slime combat, costumed villagers, rigged gestures, audio, ichor FX and overlays.", "Read guide", mut v)
+                    guide_card("/guides/gameplay.html", "02", "Gameplay", "Bounties, inventory, slime combat, skinned villagers with animations, audio, ichor FX and overlays.", "Read guide", mut v)
                     guide_card("/guides/worlds.html", "03", "Worlds", "The five presets, terrain pipeline, scatter rules, settlements and the solar arc.", "Read guide", mut v)
                     guide_card("/guides/architecture.html", "04", "Architecture", "Dual-core split, Blood packages (audio, fx, npc), WASM ABI, state layouts and extension points.", "Read guide", mut v)
-                    guide_card("/guides/rendering.html", "05", "Rendering", "PBR materials, costumed characters, viewmodel skins, contact shadows, water, sky, post and visibility.", "Read guide", mut v)
-                    guide_card("/guides/assets.html", "06", "Assets", "The 17-set CC0 Poly Haven pack, packing pipeline, procedural audio/assets and licensing.", "Read guide", mut v)
+                    guide_card("/guides/rendering.html", "05", "Rendering", "PBR materials, skinned glTF characters, viewmodel skins, contact shadows, water, sky, post and visibility.", "Read guide", mut v)
+                    guide_card("/guides/assets.html", "06", "Assets", "The 17-set CC0 Poly Haven pack, the CC0 Quaternius character pack, packing pipeline and licensing.", "Read guide", mut v)
                     guide_card("/guides/contributing.html", "07", "Contributing", "Dev workflow, Blood rules, renderer constraints, tests and the PR checklist.", "Read guide", mut v)
                     guide_card("/guides/index.html", "↗", "All guides", "Pick a learning path: player, builder, engine tinkerer or contributor.", "Guide hub", mut v)
                 }

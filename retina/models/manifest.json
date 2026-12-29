@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "rig": "Quaternius universal humanoid (65 joints)",
+  "models": {
+    "peasant_m": {
+      "file": "peasant_m.glb",
+      "outfit": "peasant",
+      "gender": "male",
+      "colorways": 3,
+      "bytes": 620896,
+      "tris": 14441
+    },
+    "peasant_f": {
+      "file": "peasant_f.glb",
+      "outfit": "peasant",
+      "gender": "female",
+      "colorways": 3,
+      "bytes": 845716,
+      "tris": 21262
+    },
+    "ranger_m": {
+      "file": "ranger_m.glb",
+      "outfit": "ranger",
+      "gender": "male",
+      "colorways": 3,
+      "bytes": 1295708,
+      "tris": 31532
+    },
+    "ranger_f": {
+      "file": "ranger_f.glb",
+      "outfit": "ranger",
+      "gender": "female",
+      "colorways": 3,
+      "bytes": 1177440,
+      "tris": 28826
+    }
+  },
+  "animations": {
+    "file": "anim.glb",
+    "bytes": 219824,
+    "clips": [
+      "Idle_Loop",
+      "Idle_FoldArms_Loop",
+      "Idle_Lantern_Loop",
+      "Idle_Talking_Loop",
+      "Walk_Loop",
+      "Interact",
+      "PickUp_Table",
+      "Yes",
+      "Farm_Harvest",
+      "TreeChopping_Loop"
+    ]
+  },
+  "totalBytes": 4159584
+}

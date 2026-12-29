@@ -27,7 +27,7 @@ node --check retina/renderer.js</code></pre></div>
   <li><strong>Sky/fog:</strong> <code>skyFog()</code> (no sun disk/corona) is used for all fog and aerial perspective; only sky pixels and water reflections use <code>skyColor()</code>. Cloud sampling azimuth scales stay integers (2×, 5×).</li>
   <li><strong>Material UVs:</strong> walls, stone, plaster, roofs, thatch and timber use <code>projUV(vLocal, vLocalN, scale)</code>; never revert to raw face 0–1 UVs (that stretches and blurs wood/walls). Keep luminance means in sync when swapping textures.</li>
   <li><strong>Performance caches:</strong> shadow focus stays quantized to 8 m (12 m cinematic); horizon map rebuilds only after real eye movement; tree LOD switches stay early.</li>
-  <li><strong>Assets:</strong> only CC0 / permissive assets, documented with source and author; no third-party 3D libraries or runtime dependencies. Audio, voices, dialogue and villagers are procedural Blood/WebGL2 code — keep them zero-file unless an optional credited pack is explicitly added.</li>
+  <li><strong>Assets:</strong> only CC0 / permissive assets, documented with source and author; no third-party 3D libraries or runtime dependencies. Audio, voices and dialogue are procedural Blood/WebGL2 code (zero audio files). Optional binary packs are credited in <code>docs/ASSETS.md</code>: the 17-set Poly Haven PBR textures (<code>?notex=1</code> fallback) and the Quaternius skinned character pack (<code>retina/models/CREDITS.md</code>, <code>?nomodels=1</code> fallback).</li>
 </ul>
 <h2 id="change">Adding a feature</h2>
 <ol>
@@ -40,13 +40,13 @@ node --check retina/renderer.js</code></pre></div>
 <h2 id="checklist">Pull request checklist</h2>
 <ul>
   <li><code>make dev-check</code> passes (check, WASM build, 51 tests, 0 lint findings).</li>
-  <li>JS syntax checks pass and the browser console stays clean for textured, <code>?notex=1</code>, <code>?noaudio</code>, a villager wave/talk gesture, a Wardrobe skin switch and a combat/FX path on desktop and mobile widths.</li>
+  <li>JS syntax checks pass and the browser console stays clean for textured, <code>?notex=1</code>, <code>?noaudio</code>, <code>?nomodels=1</code> + default skinned characters, a villager wave/talk gesture, a Wardrobe skin switch and a combat/FX path on desktop and mobile widths.</li>
   <li>No regressions in all five presets; measured performance stays 60+ fps at 100% res with one foreground tab (<code>?res=1&amp;gpu=1</code>).</li>
   <li>Visual changes include before/after screenshots; docs and credits are updated.</li>
   <li>No secrets, no paid assets, no AI attribution trailers in commits.</li>
 </ul>
 <h2 id="help">Where to help</h2>
-<p>Useful next steps if you want to shape the engine: new realm presets (volcanic, autumn, river delta), NPC dialogue and a second enemy archetype, weather (rain, wet surfaces, snow accumulation over time), cascaded sun shadows + screen-space GI/reflections, a Blood-driven skeletal character controller, deterministic replay/netcode transport, touch controls, or an optional low-poly CC0 model pack.</p>
+<p>Useful next steps if you want to shape the engine: new realm presets (volcanic, autumn, river delta), NPC dialogue and a second enemy archetype, weather (rain, wet surfaces, snow accumulation over time), cascaded sun shadows + screen-space GI/reflections, more enemy/creature models through the glTF skinning loader, a Blood-driven skeletal character controller, deterministic replay/netcode transport, or touch controls.</p>
 <div class="callout info"><b>Start small:</b> pick one file, read its header comments and <code>AGENTS.md</code>, run <code>make dev-check</code>, and open an issue or draft PR with your plan before a large change. Issues and PRs are welcome on <a href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub</a>.</div>
 <div class="guide-pager"><a class="pager-link prev" href="assets.html"><span>← Previous</span><b>Assets & credits</b></a></div></article></div></main>
 <footer class="site-footer"><div class="wrap footer-inner"><a class="brand" href="../index.html" aria-label="Vespera Engine home"><span class="brand-text">VESPERA<small>ENGINE</small></span></a><nav class="footer-links" aria-label="Footer"><a href="../play.html">Play</a><a href="index.html">Guides</a><a href="../changelog.html">Changelog</a><a href="../llms.txt">llms.txt</a><a href="https://github.com/sijanstu/vespera-engine" target="_blank" rel="noopener">GitHub ↗</a><a href="https://github.com/sijanstu/vespera-engine/blob/main/LICENSE" target="_blank" rel="noopener">MIT ↗</a></nav><div class="footer-bottom"><span>© 2026 Vespera Engine contributors · built with Blood and WebGL2.</span><span>Independent project, not affiliated with other projects using the Vespera name.</span></div></div></footer><script src="../site.js" defer></script></body></html>

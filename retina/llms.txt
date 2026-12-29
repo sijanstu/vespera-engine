@@ -22,12 +22,13 @@
 
 - Five procedural realms generated in Blood from a seed: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty Mire.
 - Simulation and gameplay run at a fixed 60 Hz in WASM: terrain/rivers/sites/scatter, 140-bird flocking, player physics, solar arc, wind, 24 herb nodes, 15 bramble slimes, bounties, inventory and melee combat.
-- Additional Blood systems: 18 plaza villagers with stroll/attention/talk states and 48 context-aware dialogue lines, deterministic ichor droplets/stains with gravity and terrain impact, and 26 audio cues + 3 seamless 8 s ambience/music loops + 6 formant voice archetypes synthesised to 48 kHz PCM in Blood (zero audio/model files).
-- Play HUD: Walk mode, talk to villagers with E and subtitles, Sound panel (master/effects/ambience/music/voice, subtitles, mute; M mutes), `?noaudio=1` disables Web Audio, `?notex=1` procedural fallback.
-- Renderer is raw WebGL2 with no 3D libraries: PBR materials, 2048² shadows + heightfield horizon shadows, planar water reflections, volumetric fog, SSAO, bloom, ACES, DOF, FXAA, conservative horizon occlusion culling.
+- Additional Blood systems: 18 plaza villagers with stroll/attention/talk states and 48 context-aware dialogue lines, deterministic ichor droplets/stains with gravity and terrain impact, and 26 audio cues + 3 seamless 8 s ambience/music loops + 6 formant voice archetypes synthesised to 48 kHz PCM in Blood (zero audio files).
+- Play HUD: Walk mode, talk to villagers with E and subtitles, Sound panel (master/effects/ambience/music/voice, subtitles, mute; M mutes), `?noaudio=1` disables Web Audio, `?notex=1` procedural texture fallback, `?nomodels=1` procedural villager fallback.
+- Renderer is raw WebGL2 with no 3D libraries: PBR materials, skinned glTF 2.0 characters (CPU animation sampling + RGBA32F joint texture), 2048² shadows + heightfield horizon shadows, planar water reflections, volumetric fog, SSAO, bloom, ACES, DOF, FXAA, conservative horizon occlusion culling.
 - 17 CC0 Poly Haven texture sets (34 WebPs, ~7.5 MB) shipped as two TEXTURE_2D_ARRAYS; `?notex=1` falls back to procedural materials.
+- Optional CC0 Quaternius skinned character pack (`retina/models/`, ~4 MB on disk / 2.3 MB gzipped): 4 outfits (Peasant/Ranger × male/female, 3 colourways each) + 10 shared clips; raw-WebGL2 loader in `retina/models.js`; near villagers (< 70 m) animated by Blood NPC state, far ones on procedural proxy. Credits: `retina/models/CREDITS.md`.
 - 51 automated Blood tests, 0 lint findings. `make dev-check` runs check -> WASM build -> test + lint.
-- Optional debug flags: `?res=1`, `?gpu=1`, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes`, `?noaudio`.
+- Optional debug flags: `?res=1`, `?gpu=1`, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes`, `?noaudio`, `?nomodels`.
 
 ## Working with the code
 
@@ -43,4 +44,4 @@ Read `AGENTS.md` before editing. Keep simulation/gameplay truth in Blood package
 
 ## Licenses
 
-Code and procedural assets (including all audio, voices, dialogue and villagers): MIT. Poly Haven textures, HDRIs and models: CC0 1.0. Paid libraries (GameTextures, Textures.com) are reference-only and not redistributed.
+Code and procedural assets (including all audio, voices, dialogue and the procedural villager cast): MIT. Poly Haven textures, HDRIs and models: CC0 1.0. Quaternius character pack (Universal Base Characters, Modular Character Outfits – Fantasy, Universal Animation Library 1 & 2 Standard): CC0 1.0. Paid libraries (GameTextures, Textures.com) are reference-only and not redistributed. No PUBG/Krafton or Meshy-tagged assets are included.

@@ -3,7 +3,7 @@ RETINA_PORT ?= 5181
 # Local Apple-silicon box: use every logical core for independent checks, tests and texture jobs.
 JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 
-.PHONY: check test lint world serve desktop run-studio all dev-check textures site
+.PHONY: check test lint world serve desktop run-studio all dev-check textures models site
 
 all: check test lint world
 
@@ -16,6 +16,10 @@ dev-check:
 # Rebuild the CC0 Poly Haven pack in parallel. Point PH_SRC at a folder of 1K source JPGs.
 textures:
 	JOBS=$(JOBS) python3 scripts/pack-textures.py --src "$(PH_SRC)" --jobs $(JOBS)
+
+# Rebuild the optional CC0 character pack from extracted Quaternius Standard packs.
+models:
+	python3 scripts/build_character_pack.py --packs "$(QUAT_SRC)" --out retina/models
 
 check:
 	$(BLOOD) check

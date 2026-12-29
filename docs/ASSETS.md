@@ -1,7 +1,9 @@
 # Asset sources & licensing
 
-VESPERA ships a compact 17-set CC0 PBR texture pack (see `retina/textures/README.md`) and loads it at runtime,
-falling back to its fully procedural materials when the pack is absent. If you add or replace assets, follow these rules:
+VESPERA ships a compact 17-set CC0 PBR texture pack (see `retina/textures/README.md`), an optional CC0 skinned
+character pack (`retina/models/`, see `retina/models/CREDITS.md`) and loads both lazily at runtime, falling back to its
+fully procedural materials and procedural villager cast when either pack is absent (`?notex=1`, `?nomodels=1`). If you
+add or replace assets, follow these rules:
 
 - **Only permissive licenses** (CC0 / public domain preferred; CC-BY allowed with attribution in this file and in a
   nearby `CREDITS`/`README`). No paid or redistribution-restricted assets (e.g. GameTextures or Textures.com
@@ -22,7 +24,7 @@ falling back to its fully procedural materials when the pack is absent. If you a
 | [cgbookcase](https://www.cgbookcase.com/textures) | CC0 | PBR materials | Curated tileable sets |
 | [OpenGameArt](https://opengameart.org) | CC0 / CC-BY / GPL | 2D, textures, audio, sprites | Check each item's license before use |
 | [Kenney](https://kenney.nl/assets) | CC0 | UI, icons, prototypes, audio | Great for HUD/UI and placeholder assets |
-| [Quaternius](https://quaternius.com) | CC0 | Low-poly models, animations | Useful for NPC/prop prototypes |
+| [Quaternius](https://quaternius.com) | CC0 | Rigged characters, outfits, animation libraries | Bundled in `retina/models/` (Universal Base Characters, Modular Character Outfits – Fantasy, Universal Animation Library 1 & 2 Standard) |
 | [Poly Pizza](https://poly.pizza) | CC0 / CC-BY | Low-poly 3D models | Filter by CC0, check attribution |
 | [Freesound](https://freesound.org) | CC0 / CC-BY | Sound effects and ambiences | Filter by license; log attribution per sound |
 | [Sonat / Pixabay Audio](https://pixabay.com/sound-effects/) | Pixabay license | SFX, music | Free for commercial use, no redistribution as standalone files |
@@ -94,13 +96,14 @@ also the lowest-downloaded sets in the old pack; the replacements are all CC0 an
   forest floor), `sand_01` (compacted desert sand), `bark_willow_02` (swamp-willow bark), `oak_veneer_01` (lighter
   furniture/trim wood). Each adds ~0.45 MB to the pack, so add them as new layers only when a biome or material role
   needs them.
-- **3D models** — all CC0, but often multi-million polygons (e.g. `fir_tree_01` ~7.8M, `tree_small_02` ~4.6M) and the
-  engine ships no glTF importer, so treat these as **art direction references** for procedural proportions and
-  silhouettes: `tree_small_02`, `jacaranda_tree`, `island_tree_01`, `fir_tree_01`, `pine_tree_01`, `fern_02`,
-  `celandine_01`, `dandelion_01`, `rock_moss_set_01`/`02`, `boulder_01`, `dead_tree_trunk_02`, `wooden_crate_01`,
-  `wine_barrel_01`, `Lantern_01`, `street_lamp_01`, `large_castle_door`, `ornate_medieval_dagger`,
-  `wooden_handle_saber`. Low-poly exceptions (`wooden_crate_01` 6.5k, `wine_barrel_01` 10.8k, `Lantern_01` 34k) are
-  the best first candidates if an optional glTF model pack is added later.
+- **3D models** — all CC0, but often multi-million polygons (e.g. `fir_tree_01` ~7.8M, `tree_small_02` ~4.6M); the
+  engine's glTF 2.0 skinning loader (`retina/models.js`) handles skinned/animated characters, not static megascans, so
+  these remain **art direction references** for procedural proportions and silhouettes: `tree_small_02`,
+  `jacaranda_tree`, `island_tree_01`, `fir_tree_01`, `pine_tree_01`, `fern_02`, `celandine_01`, `dandelion_01`,
+  `rock_moss_set_01`/`02`, `boulder_01`, `dead_tree_trunk_02`, `wooden_crate_01`, `wine_barrel_01`, `Lantern_01`,
+  `street_lamp_01`, `large_castle_door`, `ornate_medieval_dagger`, `wooden_handle_saber`. Low-poly exceptions
+  (`wooden_crate_01` 6.5k, `wine_barrel_01` 10.8k, `Lantern_01` 34k) are the best first candidates for a static prop
+  pack later.
 **HDRI picks (reference / future image-based lighting):**
 
 Poly Haven's **1,088 HDRIs** are CC0, unclipped 16K–24K equirectangular captures (`.hdr` and `.exr`, 1K–16K tiers;
@@ -126,6 +129,41 @@ look if an optional HDRI/IBL mode is added (convert to 1K–2K `.hdr` or sample 
 For green-world ambient tinting and overcast/storm variants, pair the picks with `snow_field`, `forest_slope`,
 `autumn_forest_04`, `rainforest_trail` and `dikhololo_night`; browse the full library at
 <https://polyhaven.com/hdris>.
+
+## Character pack — Quaternius CC0 (December 2026)
+
+`retina/models/` ships **4 real textured, skinned and animated characters** and **10 shared animation clips** — all
+built from four **CC0 1.0** Quaternius Standard packs (no generative AI content; attribution not required, recorded in
+`retina/models/CREDITS.md`):
+
+| Pack | Source | Used for |
+|---|---|---|
+| Universal Base Characters | <https://quaternius.itch.io/universal-base-characters> | Male/female heads, eyes, brows, hairstyles, skin PBR maps |
+| Modular Character Outfits – Fantasy | <https://quaternius.itch.io/modular-character-outfits-fantasy> | Peasant & Ranger outfits, 3 colourways each, outfit PBR maps |
+| Universal Animation Library | <https://quaternius.itch.io/universal-animation-library> | Idle, talk, walk, interact, pick-up, Yes clips |
+| Universal Animation Library 2 | <https://quaternius.itch.io/universal-animation-library-2> | Fold-arms/lantern idles, harvest, chopping clips |
+
+**Bundled output** (`scripts/build_character_pack.py` / `make models`):
+- `peasant_m.glb` (606 KB), `peasant_f.glb` (825 KB), `ranger_m.glb` (1.27 MB), `ranger_f.glb` (1.15 MB) —
+  each has outfit + sliced head + eyes + hair/eyebrows primitives, one 65-joint skin with inverse bind matrices,
+  3 outfit colourways as glTF materials, and embedded WebP textures (1024² outfit albedo ×3, 512² normal + ORM;
+  512² skin albedo/normal/ORM; 512² hair albedo + 256² normal; 128² eyes).
+- `anim.glb` (215 KB) — 10 clips: `Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Lantern_Loop`, `Idle_Talking_Loop`,
+  `Walk_Loop`, `Interact`, `PickUp_Table`, `Yes`, `Farm_Harvest`, `TreeChopping_Loop` (channels pruned against rest
+  pose and keyframes decimated).
+- Total **≈ 3.97 MB on disk (≈ 2.3 MB gzipped)**. Format: standard glTF 2.0 with `KHR_mesh_quantization`
+  (float positions, int8 normals, uint16 UVs, uint8 joints/weights) and `EXT_texture_webp`.
+
+**Runtime** (`retina/models.js`, raw WebGL2, no 3D libraries): parses GLB JSON+BIN, accessors, skins/joints/IBMs,
+embedded WebP textures and LINEAR animation clips; a CPU sampler crossfades clips and composes 65 joint matrices per
+NPC, uploaded as an RGBA32F joint texture (260×N) and read with `texelFetch` in `VS_CHARACTER` (no uniform-array
+limit). Near villagers (< 70 m) draw 4 skinned primitives with PBR albedo/normal/ORM, shadow-map + cloud + horizon
+lighting, lamps, soft rim, per-NPC hair/skin tints and role→outfit/colourway mapping; farther villagers stay on the
+instanced procedural proxy. The original procedural cast stays as the zero-file fallback; `?nomodels=1` disables the
+pack, and a missing/failed fetch silently falls back.
+
+**Licensing note:** PUBG/Krafton mummy or other tagged fan assets on Sketchfab/Meshy are not used. See
+`docs/AUDIO_CHARACTERS.md` for that audit and the CC0-only rule for this pack.
 
 **About Textures.com (`textures.com/library`)**: like GameTextures, it is a credit/subscription library. Its scans
 are useful as quality references, but the licence does not allow redistributing the files inside an open-source

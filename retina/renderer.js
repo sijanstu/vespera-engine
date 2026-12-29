@@ -1,6 +1,7 @@
 import { loadTexturePack } from './assets.js';
 import { AudioEngine, CUE } from './audio.js';
 import { NPC_ROLE_NAMES, NPC_LINES } from './npc_data.js';
+import { loadCharacterPack, CharacterInstance } from './models.js';
 
 // VESPERA // DUALITY — GPU retina.
 // The Blood WASM brain generates terrain heights, scatter instances and environment
@@ -1372,6 +1373,97 @@ void main(){
   o = vec4(col, 1.0);
 }`;
 
+const VS_CHARACTER = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aUv;
+layout(location=3) in vec4 aJoints;
+layout(location=4) in vec4 aWeights;
+uniform mat4 uViewProj, uLightVP, uModel;
+uniform sampler2D uJoints; // RGBA32F 260xN: 4 columns per joint, row = character slot
+uniform int uJointRow;
+out vec3 vPos, vNormal;
+out vec2 vUv;
+out vec4 vShadow;
+mat4 jointMat(int j) {
+  int x = j * 4;
+  return mat4(
+    texelFetch(uJoints, ivec2(x + 0, uJointRow), 0),
+    texelFetch(uJoints, ivec2(x + 1, uJointRow), 0),
+    texelFetch(uJoints, ivec2(x + 2, uJointRow), 0),
+    texelFetch(uJoints, ivec2(x + 3, uJointRow), 0));
+}
+void main(){
+  mat4 skin = aWeights.x * jointMat(int(aJoints.x + 0.5))
+            + aWeights.y * jointMat(int(aJoints.y + 0.5))
+            + aWeights.z * jointMat(int(aJoints.z + 0.5))
+            + aWeights.w * jointMat(int(aJoints.w + 0.5));
+  vec3 sp = (skin * vec4(aPos, 1.0)).xyz;
+  vec3 sn = mat3(skin) * aNormal;
+  vec3 world = (uModel * vec4(sp, 1.0)).xyz;
+  vec3 n = normalize(mat3(uModel) * sn);
+  vPos = world; vNormal = n; vUv = aUv;
+  vShadow = uLightVP * vec4(world + n * 0.12, 1.0);
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FS_CHARACTER = `#version 300 es
+precision highp float;
+in vec3 vPos, vNormal;
+in vec2 vUv;
+in vec4 vShadow;
+out vec4 o;
+uniform sampler2D uAlbedo, uNormal, uOrm, uHeightTex;
+uniform vec3 uFactor, uSkyAmb, uGroundAmb;
+uniform float uRoughness, uMetallic, uFogDensity, uFogHeight, uWaterLevel, uSize;
+${GLSL_SKY}
+${GLSL_CLOUD_SHADOW}
+${GLSL_SHADOW}
+${GLSL_TERRAIN_SHADOW}
+${GLSL_LAMPS}
+${GLSL_PBR}
+vec3 bumpNormalUV(vec3 N, vec3 p, vec2 uv, vec2 nxy, float strength) {
+  vec3 dpdx = dFdx(p), dpdy = dFdy(p);
+  vec2 duvdx = dFdx(uv), duvdy = dFdy(uv);
+  vec3 T = dpdx * duvdy.y - dpdy * duvdx.y;
+  vec3 B = dpdy * duvdx.x - dpdx * duvdy.x;
+  float lt = length(T), lb = length(B);
+  if (lt < 1e-7 || lb < 1e-7) return N;
+  T = normalize(T / lt - N * dot(N, T / lt));
+  vec3 Bc = cross(N, T);
+  B = normalize(B / lb);
+  B = Bc * sign(dot(Bc, B) + 1e-5);
+  return normalize(N + (T * nxy.x + B * nxy.y) * strength);
+}
+void main(){
+  vec3 albedo = texture(uAlbedo, vUv).rgb * uFactor;
+  vec4 orm = texture(uOrm, vUv);
+  float rough = clamp(orm.g * uRoughness, 0.06, 1.0);
+  float metal = clamp(orm.b * uMetallic, 0.0, 1.0);
+  vec3 N = normalize(vNormal);
+  if (!gl_FrontFacing) N = -N;
+  vec3 V = normalize(uCamPos - vPos);
+  vec2 nxy = (texture(uNormal, vUv).xy * 2.0 - 1.0) * 0.85;
+  vec3 Nm = bumpNormalUV(N, vPos, vUv, nxy, 1.0);
+  float sh = shadowFactor(vShadow, Nm, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + Nm * 0.25, 46.0);
+  vec3 col = pbrLight(albedo, rough, Nm, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
+  col += lampLight(albedo, Nm, vPos);
+  // Soft skin/fabric rim keeps faces readable in shade; baked AO from the packed ORM map grounds folds.
+  float fres = pow(1.0 - clamp(dot(Nm, V), 0.0, 1.0), 2.4);
+  col += (uSkyAmb * 0.5 + uSunColor * max(dot(Nm, uSunDir), 0.0) * 0.18) * fres * 0.30;
+  col *= mix(1.0, orm.r, 0.35);
+  if (metal > 0.5) col = mix(col, albedo * (uSunColor * 0.3 + uSkyAmb * 0.7), 0.35);
+  float dist = length(vPos - uCamPos);
+  float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
+  float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
+  vec3 vdir = normalize(vPos - uCamPos);
+  vec3 fogCol = skyFog(vdir);
+  col = mix(col, fogCol, clamp(fog, 0.0, 0.92));
+  o = vec4(col, 1.0);
+}`;
+
 const VS_BIRDS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=4) in vec2 aWing; // x = wing weight (0 root .. 1 tip), y = tone (0 back .. 1 belly)
@@ -1989,6 +2081,7 @@ const progSky = program(VS_FULL, FS_SKY);
 const progTerrain = program(VS_TERRAIN, FS_TERRAIN);
 const progDepthTerrain = program(VS_DEPTH_TERRAIN, FS_DEPTH);
 const progProps = program(VS_PROPS, FS_PROPS);
+const progCharacter = program(VS_CHARACTER, FS_CHARACTER);
 const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
 const progBirds = program(VS_BIRDS, FS_BIRDS);
 const progSmoke = program(VS_FX, FS_SMOKE);
@@ -4930,6 +5023,50 @@ function render(time) {
   drawTerrain(viewProj, cam.pos, false, false, mainPlanes);
   drawPropBuckets(viewProj, cam.pos, false, false, 0, mainPlanes);
 
+  // Optional skinned character pack: near villagers are drawn from the CC0 Quaternius outfits with
+  // CPU-sampled skeletal animation; distant ones stay on the instanced procedural proxy.
+  if (charVisible.length > 0 && charJointTex) {
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.useProgram(progCharacter.p);
+    const cu = progCharacter.u;
+    setAtmosphereUniforms(cu);
+    setLampUniforms(cu, propGlow);
+    gl.uniformMatrix4fv(cu.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(cu.uLightVP, false, shadowVP);
+    gl.uniform1f(cu.uFogDensity, info[10]);
+    gl.uniform1f(cu.uFogHeight, info[11]);
+    gl.uniform1f(cu.uWaterLevel, info[1]);
+    gl.uniform1f(cu.uSize, size);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(cu.uShadow, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, cloudTex); gl.uniform1i(cu.uCloudTex, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, charJointTex); gl.uniform1i(cu.uJoints, 2);
+    gl.uniform1i(cu.uAlbedo, 3);
+    gl.uniform1i(cu.uNormal, 4);
+    gl.uniform1i(cu.uOrm, 5);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, heightTex); gl.uniform1i(cu.uHeightTex, 6);
+    for (const c of charVisible) {
+      const inst = c.inst, model = inst.model;
+      gl.uniformMatrix4fv(cu.uModel, false, c.mat);
+      gl.uniform1i(cu.uJointRow, c.row);
+      for (const prim of model.prims) {
+        const mat = prim.isOutfit ? prim.variants[Math.min(c.colorway, prim.variants.length - 1)] : prim.variants[0];
+        let fr = mat.factor[0], fg = mat.factor[1], fb = mat.factor[2];
+        if (mat.name === 'hair') { fr *= c.hairTint[0]; fg *= c.hairTint[1]; fb *= c.hairTint[2]; }
+        else if (mat.name === 'skin') { fr *= c.skinTint[0]; fg *= c.skinTint[1]; fb *= c.skinTint[2]; }
+        gl.uniform3f(cu.uFactor, fr, fg, fb);
+        gl.uniform1f(cu.uRoughness, mat.roughness);
+        gl.uniform1f(cu.uMetallic, mat.metallic);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, mat.albedo);
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, mat.normal);
+        gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, mat.orm);
+        gl.bindVertexArray(prim.vao);
+        gl.drawElements(gl.TRIANGLES, prim.indexCount, prim.indexType, 0);
+        statDraws++; statTris += prim.indexCount / 3;
+      }
+    }
+    gl.bindVertexArray(null);
+  }
+
   // Dynamic contact shadows (one instanced quad batch, no shadow-map invalidation).
   if (contactCount > 0) {
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
@@ -5259,6 +5396,104 @@ function makeGameplayBucket(kind, cap) {
   return { kind, inst: new Float32Array(cap * 7), n: 0, high, low: null, meta };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Optional CC0 skinned character pack (Quaternius outfits + Universal Animation Library).
+// Procedural villagers remain the zero-file fallback; ?nomodels=1 forces it.
+// ---------------------------------------------------------------------------------------------
+const CHAR_MAX = 24;
+const CHAR_JOINTS = 65;
+const CHAR_TEX_W = CHAR_JOINTS * 4;
+const CHAR_DIST = 70;
+let charPack = null;
+let charJointTex = null;
+const charJointData = new Float32Array(CHAR_TEX_W * CHAR_MAX * 4);
+const charNear = [];
+const charSlots = [];
+const charVisible = [];
+
+const HAIR_TINTS = [
+  [0.20, 0.15, 0.12], [0.32, 0.22, 0.15], [0.48, 0.33, 0.21],
+  [0.60, 0.44, 0.27], [0.44, 0.21, 0.12], [0.14, 0.12, 0.11],
+];
+const SKIN_TINTS = [
+  [1.00, 1.00, 1.00], [0.95, 0.91, 0.87], [0.88, 0.82, 0.75], [0.80, 0.70, 0.60], [0.72, 0.60, 0.48],
+];
+function npcLook(role, variant) {
+  const v = variant, look = {};
+  if (role === 0) Object.assign(look, { model: 'peasant_m', colorway: v < 0.5 ? 0 : 1, scale: 0.97 });      // Elder
+  else if (role === 1) Object.assign(look, { model: 'peasant_f', colorway: v < 0.5 ? 0 : 2, scale: 0.94 }); // Herbalist
+  else if (role === 2) Object.assign(look, { model: 'peasant_m', colorway: 1, scale: 1.03 });               // Smith
+  else if (role === 3) Object.assign(look, { model: v < 0.5 ? 'ranger_m' : 'ranger_f', colorway: v < 0.5 ? 0 : 2, scale: 0.98 }); // Wayfarer
+  else if (role === 4) Object.assign(look, { model: v < 0.5 ? 'peasant_f' : 'peasant_m', colorway: v < 0.5 ? 2 : 0, scale: 0.66 }); // Child
+  else if (v < 0.25) Object.assign(look, { model: 'peasant_f', colorway: 0, scale: 0.93 });
+  else if (v < 0.50) Object.assign(look, { model: 'peasant_m', colorway: 2, scale: 0.96 });
+  else if (v < 0.75) Object.assign(look, { model: 'peasant_f', colorway: 1, scale: 0.94 });
+  else Object.assign(look, { model: 'ranger_f', colorway: 1, scale: 0.96 });
+  const hi = Math.floor(((v * 7.31 + role * 0.37) % 1) * HAIR_TINTS.length);
+  look.hairTint = role === 0 ? [0.86, 0.86, 0.85] : (role === 4 ? HAIR_TINTS[3] : HAIR_TINTS[hi]);
+  const si = Math.floor(((v * 11.7 + role * 0.43) % 1) * SKIN_TINTS.length);
+  look.skinTint = role === 0 ? SKIN_TINTS[1] : SKIN_TINTS[si];
+  return look;
+}
+
+function npcClip(e) {
+  if (e.state === 1) return 'Walk_Loop';
+  if (e.state === 0) return 'Idle_Talking_Loop';
+  if (e.gesture === 1) return 'Yes';
+  if (e.role === 2 || e.role === 3) return 'Idle_FoldArms_Loop';
+  if (e.role === 5 && e.variant >= 0.5) return 'Idle_FoldArms_Loop';
+  return 'Idle_Loop';
+}
+
+function charModelMatrix(out, x, y, z, yaw, scale) {
+  const c = Math.cos(yaw), sn = Math.sin(yaw);
+  out[0] = c * scale; out[1] = 0; out[2] = sn * scale; out[3] = 0;
+  out[4] = 0; out[5] = scale; out[6] = 0; out[7] = 0;
+  out[8] = -sn * scale; out[9] = 0; out[10] = c * scale; out[11] = 0;
+  out[12] = x; out[13] = y; out[14] = z; out[15] = 1;
+}
+
+function updateCharacters(dt) {
+  charVisible.length = 0;
+  if (!charPack || !scene) return;
+  let row = 0;
+  for (const e of charNear) {
+    const look = npcLook(e.role, e.variant);
+    let slot = charSlots[e.index];
+    if (!slot) {
+      slot = charSlots[e.index] = { inst: new CharacterInstance(charPack, look.model), modelKey: look.model };
+    } else if (slot.modelKey !== look.model) {
+      slot.inst.setModel(look.model);
+      slot.modelKey = look.model;
+    }
+    slot.inst.colorway = look.colorway;
+    const clip = npcClip(e);
+    slot.inst.update(dt, clip, {
+      fade: 0.26,
+      time: clip === 'Walk_Loop' ? e.clock * 0.9 + e.variant * 7.0 : e.variant * 2.7,
+    });
+    if (row >= CHAR_MAX) continue;
+    charJointData.set(slot.inst.joints, row * CHAR_TEX_W * 4);
+    if (!slot.mat) slot.mat = new Float32Array(16);
+    charModelMatrix(slot.mat, e.x, e.y, e.z, e.yaw, look.scale);
+    charVisible.push({ row, inst: slot.inst, mat: slot.mat, colorway: look.colorway, hairTint: look.hairTint, skinTint: look.skinTint });
+    row++;
+  }
+  if (row > 0) {
+    if (!charJointTex) {
+      charJointTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, charJointTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, CHAR_TEX_W, CHAR_MAX, 0, gl.RGBA, gl.FLOAT, null);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, charJointTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CHAR_TEX_W, row, gl.RGBA, gl.FLOAT, charJointData);
+  }
+}
+
 function syncGameplayProps() {
   if (!scene || !scene.gameplay || !wasm) return;
   const gp = scene.gameplay;
@@ -5301,6 +5536,8 @@ function syncGameplayProps() {
   const np = f32view(npcPtr, gp.npcCount * GAME_NPC_WORDS);
   const nb = gp.npcBucket;
   let nn = 0;
+  charNear.length = 0;
+  const useModels = !!charPack;
   for (let i = 0; i < gp.npcCount; i++) {
     const o = i * GAME_NPC_WORDS, b = nn * 7;
     const role = Math.round(np[o + 4]);
@@ -5310,6 +5547,13 @@ function syncGameplayProps() {
     const gesture = Math.round(np[o + 12]);
     const gTimer = np[o + 13];
     const talkTimer = np[o + 10];
+    if (useModels) {
+      const dx = np[o] - cam.pos[0], dz = np[o + 2] - cam.pos[2];
+      if (dx * dx + dz * dz < CHAR_DIST * CHAR_DIST) {
+        charNear.push({ index: i, x: np[o], y: np[o + 1], z: np[o + 2], yaw: np[o + 3], role, variant, state, clock, gesture, talkTimer });
+        continue;
+      }
+    }
     let gAmt = 0;
     if (gesture === 1) gAmt = Math.max(0, Math.min(1, gTimer / 0.28, (1.6 - gTimer) / 0.28));
     else if (gesture === 2) gAmt = Math.max(0, Math.min(1, talkTimer / 0.28)) * 0.8;
@@ -5925,6 +6169,7 @@ document.addEventListener('mousedown', (e) => {
 // World rebuild + HUD
 // ---------------------------------------------------------------------------------------------
 function rebuildScene(preset, seed) {
+  charNear.length = 0; charVisible.length = 0; charSlots.length = 0;
   world = generateWorld(preset, seed);
   sunTime = landing ? LANDING_HOUR : 7.2;
   updateAtmosphere();
@@ -6074,6 +6319,12 @@ function rebuildScene(preset, seed) {
       target: gameTarget ? { ...gameTarget } : null,
     }),
     audio: () => audio ? audio.debug() : null,
+    models: () => charPack ? {
+      loaded: true, active: charVisible.length,
+      files: Object.keys(charPack.models), clips: Object.keys(charPack.clips),
+      tris: charVisible.reduce((s, c) => s + c.inst.model.tris, 0),
+      rows: charVisible.map((c) => ({ row: c.row, model: c.inst.model.key, colorway: c.colorway, clip: c.inst.clip, hairTint: c.hairTint, skinTint: c.skinTint, mats: c.inst.model.prims.map((p) => p.variants.map((v) => v.name)) })),
+    } : { loaded: false, active: 0 },
     wardrobe: () => ({ skin: SKINS[selectedSkin].id, outfit: SKINS[selectedSkin].outfit, blade: SKINS[selectedSkin].blade, index: selectedSkin }),
     setSkin: (i) => { setSkin(i, true); return SKINS[selectedSkin].id; },
   };
@@ -6430,6 +6681,7 @@ function frame(now) {
   }
   if (audio) audio.setListener(cam.pos, cam.yaw);
   syncGameplayProps();
+  updateCharacters(freezeAnim ? 0 : dt);
   refreshGameTarget();
   refreshOverlays();
   if (cam.mode === 'walk') refreshHud();
@@ -6481,6 +6733,17 @@ async function start() {
   glowTex = makeGlowTexture();
   if (!location.search.includes('notex')) {
     loadTexturePack(gl).then((pack) => { if (pack) texPack = pack; }).catch(() => {});
+  }
+  if (!location.search.includes('nomodels')) {
+    loadCharacterPack(gl).then((pack) => {
+      charPack = pack;
+      document.body.dataset.models = 'on';
+    }).catch((err) => {
+      console.warn('Character pack unavailable, using procedural villagers:', err && err.message);
+      document.body.dataset.models = 'off';
+    });
+  } else {
+    document.body.dataset.models = 'off';
   }
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], fernTex, treeTex[0], treeTex[1], grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
   buildBirdMesh();

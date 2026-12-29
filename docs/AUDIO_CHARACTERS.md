@@ -3,7 +3,7 @@
 A practical plan and implementation record for the next layers of Vespera Engine: **what is already built, where it
 plugs into the Blood + WebGL2 architecture, which free/CC0 assets to use next, what to avoid, and in what order.**
 
-## 0. Implemented foundation (zero audio/model files)
+## 0. Implemented foundation (zero audio files · optional CC0 character pack)
 
 The first three phases of this plan now ship in the engine (51 Blood tests, 0 lint findings):
 
@@ -34,6 +34,16 @@ The first three phases of this plan now ship in the engine (51 Blood tests, 0 li
   secondary motion, with a walking gait, a timed greeting wave and two-handed talk gestures driven by new `npc/` state
   (16 words: gesture, gesture timer, greet cooldown). Greeting villagers back out to a 2.6 m personal bubble.
   FS_PROPS adds natural skin/fabric/leather/hair/eye/metal shading, high-frequency fabric bump and a soft skin rim.
+- **Optional CC0 skinned character pack (implemented).** `retina/models/` holds four real textured, skinned GLB
+  characters (Quaternius Peasant/Ranger × male/female, 3 colourways each) and a shared 10-clip animation GLB, built by
+  `scripts/build_character_pack.py` from the CC0 Universal Base Characters, Modular Character Outfits – Fantasy and
+  Universal Animation Library 1 & 2 Standard packs (≈ 3.97 MB on disk, ≈ 2.3 MB gzipped). `retina/models.js` is a
+  raw-WebGL2 glTF 2.0 loader (GLB, accessors, skins/joints/IBMs, embedded WebP textures, LINEAR animation tracks,
+  `KHR_mesh_quantization` + `EXT_texture_webp`) with a CPU clip sampler, 0.26 s crossfades and 65 joint matrices per NPC
+  uploaded to an RGBA32F texture (`VS_CHARACTER`/`FS_CHARACTER`, PBR albedo/normal/ORM, static shadow map, clouds,
+  lamps, rim, per-NPC hair/skin tints). Near villagers (< 70 m) use role→outfit/colourway mapping and animated idle /
+  walk / talk / greet clips; far ones stay on the instanced procedural proxy. `?nomodels=1` or a failed fetch keeps the
+  original procedural cast. Credits and rebuild steps: `retina/models/CREDITS.md`; asset audit: `docs/ASSETS.md`.
 - **First-person arm, blade skins & Wardrobe.** A single static merged VAO (glove with fingers, forearm sleeve, beveled
   diamond-section blade, guard/pommel, emissive rune inlay) renders after FXAA, animated by breath/walk bob and the
   0.42 s swing arc. The Wardrobe panel offers four original outfit + blade skins (Wayfarer, Ember Warden, Frostwatch,
@@ -41,7 +51,7 @@ The first three phases of this plan now ship in the engine (51 Blood tests, 0 li
 - **Illusion-of-realism overlays & grounding.** Dynamic contact shadows for nearby villagers/slimes use one instanced
   alpha quad batch (no shadow-map invalidation). Projected DOM overlays add villager nameplates, slime health bars,
   floating damage/heal/loot numbers and a kill flash, throttled to ~12.5 Hz with pooled transform-only elements and a
-  cached camera basis. Zero external models, no glTF loader or skeleton dependency; `?notex=1` still works.
+  cached camera basis. Procedural fallback stays dependency-free (`?nomodels=1`); `?notex=1` still works.
 - **`fx/` — deterministic ichor splatter.** Melee hits launch 8 droplets and cleanses launch 20 droplets + 3 puddles;
   droplets integrate at 60 Hz with gravity, terrain/water impact and settle into stains that shrink out after ~6–11 s.
   Rendered as two dynamic prop buckets (glossy crimson beads and wet dark pools).
@@ -259,11 +269,12 @@ The live `https://www.meshy.ai/tags/pubg` page is behind Cloudflare for our tool
   under CC0 **after** checking each model page, asset lineage, likeness/brand marks and mesh/rig quality. They are real
   textured meshes, but AI output is usually a static A/T-pose mesh with uneven topology, so auto-rig + animation and
   polygon/texture cleanup are required.
-- **Agreed direction:** stop trying to recreate hero characters from primitive geometry — the procedural blocky look is
-  below the visual bar for realistic characters. Use actual textured, skinned GLB characters (Meshy originals generated
-  from non-infringing prompts, generic CC0 community models, Quaternius CC0, or CC-BY rigged models) behind an optional
-  glTF-skinning pack. The existing procedural cast stays as the zero-file/offline fallback; the pack will be loaded only
-  when present and disabled by `?nomodels=1`.
+- **Agreed direction (implemented with Quaternius CC0):** stop trying to recreate hero characters from primitive
+  geometry — the procedural blocky look is below the visual bar for realistic characters. Use actual textured, skinned
+  GLB characters behind an optional glTF-skinning pack. `retina/models/` now ships four Quaternius CC0 outfits + shared
+  animation clips and `retina/models.js` loads/skins/animates them; the existing procedural cast stays as the
+  zero-file/offline fallback and `?nomodels=1` disables the pack. Meshy originals (non-infringing prompts only) or
+  CC-BY rigged models can still be processed the same way later.
 - **Pipeline needed for any Meshy/GLB character:** generate/export `.glb` (auto-rig + animation clips), verify the model
   page licence/prompt, keep credit records, downscale textures to 1K albedo + 512 packed normal/roughness/AO, keep
   ≤ 4 MB compressed per pack, add a raw-WebGL2 glTF 2.0 skinning loader (joints, weights, inverse bind matrices,
@@ -310,8 +321,9 @@ The live `https://www.meshy.ai/tags/pubg` page is behind Cloudflare for our tool
    WebM/M4A; credited files; keep the Blood synth as the offline fallback.
 5. **Next — recorded/TTS voices & richer dialogue:** optional Piper/Kokoro generated or human-recorded lines with
    license log, branching quest dialogue and NPC schedules by time of day (the first-person hand/weapon viewmodel now ships).
-6. **Next — optional skeletal glTF pack:** minimal skinning loader + Quaternius CC0 characters/animations,
-   shadow-pass skinning, `?nomodels=1` fallback, size/LOD budget.
+6. **[Done] Optional skeletal glTF pack:** raw-WebGL2 glTF 2.0 skinning/animation loader (`retina/models.js`) +
+   Quaternius CC0 Peasant/Ranger outfits, base heads/hair, 10 clips (`retina/models/`), 65-joint RGBA32F joint texture,
+   role mapping/tints, distance LOD to procedural proxy, `?nomodels=1` fallback; 3.97 MB on disk / 2.3 MB gzipped.
 7. **Polish / launch content:** more music beds, weather, accessibility audit, short voiced trailer, performance
    check `?res=1&gpu=1` single tab.
 

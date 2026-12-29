@@ -126,6 +126,14 @@ Why two cores:
   nameplates, damaged/near slime health bars, pooled floating damage/heal/loot text and a kill flash. `layoutHud()`
   writes the measured bar height to `--bar-h` whenever the hint or wrap changes, so overlays clear the control bar on
   mobile. Gameplay HUD shows only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **Optional CC0 skinned characters**: `retina/models.js` loads `retina/models/{peasant_m,peasant_f,ranger_m,ranger_f}.glb`
+  and `anim.glb` (glTF 2.0 GLB with `KHR_mesh_quantization`, `EXT_texture_webp`, embedded textures, skins/IBMs and
+  LINEAR clips) with no 3D library. `updateCharacters()` maps Blood NPC state → role/colourway/clip, CPU-samples
+  keyframes with 0.26 s crossfades, composes 65 joint matrices and packs them into an RGBA32F joint texture
+  (260 × visible rows, `texelFetch` in `VS_CHARACTER`). Near NPCs (< 70 m) draw 4 PBR primitives each (albedo + normal
+  + ORM, static shadow map, clouds, horizon, lamps, soft rim, per-NPC hair/skin tints); far NPCs remain on the
+  instanced procedural bucket. `?nomodels=1` or a load failure keeps the procedural cast; `VESPERA.models()` reports
+  pack state for tests.
 - **First-person viewmodel & contact shadows**: `buildViewmodelMesh()` is a single static merged VAO (beveled blade,
   guard, gloved fingers, forearm sleeve, emissive rune) drawn once after FXAA in Walk mode through `progViewmodel`,
   animated by swing timer state word 5, walk bob and aspect-compensated horizontal offset (`uHoriz`). It bypasses FBO
@@ -312,7 +320,9 @@ Why two cores:
   `scene.gameplay.interactables` and a prompt/label branch in `findGameTarget`; new enemy/item behaviours belong in
   the fixed `vespera_game_step` tick, never in renderer-only code. HUD elements live in `retina/index.html`.
 - **Author art pipeline**: replace procedural shader details with sampled albedo/normal/roughness maps fed as
-  textures — the PBR lighting model already consumes roughness and normal.
+  textures — the PBR lighting model already consumes roughness and normal. Skinned characters/future Meshy GLBs can be
+  processed with `scripts/build_character_pack.py` (1K/512 WebP maps, quantised attributes, pruned clips) and loaded by
+  `retina/models.js`; keep `?nomodels=1` working and total pack ≤ 4 MB compressed (currently 2.3 MB gzipped).
 
 ## Local development on this machine
 
