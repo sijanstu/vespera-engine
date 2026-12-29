@@ -67,7 +67,7 @@ Tailor the post to each room; don't paste one generic blurb everywhere.
   Blood and raw WebGL2"* — architecture diagram, two hard bugs (shadow cache quantization, material UV stretching) and
   numbers. Point to the guides instead of dumping docs in the post.
 - **Blood community:** share in the language's showcase/Discord/forum. The angle that matters to them: a real app
-  using Blood packages, 40 tests, `make dev-check`, an interactive browser demo and an agent-ready codebase.
+  using Blood packages, 51 tests, procedural audio/voices/villagers, `make dev-check`, an interactive browser demo and an agent-ready codebase.
 
 ### Day 2–4 — visual platforms
 

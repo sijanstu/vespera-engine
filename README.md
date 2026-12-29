@@ -8,7 +8,7 @@
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.25-ff5a3c?style=for-the-badge&logo=rust&logoColor=white)](#blood-is-the-brain)
 [![WebGL2](https://img.shields.io/badge/WebGL2-PBR%20Retina-38bdf8?style=for-the-badge&logo=webgl2&logoColor=white)](#retina-is-the-retina)
-[![Tests](https://img.shields.io/badge/tests-40%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
+[![Tests](https://img.shields.io/badge/tests-51%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
 [![Assets](https://img.shields.io/badge/textures-CC0%20Poly%20Haven-f59e0b?style=for-the-badge)](#assets--credits)
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
@@ -29,7 +29,8 @@
 Blood (a deterministic systems language) and compiled to WebAssembly; its renderer is a raw
 WebGL2 pipeline with no third-party 3D libraries. The Blood side grows worlds, carves rivers, grades village pads,
 scatters forests and settlements, runs physics/flocking/sun/wind and a full gameplay layer (interaction, inventory,
-bounty quests, slime melee combat) at a fixed 60 Hz, and streams typed buffers straight to the GPU. The GPU side
+bounty quests, slime melee combat), 18 plaza villagers with contextual dialogue, deterministic ichor splatter and
+Blood-synthesised audio at a fixed 60 Hz, and streams typed buffers straight to the GPU. The GPU side
 paints them with PBR lighting, shadows, atmospheric skies, reflections, volumetric fog, cinematic post-processing and
 an engineered visibility stack. Even the landing page and guides site are generated with Blood itself:
 `site/app/main.blood` renders the landing page through `anomalyco/blood-web`, with a custom WebGL2 blood-ink fluid
@@ -164,7 +165,14 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   bramble slimes in a home ring around every settlement, supply crates, restorative wells and a hall bounty board;
   3-slot inventory (Marsh Herb, Tonic, Wisp Ember), a three-stage village bounty chain that rewinds into a new loop,
   melee combat with hit flash/knockback/respawn, player damage/death/respawn and a full HUD. All rules run inside
-  the fixed 60 Hz WASM tick — the renderer only reads the typed state arrays.
+  the fixed 60 Hz WASM tick — the renderer only reads the typed state arrays. Every action also appends a cue to a
+  Blood-owned 8-slot sound event ring (state words 22–30).
+- **Audio, voices, villagers & FX** (`audio/`, `npc/`, `fx/`, deterministic Blood): 26 one-shot cues, three seamless
+  8 s ambience/music loops and six formant-synthesised villager voice archetypes rendered to 48 kHz PCM in Blood;
+  18 villagers (Elder, Herbalist, Smith, Wayfarer, Child, Villager) stroll the three plazas, stop and turn to the player,
+  hold timed speech states and pick context-aware line ids for the current bounty stage. Ichor droplets and ground
+  stains are integrated at 60 Hz (gravity, terrain impact, stain ageing) and drawn as instanced low-poly props. All of
+  it is original procedural content: zero audio or model files, no glTF loader or skeleton dependency.
 
 ### Rendering (retina — raw WebGL2)
 - **Terrain**: 1024² tileable meadow/rock pattern maps + 512² detail map at multiple scales, **17 CC0 Poly Haven
@@ -235,9 +243,18 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   by the existing prop shader with no shadow-cache invalidation. Player death shows a death card and wakes beside the
   plaza well after 2.5 s.
 - **HUD & feel**: mission card, vitality bar, highlighted item slots with inline SVG glyphs, target/combat crosshair
-  states, interaction prompt, toasts, hit marker, slash sweep, hurt vignette and death overlay; the gameplay HUD only
-  appears in Walk mode. Everything is DOM/CSS over the canvas (no `backdrop-filter`) and keyboard-first, with a
-  deterministic `gameplay` test suite covering quests, inventory caps, enemy AI, damage, death and respawn.
+  states, interaction prompt, toasts, hit marker, slash sweep, hurt vignette, death overlay and a subtitle strip for
+  villager dialogue; the gameplay HUD only appears in Walk mode. The interface shares the site's Blood design system
+  (black ground, crimson accent, IBM Plex Mono + Anton, flat hairline panels) and holds its spacing above the control
+  bar at any width. Everything is DOM/CSS over the canvas (no `backdrop-filter`) and keyboard-first, with deterministic
+  `gameplay`, `audio`, `npc` and `fx` test suites covering quests, inventory caps, enemy AI, damage, death/respawn,
+  PCM synthesis determinism, dialogue context/timers and droplet integration.
+- **Villagers & dialogue**: 18 original low-poly humanoids (merged geometry with vertex-shader limb swing, role-specific
+  palettes, instanced dynamic prop bucket, no shadow-cache invalidation) live around the three plazas. Each has a
+  contextual 48-line script across four bounty stages, timed speech bubbles, subtitles and formant voice barks.
+- **Ichor splatter FX**: melee hits launch 8 Blood droplets; cleanses launch 20 droplets plus three immediate ground
+  puddles. Droplets arc under gravity, settle into stains where they land and fade cleanly; hit streaks and puddles are
+  rendered as instanced crimson props (materials 34/35).
 
 ### Visibility & performance engineering
 | Technique | What it saves |
@@ -324,8 +341,11 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for internals and **[AGENTS.md](AGENT
 | `render` | Blood | Q8 camera/projection, Gouraud frame, primitives, 5×7 vector font |
 | `world` | Blood | Terrain, rivers, settlement sites, presets, scatter, biomes |
 | `runtime` | Blood | Live 60 Hz flocking, player physics, solar arc, wind |
-| `gameplay` | Blood | Interaction, 3-slot inventory, bounty quests, bramble-slime combat, HUD state |
-| `bridge` | Blood | WASM exports for world + runtime + gameplay |
+| `audio` | Blood | Procedural 48 kHz PCM synth: 26 cues, 3 seamless ambience/music loops, 6 formant voice archetypes |
+| `fx` | Blood | Deterministic ichor droplet/stain simulation with gravity, terrain impact and ageing |
+| `npc` | Blood | 18 plaza villagers: roster, stroll/attention/talk states, contextual line selection, speech timers |
+| `gameplay` | Blood | Interaction, 3-slot inventory, bounty quests, bramble-slime combat, HUD state, sound-event ring |
+| `bridge` | Blood | WASM exports for world + runtime + gameplay + audio + fx + npc |
 | `site` | Blood | Landing page rendered by Blood via `anomalyco/blood-web` (views, Tier 1 ops, WebGL2 fluid hero) |
 | `retina` | WebGL2 / JS | GPU backend: terrain, props, water, sky, FX, post, HUD, gameplay UI |
 | `studio` | Blood | Native `pkg/ui` host + vector showcase scene |
@@ -367,21 +387,24 @@ are independent and can run side by side during development.
 - **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
 - **First open** — begins on a curated sunlit late-morning vista of the Alpine Dawn forest village (gentle drift); choosing Walk, Fly, Cinematic, a preset or New world hands over to that mode
 - **Cinematic** — automatic orbit camera with focus-pull DOF
-- **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`; `E` interact,
-  `F` or left click attack, `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember)
+- **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`; `E` interact or talk
+  to villagers, `F` or left click attack, `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember)
+- **Sound** — press `M` to mute; the **Sound** button opens master/effects/ambience/music/voice sliders, subtitle toggle
+  and mute. All effects, loop beds and villager voice barks are synthesised in Blood; sound unlocks on the first click
+  or key press and settings persist in `localStorage`
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
-- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots)
+- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots), `?noaudio` (disable Web Audio completely)
 - Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion/player/teleport helpers plus
-  `game()` (state, enemies, nodes, current interaction target)
+  `game()` (state, enemies, nodes, npcs, fx, current interaction target) and `audio()` (engine debug state)
 
 ---
 
 ## Blood is the brain
 
 The simulation core is ordinary Blood (not a custom runtime): fixed-point Q8 math and integer hashing in
-`math`/`sim`/`physics`/`ecs` it is property-tested (`40` tests), and the world/runtime/gameplay code is compiled by the
+`math`/`sim`/`physics`/`ecs` it is property-tested (`51` tests), and the world/runtime/gameplay/audio/fx/npc code is compiled by the
 standard Blood compiler to a WebAssembly cdylib. The bridge exposes bounds-checked slices so the backend cannot read
 or write out of range.
 
@@ -394,7 +417,7 @@ pub fn sites(preset_id: i64, seed: u64, mut out: [f32]) -> u64 { ... }
 
 ```sh
 make check   # blood check
-make test    # 40 tests — math, ECS, sim, physics, particles, render, world property tests, runtime, gameplay
+make test    # 51 tests — math, ECS, sim, physics, particles, render, world, runtime, gameplay, audio, fx, npc
 make lint    # 0 findings
 ```
 
@@ -414,7 +437,9 @@ make lint    # 0 findings
   rules for contributing them. Paid libraries such as **GameTextures.com** and
   **Textures.com/library** are quality references only and cannot be redistributed in an open-source repo — use the
   CC0 equivalents above.
-- Everything else (geometry, shaders, textures generated at startup, HUD, audio-free FX) is original MIT code.
+- Everything else (geometry, shaders, textures generated at startup, HUD, procedural audio/voices, villagers and FX) is
+  original MIT code. **No audio files, voice recordings or character models are bundled**: all sound, barks, dialogue
+  and villagers are generated at runtime from Blood and WebGL2.
 
 ## Status & honest limits
 
@@ -422,15 +447,18 @@ This is a serious, complete engine foundation and a genuinely playable world sho
 It already delivers deterministic procedural worlds, clustered forests and plains, a full swamp realm, villages,
 roads, rivers, snow, deserts, wildflowers, a solar day cycle, horizon-accurate low sun, dusk lighting, water
 reflections, effects, an animated sunset-over-water hero, a deterministic gameplay loop (herb gathering, bounties,
-bramble-slime melee combat) and 60–120 fps at full resolution.
+bramble-slime melee combat, villagers with contextual dialogue, procedural audio and ichor splatter) and 60–120 fps at
+full resolution.
 The art direction is **stylised-realistic procedural with real CC0 PBR materials**: trees, rocks, buildings, birds and
 props are still original generated geometry and painted sprites, so it is not photoreal AAA. Reaching that last mile
-needs hero meshes, 4K texture sets, rigged characters, skeletal animation, audio, deeper quests/NPCs and netcode — the
-dual-core split is designed so each can be added without touching the simulation or renderer core.
+needs hero meshes, 4K texture sets, rigged/skeletal animated characters, recorded or TTS voice packs, deeper quests and
+netcode — the dual-core split is designed so each can be added without touching the simulation or renderer core.
 
 ## Roadmap
 - [ ] Cascaded sun shadows + screen-space global illumination / reflections for buildings
-- [ ] Character controller with skeletal animation (Blood-driven)
+- [x] Procedural audio cues, seamless ambience/music loops, formant voice barks and subtitle settings (zero files)
+- [x] Deterministic villagers, contextual dialogue, trail/attention states and ichor splatter FX
+- [ ] Rigged skeletal character pack + optional glTF skinning loader
 - [x] PBR material maps for terrain and buildings + heightfield horizon sun shadows
 - [x] Proximity-aware scatter, bent-normal leaf cards, lush grass tufts, fern atlas and feathered bird wings
 - [x] Forest/plains clustering, Misty Mire swamp realm, understory props, world-fixed grass and feathered birds
@@ -439,9 +467,10 @@ dual-core split is designed so each can be added without touching the simulation
 - [x] Gameplay layer: interaction, inventory, quests, combat prototype
 - [ ] Headless deterministic replay + netcode transport
 
-Planning the next layer — **sound & music, procedural voices/dialogue, procedural + CC0 rigged characters, and other
-high-value additions** — see **[docs/AUDIO_CHARACTERS.md](docs/AUDIO_CHARACTERS.md)** for the architecture, sources,
-licensing and delivery order.
+The procedural foundation of **[docs/AUDIO_CHARACTERS.md](docs/AUDIO_CHARACTERS.md)** is implemented: Blood-synthesised
+sound, ambience, voices, villagers, dialogue and ichor FX. The document also tracks the next layers — optional CC0
+recorded sound packs, TTS/recorded voice lines, rigged skeletal characters, weather, gamepad and replay/netcode — with
+sources, licensing and delivery order.
 
 ## Contributing
 

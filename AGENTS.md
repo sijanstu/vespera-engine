@@ -49,22 +49,39 @@ Key ABI (`bridge/api.blood`, `bridge/runtime_api.blood`):
 - `vespera_game_gather(node_id: u64, mut state) -> i64` — `1` gathered, `2` + quest complete, `8` bag full, `9` taken.
 - `vespera_game_select(slot: u64, mut state) -> i64`, `vespera_game_use(mut state) -> i64` — bag selection and item use.
 - `vespera_game_interact(kind: u64, site: u64, mut state) -> i64` — `0` crate (`10/11/12`), `1` well (`20/21`),
-  `2` hall board (`30/31`). State layout is documented at the top of `gameplay/gameplay.blood`.
+  `2` hall board (`30/31`). State layout is documented at the top of `gameplay/gameplay.blood`; state words 22–30 are
+  the sound-event ring (word 22 = sequence, words 23..30 = 8 cue slots) drained by `retina/audio.js`.
+- `vespera_audio_samples(cue: u64, variant: u64, mut out: [f32]) -> u64` — renders a 48 kHz mono cue (`1..26`) from
+  `audio/audio.blood` into `out`; returns sample count. `vespera_audio_ambience(kind: u64, variant: u64, mut out: [f32])`
+  fills a seamless 8 s loop (kind 0 wind, 1 modal pad/music, 2 night/mire; variant = realm 0..4). Needs
+  `(AMB_SECONDS + 0.5) * 48000 = 408000` f32 scratch. `vespera_audio_voice(role: u64, variant: u64, mut out: [f32])`
+  renders a formant gibberish bark for role 0..5.
+- `vespera_fx_init(mut fx: [f32], max_slots) -> u64`, `vespera_fx_burst(preset, seed, mut fx, x, y, z, dx, dz, kind, power) -> u64`,
+  `vespera_fx_step(preset, seed, mut fx, dt) -> u64` — 10 words/slot `(x, y, z, vx, vy, vz, age, life, size, kind)`;
+  up to 160 slots. `kind` 0 = sword hit (8 droplets), 1 = kill/cleanse (20 droplets + 3 puddles); droplets become
+  ground stains on terrain impact.
+- `vespera_npc_init(preset, seed, mut out, max_n) -> u64`, `vespera_npc_step(preset, seed, mut npcs, n, dt, px, pz, player_alive: u64) -> u64`,
+  `vespera_npc_talk(index, quest_stage, mut npcs, n) -> u64` — 18 villagers, 12 words each `(x, y, z, yaw, role, variant,
+  site, clock, state, line_id, talk_timer, talk_count)`. `talk` returns `line_id + 1` (line = `role * 8 + slot`).
 
 Local dev on this Mac may use every core: `JOBS ?= sysctl -n hw.ncpu`, `make dev-check` runs check → WASM build →
 test + lint in parallel (never run concurrent Blood builds: its incremental cache is single-owner), and
 `scripts/pack-textures.py` (via `make textures PH_SRC=...`) encodes the texture pack in parallel.
 Keep interactive GPU benchmarking to one foreground tab (`?res=1&gpu=1`) so background browsers do not skew it.
 
-Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind, and the gameplay layer:
-interaction, inventory, bounty quests, slime AI/combat); `retina` only uploads the live WASM buffers to the GPU
-(instanced birds, player camera, 24 herb + 15 slime gameplay buckets) and paints the DOM HUD. Runtime cost is typically
-0.4–1.5 ms/tick including the 140 boids and 15 slimes on an M3 (preset site search included). Sun follows a full solar
-arc (elevation + rotating azimuth) across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs (stride 1/2/4) and per-frame frustum
-+ horizon culling; props use per-kind far LODs, draw distances, sub-pixel culling and shadow-caster flags.
+Runtime model: Blood owns the simulation at 60 Hz (worldgen, flock, player physics, sun/wind, gameplay layer:
+interaction, inventory, bounty quests, slime AI/combat, villagers/dialogue timers, ichor FX, and PCM audio synthesis +
+sound events); `retina` only uploads the live WASM buffers to the GPU (instanced birds, player camera, 24 herb + 15
+slime + 18 villager + droplet/stain dynamic gameplay buckets) and paints the DOM HUD / plays Web Audio. Runtime cost is
+typically 0.5–1.6 ms/tick including the 140 boids, 15 slimes, 18 villagers and FX on an M3. Sun follows a full solar
+arc (elevation + rotating azimuth) across the 4h–21h slider. Terrain renders as 16×16 chunks with 3 index LODs
+(stride 1/2/4) and per-frame frustum + horizon culling; props use per-kind far LODs, draw distances, sub-pixel culling
+and shadow-caster flags.
 
 Debug hook: `window.VESPERA = { cam, world, heightAt, setTime, occlusion(on), freeze(on), stats(), sun(), player(),
-teleport(x, z, yaw?), boids(), game() }`; `game()` returns `{ state, enemies, nodes, target }` (copies).
+teleport(x, z, yaw?), boids(), game(), audio() }`; `game()` returns `{ state, enemies, nodes, npcs, fx, target }`
+(copies) and `audio()` returns the Web Audio engine debug state (context, active voices, cached buffers, loop state,
+settings, scene).
 `occlusion(false)` / `?noocc` disables horizon culling, `freeze(true)` pauses sim + shader time for exact A/B frame
 diffs, and the HUD reports `N culled` (chunks + props removed by frustum/horizon/sub-pixel tests) and draw calls.
 
@@ -107,7 +124,22 @@ Renderer visibility stack (keep these when adding geometry):
   Never put gameplay enemies into the static `world.instances` buffer or enable shadows on them (would invalidate the
   cached shadow pass). HUD is inside `.hud` and shown only when `body[data-mode="walk"]`; keep `?notex=1` working
   (gameplay materials are fully procedural). Slime scale/bob and herb geometry must stay small/natural (herbs ~0.3–0.4 m,
-  not oversized blossom cards). Interaction priority: hall board overrides nearby well-ring herbs when within 3.85 m.
+  not oversized blossom cards). Interaction priority: hall board overrides nearby well-ring herbs when within 3.85 m;
+  villagers share the nearest-target prompt within 3 m (label `Talk to <role>`).
+- Villagers / droplets / stains are dynamic buckets kinds 31/32/33 with materials 33/34/35 and `shadow:false`.
+  Material 33 encodes `(part + 10 * limb)` in `aUv.x`; VS_PROPS swings limbs around local pivots before yaw rotation
+  and passes the part code in `vAux`; FS_PROPS selects a role palette from `vVar = role * 2 + variant`. Do not let
+  these material ids enter the foliage `leaf` branch. Stains use `vUv` radial coords; droplets are origin-centred beads.
+  Ichor FX is launched only from Blood (`fx.burst`) when a melee snapshot detects real enemy damage/kill; never mutate
+  `fxPtr` from JS.
+- Audio: `retina/audio.js` is an ES module created after WASM init (`AudioEngine`, Web Audio gain buses sfx/ambience/
+  music/voice + compressor, `StereoPanner` spatialisation, `localStorage` settings). One-shots and voice barks are
+  rendered on demand via `vespera_audio_*` and cached as `AudioBuffer`s; ambience loops render once on first gesture
+  (3 × 8 s PCM, ~64 ms) and are crossfaded to the preset/night scene via `audio.setScene`. Blood only appends cue ids
+  to gameplay state words 22..30; `pumpGameEvents()` drains them. Keep `?noaudio=1` silent (no AudioContext) and never
+  let audio block the fixed 60 Hz tick. Sound settings live in `play.html` (`#settingsPanel`, `#settingsBtn`, sliders
+  `setMaster/setSfx/setAmbience/setMusic/setVoice`, `setSubtitles`, `setMuted`); `M` toggles mute, `Escape` closes.
+  HUD bottom overlays use CSS `--bar-h` set by `layoutHud()` so they stay clear of the wrapping control bar.
 - Post DOF: cinematic uses aperture 0.22 / maxBlur 5; walk uses 0.012 / 1.2 and fly 0.045 / 1.8 so inspection stays sharp;
   the first-open `landing` vista uses 0.05 / 1.8 focused on the village.
 - First-open landing: `landing = true` starts Alpine Dawn at `LANDING_HOUR = 10.4` with a terrain-anchored low vista

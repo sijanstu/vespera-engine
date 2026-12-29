@@ -22,12 +22,12 @@ node --check retina/renderer.js</code></pre></div>
 <ul>
   <li><strong>Dual-core truth:</strong> simulation and gameplay rules belong in Blood packages; the renderer only uploads buffers, paints and maps state to DOM. Never move a game rule into JS.</li>
   <li><strong>Blood syntax:</strong> no <code>let mut</code> (locals are mutable); no <code>String</code> or format strings in simulation; integer math only in simulation organs; doc comments must sit directly above items.</li>
-  <li><strong>Fallbacks:</strong> <code>?notex=1</code> must keep every shader valid and the scene fully procedural; never make the CC0 pack mandatory.</li>
+  <li><strong>Fallbacks:</strong> <code>?notex=1</code> must keep every shader valid and the scene fully procedural; <code>?noaudio</code> must stay silent with no AudioContext. Never make the CC0 pack or Web Audio mandatory.</li>
   <li><strong>Grass &amp; culling:</strong> grass is static, world-fixed prop scatter — do not reintroduce camera-following rings or blade fields. Horizon occlusion must stay conservative.</li>
   <li><strong>Sky/fog:</strong> <code>skyFog()</code> (no sun disk/corona) is used for all fog and aerial perspective; only sky pixels and water reflections use <code>skyColor()</code>. Cloud sampling azimuth scales stay integers (2×, 5×).</li>
   <li><strong>Material UVs:</strong> walls, stone, plaster, roofs, thatch and timber use <code>projUV(vLocal, vLocalN, scale)</code>; never revert to raw face 0–1 UVs (that stretches and blurs wood/walls). Keep luminance means in sync when swapping textures.</li>
   <li><strong>Performance caches:</strong> shadow focus stays quantized to 8 m (12 m cinematic); horizon map rebuilds only after real eye movement; tree LOD switches stay early.</li>
-  <li><strong>Assets:</strong> only CC0 / permissive assets, documented with source and author; no third-party 3D libraries or runtime dependencies.</li>
+  <li><strong>Assets:</strong> only CC0 / permissive assets, documented with source and author; no third-party 3D libraries or runtime dependencies. Audio, voices, dialogue and villagers are procedural Blood/WebGL2 code — keep them zero-file unless an optional credited pack is explicitly added.</li>
 </ul>
 <h2 id="change">Adding a feature</h2>
 <ol>
@@ -39,8 +39,8 @@ node --check retina/renderer.js</code></pre></div>
 </ol>
 <h2 id="checklist">Pull request checklist</h2>
 <ul>
-  <li><code>make dev-check</code> passes (check, WASM build, 40+ tests, 0 lint findings).</li>
-  <li>JS syntax checks pass and the browser console stays clean for textured, <code>?notex=1</code> and at least one action/gameplay path.</li>
+  <li><code>make dev-check</code> passes (check, WASM build, 51 tests, 0 lint findings).</li>
+  <li>JS syntax checks pass and the browser console stays clean for textured, <code>?notex=1</code>, <code>?noaudio</code>, a villager dialogue and a combat/FX path on desktop and mobile widths.</li>
   <li>No regressions in all five presets; measured performance stays 60+ fps at 100% res with one foreground tab (<code>?res=1&amp;gpu=1</code>).</li>
   <li>Visual changes include before/after screenshots; docs and credits are updated.</li>
   <li>No secrets, no paid assets, no AI attribution trailers in commits.</li>

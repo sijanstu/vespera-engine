@@ -83,7 +83,9 @@ Why two cores:
   `vespera_game_gather`, `vespera_game_select`, `vespera_game_use`, `vespera_game_interact`.
 - **State** (`STATE_WORDS` 32 f32): `hp, max_hp, selected_slot, attack_cd, hurt_flash, swing, alive, respawn_timer,
   herb_count, tonic_count, ember_count, quest_index (0 herbs/1 slimes/2 well/3 done), quest_progress, quest_loop, kills,
-  herbs_total, crates_opened, wells_used, elapsed_s, harvested_mask (24 bits), crate_mask (3 bits), score`.
+  herbs_total, crates_opened, wells_used, elapsed_s, harvested_mask (24 bits), crate_mask (3 bits), score, event_seq
+  (word 22), then the 8-slot sound-event ring in words 23..30. Actions call one `emit()` helper; playback lives in
+  `retina/audio.js`.
 - **Nodes** (`NODE_WORDS` 6): 8 herb clumps per settlement (`24` total) placed in a deterministic ring around each
   plaza well (`2.55–3.4 m`), clear of houses/fences; `gather` flips the node bit, adds a Herb, advances bounty 0 and
   rewards a Tonic. **Crates** (`kind 13`) give one Tonic per site once; **wells** (`kind 10`) full-heal and turn in
@@ -94,17 +96,31 @@ Why two cores:
   strike for `7` damage on a `1.8 s` cooldown, soft-separate from packmates and respawn `24 s` after death. Player
   melee (`attack`) has a `0.42 s` cooldown, `3.0 m` reach, facing cone (`dot > 0.15` or `<1.5 m`), `34` damage,
   knockback and `0.22 s` hit flash; kills drop a Wisp Ember.
-- **Renderer integration**: `makeGameplayBucket` creates two dynamic prop buckets appended to `scene.props`:
-  kind 29 herb cards (material 31: procedural serrated leaves + tiny pale blossoms) and kind 30 slime blobs
+- **Renderer integration**: `makeGameplayBucket` creates five dynamic prop buckets appended to `scene.props`:
+  kind 29 herb cards (material 31: procedural serrated leaves + tiny pale blossoms), kind 30 slime blobs
   (material 32: glossy moss body + ember-eye vertices marked by `uv.x = 1`, hit-flash in `iParams.z`/`vAux`, bob and
-  squash in `VS_PROPS`). `syncGameplayProps()` rewrites compact instance arrays each frame from Blood state (no
-  WASM allocation, no shadow-cache invalidation since both buckets have `shadow: false`). `stepSim` runs
-  `vespera_game_step` in the fixed 60 Hz tick, gates movement while dead and respawns the player on the plaza spawn
-  when Blood returns the respawn event. HUD updates are throttled to ~11 Hz; interaction/crosshair updates run per
-  frame. `?notex=1` only disables the Poly Haven arrays — gameplay props are procedural and work identically.
-- **HUD**: DOM/CSS overlay inside `.hud` (so existing HUD-hide tooling covers it): quest card, vitality bar, 3 item
-  slots, crosshair target/combat rings, prompt, toast, hit marker, SVG slash sweep, hurt vignette and death card.
-  Shown only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+  squash in `VS_PROPS`), kind 31 villagers (material 33: merged humanoid geometry, role palettes in `FS_PROPS`,
+  vertex-shader limb swing around local pivots), kind 32 ichor droplets (material 34: glossy crimson beads) and
+  kind 33 ground stains (material 35: wet dark irregular puddles). `syncGameplayProps()` rewrites compact instance
+  arrays each frame from Blood state (no WASM allocation, no shadow-cache invalidation since all five buckets have
+  `shadow: false`). `stepSim` runs `vespera_game_step`, `vespera_npc_step`, `vespera_fx_step` and `pumpGameEvents()`
+  in the fixed 60 Hz tick, gates movement while dead and respawns the player on the plaza spawn when Blood returns the
+  respawn event. HUD updates are throttled to ~11 Hz; interaction/crosshair updates run per frame. `?notex=1` only
+  disables the Poly Haven arrays — gameplay props are procedural and work identically.
+- **Villagers, dialogue & audio** (`npc/`, `fx/`, `audio/`): 18 villagers (12 words each: position, yaw, role, variant,
+  site, clock, state, line id, talk timer, talk count) orbit plaza anchors, stop for a live player within 3.5 m and
+  hold a 4.6 s speech state after `vespera_npc_talk`. Blood returns `line_id + 1`; `retina/npc_data.js` maps the 48
+  ids to localized strings and `audio/audio.blood` renders six formant voice archetypes. `fx/` holds 160 × 10-word
+  slots: melee snapshots detect real damage/kill and call `vespera_fx_burst` (8 hit droplets or 20 kill droplets + 3
+  puddles); `fx.step` integrates gravity, terrain/water impact and ageing into stains. Audio: 26 cues, 3 seamless 8 s
+  loops (wind, modal pad, night/mire) and voice barks rendered to 48 kHz PCM in Blood; `retina/audio.js` builds a
+  Web Audio graph with sfx/ambience/music/voice buses, spatial panning, distance low-pass, cached `AudioBuffer`s,
+  scene-aware loop gains, persisted settings and `?noaudio=1` hard disable.
+- **HUD**: DOM/CSS overlay inside `.hud` in the shared Blood design system: quest card, vitality bar, 3 item slots,
+  crosshair target/combat rings, prompt, toast, hit marker, SVG slash sweep, hurt vignette, death card, subtitle strip,
+  and a Sound & accessibility panel (five volume sliders, subtitles, mute; `M` toggles mute). `layoutHud()` writes the
+  measured bar height to `--bar-h` so overlays stay clear when the control bar wraps on mobile. Shown only in Walk mode
+  for gameplay HUD (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
 
 ## Retina renderer (WebGL2)
 

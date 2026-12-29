@@ -22,10 +22,12 @@
 
 - Five procedural realms generated in Blood from a seed: Alpine Dawn, Dune Sea, Coastal Isles, Snow Basin, Misty Mire.
 - Simulation and gameplay run at a fixed 60 Hz in WASM: terrain/rivers/sites/scatter, 140-bird flocking, player physics, solar arc, wind, 24 herb nodes, 15 bramble slimes, bounties, inventory and melee combat.
+- Additional Blood systems: 18 plaza villagers with stroll/attention/talk states and 48 context-aware dialogue lines, deterministic ichor droplets/stains with gravity and terrain impact, and 26 audio cues + 3 seamless 8 s ambience/music loops + 6 formant voice archetypes synthesised to 48 kHz PCM in Blood (zero audio/model files).
+- Play HUD: Walk mode, talk to villagers with E and subtitles, Sound panel (master/effects/ambience/music/voice, subtitles, mute; M mutes), `?noaudio=1` disables Web Audio, `?notex=1` procedural fallback.
 - Renderer is raw WebGL2 with no 3D libraries: PBR materials, 2048² shadows + heightfield horizon shadows, planar water reflections, volumetric fog, SSAO, bloom, ACES, DOF, FXAA, conservative horizon occlusion culling.
 - 17 CC0 Poly Haven texture sets (34 WebPs, ~7.5 MB) shipped as two TEXTURE_2D_ARRAYS; `?notex=1` falls back to procedural materials.
-- 40 automated Blood tests, 0 lint findings. `make dev-check` runs check -> WASM build -> test + lint.
-- Optional debug flags: `?res=1`, `?gpu=1`, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes`.
+- 51 automated Blood tests, 0 lint findings. `make dev-check` runs check -> WASM build -> test + lint.
+- Optional debug flags: `?res=1`, `?gpu=1`, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes`, `?noaudio`.
 
 ## Working with the code
 
@@ -41,4 +43,4 @@ Read `AGENTS.md` before editing. Keep simulation/gameplay truth in Blood package
 
 ## Licenses
 
-Code and procedural assets: MIT. Poly Haven textures, HDRIs and models: CC0 1.0. Paid libraries (GameTextures, Textures.com) are reference-only and not redistributed.
+Code and procedural assets (including all audio, voices, dialogue and villagers): MIT. Poly Haven textures, HDRIs and models: CC0 1.0. Paid libraries (GameTextures, Textures.com) are reference-only and not redistributed.

@@ -1,12 +1,44 @@
 # Adding sound, voices, characters & more
 
-A practical plan for the next layer of Vespera Engine: **what to add, where it plugs into the existing
-Blood + WebGL2 architecture, which free/CC0 assets to use, what to avoid, and in what order.**
+A practical plan and implementation record for the next layers of Vespera Engine: **what is already built, where it
+plugs into the Blood + WebGL2 architecture, which free/CC0 assets to use next, what to avoid, and in what order.**
 
-Today the engine is deliberately silent and character-light: the only "characters" are the animated bramble slimes
-(dynamic prop bucket, material 32) and 140 boid birds; there are no audio files, no skeleton/skinning, no glTF
-importer, no NPCs and no dialogue. That is an advantage — each addition can land as an optional pack with a procedural
-fallback, without disturbing the deterministic Blood core or the 60–120 fps renderer.
+## 0. Implemented foundation (zero audio/model files)
+
+The first three phases of this plan now ship in the engine (51 Blood tests, 0 lint findings):
+
+- **`audio/` — procedural Blood synth.** 48 kHz mono PCM rendered directly in WASM: 26 one-shot cues (UI, 8 surface
+  footsteps, jump/land, swing/hit/kill, slime bite, hurt, death, respawn, gather, tonic, well, crate, board, quest
+  fanfare, slot, empty), three seamless 8 s loops (wind per realm, modal pad/music, night/mire crickets + frogs) and
+  six formant-synthesised voice archetypes (Elder, Herbalist, Smith, Wayfarer, Child, Villager with vowel formants,
+  pitch contour, breath and consonant puffs). No audio files ship.
+- **`gameplay` sound-event ring.** State words 22..30 hold a sequence counter and an 8-slot ring of cue ids; every
+  action (gather/select/use/interact/attack/step) emits through one `emit()` helper without changing its rules or
+  return codes. `retina/audio.js` drains the ring each tick.
+- **`retina/audio.js` — Web Audio graph.** Lazy `AudioContext` unlocked on the first pointer/key/touch gesture, four
+  gain buses feeding a compressor + master, dynamic `StereoPanner` + distance low-pass + distance gain spatialisation
+  (drop beyond 48 m), cached cue/voice `AudioBuffer`s, on-demand voice barks, 3-loop crossfade by preset and night
+  factor, 28-voice cap, visibility suspend/resume, `localStorage` persistence and `?noaudio=1` hard disable.
+- **Surface footsteps & jump/land.** Walk mode detects terrain/water/road-mask surface (grass, dirt, cobble, water,
+  sand, snow) and triggers Blood footsteps at stride distance with sprint gain, plus jump and landing cues.
+- **`npc/` — 18 deterministic villagers.** Six per settlement across all three sites (Elder, Herbalist, Smith,
+  Wayfarer, Child, Villager; two role rotations per site), gentle plaza orbit, stop/turn when the player is within
+  3.5 m, timed speech state, per-NPC talk count and context-aware line selection (herbs → slime hunt → well turn-in →
+  chain complete), 48 original lines localized in `retina/npc_data.js`. `E` near a villager talks, plays a formant
+  bark and shows a subtitle strip; subtitles can be turned off in settings.
+- **`retina` procedural humanoids.** Original low-poly merged geometry (tunic, mantle, belt, cloak, hair cap, eyes,
+  articulated limbs) in a dynamic instanced bucket; vertex-shader limb swing around local pivots; role-specific PBR
+  palettes in the prop shader; zero external models, no glTF loader or skeleton dependency. Works with `?notex=1`.
+- **`fx/` — deterministic ichor splatter.** Melee hits launch 8 droplets and cleanses launch 20 droplets + 3 puddles;
+  droplets integrate at 60 Hz with gravity, terrain/water impact and settle into stains that shrink out after ~6–11 s.
+  Rendered as two dynamic prop buckets (glossy crimson beads and wet dark pools).
+- **Play HUD.** Restyled to the site's Blood design system (black/crimson, IBM Plex Mono + Anton, flat hairline panels)
+  with a Sound & accessibility panel (master/effects/ambience/music/voice sliders, subtitles, mute; `M` mutes),
+  dialogue subtitles, responsive bar-aware layout (`--bar-h`) and demo hooks in `window.VESPERA`.
+
+What follows is the original plan for **optional next layers** — recorded/CC0 sound packs, TTS/human voices, rigged
+skeletal characters, weather, gamepad and save/replay — kept current with what already exists. Each can land as an
+optional pack with a procedural fallback, without disturbing the deterministic Blood core or the 60–120 fps renderer.
 
 ---
 
@@ -16,7 +48,7 @@ fallback, without disturbing the deterministic Blood core or the 60–120 fps re
 
 Two layers, both optional:
 
-1. **Procedural audio in Blood (zero files, always available)**
+1. **Procedural audio in Blood (implemented — zero files, always available)**
    - Add `audio/` Blood package that synthesises short PCM (f32 mono 48 kHz) from pure functions — footsteps (filtered
      noise bursts with per-surface decay), melee whoosh/thud, slime squelch, herb chime, UI ticks, lantern crackle,
      wind bed. The same idea already exists in blood-web's `pkg/web/audio.blood` (`synth_tone`, `synth_click`,
@@ -25,7 +57,7 @@ Two layers, both optional:
      flat buffer; `retina/audio.js` reads it each fixed tick and plays through Web Audio. Simulation stays
      deterministic; playback is presentation only.
    - Result: the engine makes noise on first click with **0 KB of audio assets**, and the `?noaudio=1` path is silent.
-2. **Optional CC0 audio pack (lazy-loaded, hashed files)**
+2. **Optional CC0 audio pack (next layer — lazy-loaded, hashed files)**
    - `retina/audio/` with an `index.json` manifest (id, file, gain, loop, pitch range) and compact
      `.webm` (Opus) + `.m4a` (AAC) fallbacks for Safari; decode with `AudioContext.decodeAudioData` on first gesture
      (autoplay rules forbid starting before click/tap).
@@ -105,8 +137,9 @@ formant preset, colour cue and 4–8 short lines.
 
 ## 3. Characters
 
-The engine currently has **no glTF loader, no skeleton/skinning and no NPCs**. There are three viable paths; do them in
-this order.
+**Implemented today:** Option A below — 18 procedural villagers, flat Blood buffers, vertex-shader limb animation
+and contextual dialogue (plus first-person sword swing feedback, though not yet a visible hand/weapon view-model).
+The next level is Option B; there is still **no glTF loader or skeleton/skinning** in the repo.
 
 ### Option A — procedural characters (fastest, fits the current engine)
 
@@ -160,8 +193,9 @@ path.
   reuse the HUD.
 - **Enemies:** current bramble slime gets audio + ichor-fluid splash/death; next add a ranged bramble-wisp and a
   boar-like forest creature with stock CC0 rig or procedural parts.
-- **Slime combat FX in Blood:** deterministic droplet/splat particles spawned on hit; rendered as glossy crimson/ember
-  sprites + ground decals (fits the blood-fluid identity already on the landing page).
+- **Slime combat FX in Blood (implemented):** deterministic droplets and ground stains spawned from Blood on real
+  hit/kill events, integrated at 60 Hz and rendered as instanced glossy crimson droplets/puddles; additive spark
+  bursts or slime mist are optional polish.
 
 ---
 
@@ -182,18 +216,20 @@ path.
 
 ## 5. Suggested delivery order
 
-1. **Audio foundation (1–2 days):** `retina/audio.js` Web Audio graph + procedural Blood synth/event buffer + UI/combat/
-   footstep cues + mute/volume/subtitles settings. Zero binary assets; works with `?noaudio=1`.
-2. **CC0 sound pack (2–3 days):** Kenney UI/impact + CC0 Freesound ambience loops per realm/time; lazy manifest loader,
-   WebM/M4A; footsteps by surface; credits file.
-3. **Voices + dialogue (3–5 days):** procedural NPC babble barks + subtitles + dialogue strip; optional Piper/Kokoro
-   generated lines with license log.
-4. **Procedural NPCs (4–6 days):** instanced villager archetypes in Blood/JS, idle/walk/talk animation, HUD prompts,
-   village schedules, first-person hand/weapon.
-5. **Optional skeletal glTF pack (1–2 weeks):** minimal skinning loader + Quaternius CC0 characters/animations,
+1. **[Done] Audio foundation:** `retina/audio.js` Web Audio graph + procedural Blood synth/event ring + UI/combat/
+   footstep/ambient cues + mute/volume/subtitles settings. Zero binary assets; works with `?noaudio=1`.
+2. **[Done] Procedural voices + dialogue:** formant babble barks, 18 villagers, plain-barks + subtitles + dialogue strip,
+   contextual 48-line script, speech timers.
+3. **[Done] Procedural NPCs + combat FX:** instanced villager archetypes driven by Blood, plaza stroll/attention/talk
+   animation, HUD prompts, deterministic ichor droplets/stains.
+4. **Next — CC0 sound pack:** Kenney UI/impact + CC0 Freesound ambience layers per realm/time; lazy manifest loader,
+   WebM/M4A; credited files; keep the Blood synth as the offline fallback.
+5. **Next — recorded/TTS voices & richer dialogue:** optional Piper/Kokoro generated or human-recorded lines with
+   license log, branching quest dialogue, NPC schedules by time of day and a first-person hand/weapon view-model.
+6. **Next — optional skeletal glTF pack:** minimal skinning loader + Quaternius CC0 characters/animations,
    shadow-pass skinning, `?nomodels=1` fallback, size/LOD budget.
-6. **Polish / launch content:** music beds, slime ichor FX, gameplay audio trail, short voiced trailer, accessibility
-   audit, performance check `?res=1&gpu=1` single tab.
+7. **Polish / launch content:** more music beds, weather, accessibility audit, short voiced trailer, performance
+   check `?res=1&gpu=1` single tab.
 
 ## 6. Rules & licensing checklist
 
