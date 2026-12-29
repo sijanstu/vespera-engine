@@ -439,6 +439,10 @@ dual-core split is designed so each can be added without touching the simulation
 - [x] Gameplay layer: interaction, inventory, quests, combat prototype
 - [ ] Headless deterministic replay + netcode transport
 
+Planning the next layer — **sound & music, procedural voices/dialogue, procedural + CC0 rigged characters, and other
+high-value additions** — see **[docs/AUDIO_CHARACTERS.md](docs/AUDIO_CHARACTERS.md)** for the architecture, sources,
+licensing and delivery order.
+
 ## Contributing
 
 Issues and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Keep the dual-core rule: simulation truth lives

@@ -1,0 +1,210 @@
+# Adding sound, voices, characters & more
+
+A practical plan for the next layer of Vespera Engine: **what to add, where it plugs into the existing
+Blood + WebGL2 architecture, which free/CC0 assets to use, what to avoid, and in what order.**
+
+Today the engine is deliberately silent and character-light: the only "characters" are the animated bramble slimes
+(dynamic prop bucket, material 32) and 140 boid birds; there are no audio files, no skeleton/skinning, no glTF
+importer, no NPCs and no dialogue. That is an advantage — each addition can land as an optional pack with a procedural
+fallback, without disturbing the deterministic Blood core or the 60–120 fps renderer.
+
+---
+
+## 1. Sound & music
+
+### Architecture that fits the engine
+
+Two layers, both optional:
+
+1. **Procedural audio in Blood (zero files, always available)**
+   - Add `audio/` Blood package that synthesises short PCM (f32 mono 48 kHz) from pure functions — footsteps (filtered
+     noise bursts with per-surface decay), melee whoosh/thud, slime squelch, herb chime, UI ticks, lantern crackle,
+     wind bed. The same idea already exists in blood-web's `pkg/web/audio.blood` (`synth_tone`, `synth_click`,
+     `synth_noise_burst`, BWAU command buffer + 4 KB gzipped `blood-audio.js` adapter).
+   - Export a small sound-event ring from gameplay/runtime: Blood writes `(cue_id, x, y, z, gain, pitch)` words into a
+     flat buffer; `retina/audio.js` reads it each fixed tick and plays through Web Audio. Simulation stays
+     deterministic; playback is presentation only.
+   - Result: the engine makes noise on first click with **0 KB of audio assets**, and the `?noaudio=1` path is silent.
+2. **Optional CC0 audio pack (lazy-loaded, hashed files)**
+   - `retina/audio/` with an `index.json` manifest (id, file, gain, loop, pitch range) and compact
+     `.webm` (Opus) + `.m4a` (AAC) fallbacks for Safari; decode with `AudioContext.decodeAudioData` on first gesture
+     (autoplay rules forbid starting before click/tap).
+   - Web Audio graph: `source → gain → StereoPanner/PannerNode (HRTF or equal-power) → sfx bus → DynamicsCompressor →
+     master`; separate `music`, `ambience`, `voice`, `sfx`, `ui` buses. Persist volumes + mute + subtitles in
+     `localStorage`; suspend context on `visibilitychange` / when leaving Walk mode if desired.
+   - Budget: ≤ 6 MB total optional audio, lazy by mode; ≤ 24 simultaneous voices; pool short SFX; cap long loops at 1
+     ambience bed + 2 crossfaded layers + 1 music bed; drop far SFX (`>45 m` or offscreen); no decoding on first paint.
+
+### Sound list (small, high-impact first)
+
+| Group | Cues | Source plan |
+|---|---|---|
+| UI | hover/click, tab, prompt open, toast, quest accept/complete, error | Blood-synth clicks + Kenney *Interface Sounds* / *UI Audio* (CC0) |
+| Player | footsteps on grass / dirt / cobble / stone / wood / sand / snow / shallow water, jump, land, attack whoosh, hit thud, hurt, death, respawn, herb pick, tonic drink, slot select | Procedural noise/formant synthesis (surface detected in JS from terrain height/slope/road mask/material) + optional CC0 layers |
+| Combat | slime idle wobble, aggro, attack squelch, hit, death splat, respawn; bramble rustle | Blood-synth squelch/thump + Freesound CC0 filter or Kenney *Impact Sounds* |
+| Ambience | wind by elevation, birds (day, forest/meadow/coast), insects/frogs/crickets (Mire + night), waves/shore, river, forest rustle, snow-muffled wind, desert wind, village fire/lantern crackle | Layered loops from Freesound CC0 / OpenGameArt CC0; procedural filtered noise fallback |
+| Villages | lantern hum, distant hammer, cart creak, well rope, hall board creak | Optional CC0 one-shots / synth |
+| Music | 3–4 quiet 45–90 s loops: dawn/forest, daytime coast, dusk, night/Mire; crossfade by preset + sun elevation | Original generated composition or CC0/CC-BY tracks; one bed at a time |
+
+**Event hooks already present:** `vespera_game_gather`, `_select`, `_use`, `_interact` return codes; `_attack` returns
+`hit / kill / loot / cooldown` bits; `_step` returns `damaged / died / respawned`; `VESPERA.stats()` exposes frame
+timing. Add a `sound_events` buffer in the same `bridge/gameplay_api.blood` update and emit cues from those paths rather
+than sprinkling `Audio()` calls in renderer code.
+
+### CC0 / free audio sources
+
+| Source | License | Best for | How to use safely |
+|---|---|---|---|
+| [Kenney Audio packs](https://kenney.nl/assets/category:Audio) — *Interface Sounds, Impact Sounds, UI Audio, RPG Audio, Digital Audio, Music Jingles, Voiceover Pack (Fighter)* | **CC0** | UI, impacts, jingles, placeholder RPG SFX | Download, trim/loudness-normalise, keep a credits note (not required but good practice) |
+| [Freesound](https://freesound.org) | each item CC0 or CC-BY | real recordings: wind, birds, water, footsteps, doors, fire | Filter **CC0**; record `(title, author, URL, license)` per file in `audio/CREDITS.md`; CC-BY requires attribution |
+| [OpenGameArt](https://opengameart.org) | mixed: CC0 / CC-BY / CC-BY-SA / GPL | ambience, music, creature sounds | Check each pack's license; avoid GPL/SA if the repo must stay MIT/CC0-compatible |
+| [Poly Haven](https://polyhaven.com) | CC0 | — (no audio today) | Already used for textures/models references |
+| [Sonniss GDC bundles](https://sonniss.com/gameaudiogdc) | royalty-free for games, not redistributable | huge reference library | **Do not commit raw files to a public repo**; use only as reference or check license per release |
+| [Pixabay Audio](https://pixabay.com/sound-effects/) | Pixabay Content License (not CC0) | quick SFX/music | Allowed in projects, not standalone redistribution; keep separate credits, don't mix with CC0 claims |
+| [FreePD](https://freepd.com/) / [Kevin MacLeod](https://incompetech.com/) | CC0 / CC-BY | music beds | Verify per track; CC-BY needs attribution in credits + site |
+
+Normalise with `ffmpeg` (`loudnorm` to about −18 LUFS for loops, −14 LUFS for one-shots), trim silence, keep mono for
+3D SFX and stereo only for music/ambience; target 96–128 kbps Opus/WebM (~12–16 KB/s) and AAC/M4A fallback for Safari.
+
+---
+
+## 2. Voices & dialogue
+
+Three tiers, weakest to strongest:
+
+1. **Procedural "gibberish" voice barks** — instant, zero assets, 100% original: short syllable babble played through
+   Web Audio (saw/square oscillator or formant-filtered noise, 2–3 formant band-passes, pitch contour + vowel
+   envelopes), with a different base pitch/formant set per NPC archetype. Pair every bark with a real subtitle line
+   (screen-reader friendly, i18n keys). This is the same approach as Animal Crossing / Splatoon — readable, charming,
+   and no voice licensing or file weight.
+2. **Local TTS-rendered lines (optional pack)** — for actual English/Nepali voice lines in the browser, generate short
+   WAVs locally from open-source TTS and encode to WebM/M4A:
+   - **Piper** (`rhasspy/piper`, MIT, fast local VITS; voices are per-model — check each voice's model card/license)
+   - **Kokoro** (`hexgrad/kokoro`, Apache-2.0, 82M params; check voice-weight licenses)
+   - Browser `speechSynthesis` only as a dev/fallback convenience — device voices vary and cannot be shipped in a repo.
+   - Avoid cloning real people without consent; avoid cloud TTS services whose terms limit redistribution of generated
+     audio; log voice id, model, license and prompt for every generated line in `audio/VO_LINES.md`.
+3. **Human recordings** — best character and emotion. Record short barks (20–40 lines, 1–4 s each) with contributors who
+   sign a simple release; keep raw WAVs out of git and commit only compressed clips + credits. Write natural lines with
+   personality and local flavour, not lore dumps.
+
+**Dialogue system (Blood-owned):**
+- Add `gameplay/dialogue.blood`: dialogue graph/state in flat words — `node_id`, `speaker_id`, `line_id`, `next_id`,
+  `choices`, quest hook. Subtitle strings live in `retina/locale/en.json` + `ne.json` (keys, never hard-coded in
+  renderer).
+- UI: a compact bottom dialogue strip in the existing HUD language (speaker label, subtitle line, `[E] continue`,
+  choice list), plus a settings toggle for subtitles + voice volume. Quest state already exists in the 32-word gameplay
+  buffer; dialogue nodes can accept/turn in bounties.
+- NPC barks by context: greeting near village, bounty accepted/complete, low health/potion hint, entering Mire/Coast.
+
+**Script/voice casting sheet (starter set):** Elder/hall keeper (bounty board), Herbalist (herbs & tonics), Smith
+(weapons), Fisher (Coast), Guard (slimes), Child (flavour), plus player effort/hurt/respawn grunts. Each gets a pitch,
+formant preset, colour cue and 4–8 short lines.
+
+---
+
+## 3. Characters
+
+The engine currently has **no glTF loader, no skeleton/skinning and no NPCs**. There are three viable paths; do them in
+this order.
+
+### Option A — procedural characters (fastest, fits the current engine)
+
+- Build low-poly humanoids from primitives in `buildPropGeos()` (bootstrap: head, torso, arms, legs, cloak/hat variants),
+  using 5–7 new PBR material branches in `FS_PROPS` (skin, linen, leather, wool, iron, straw) that reuse the existing
+  texture arrays and snow/lighting path. **No external models.**
+- Rigid-part or small vertex-shader skinning: a `uBone`/pivot approach batches limbs into a dedicated instanced draw
+  call; the vertex shader rotates limbs by joint matrices (max 16–32 joints) while the prop pass keeps shadows and fog.
+- Animation state comes from Blood: `idle / walk / talk / work / flee` driven by simple sinusoidal phase + state, with
+  deterministic positions/NPC schedules. Reuse the existing dynamic-bucket pattern (`makeGameplayBucket`) so props follow
+  the same culling/LOD path.
+- Spawn 6–12 villagers per settlement (farmer, herbalist, fisher, guard, child) + a first-person player hand/weapon
+  view-model (club/sickle) with a swing animation. Colliders are simple capsules in the JS collision list; interaction
+  reuses `findGameTarget()` and the HUD prompt.
+- **Pros:** zero assets, instant load, consistent art direction, tiny memory, works with `?notex=1`.
+- **Cons:** stylised low-poly, limited animation nuance; best as the default/fallback and for crowds.
+
+### Option B — CC0 rigged glTF characters + minimal skinning loader (recommended next level)
+
+- Add a small **raw WebGL2 glTF 2.0 `.glb` loader** in `retina/` (no libraries): parse JSON + BIN chunks, accessors,
+  bufferViews, images → existing texture path, meshes → VAOs, nodes/joints, inverse bind matrices, skin weights/joints,
+  animation channels (translation/rotation/scale). Vertex shader computes `skinMatrix = Σ weight_i * jointMatrix_i`
+  (uniform array for ≤ 64 joints or a float texture for more); duplicate in shadow/depth pass. ~400–600 lines.
+- **Quaternius CC0 packs** are the best first fit (verified on pack pages: *Universal Base Characters* — 6 rigged
+  humanoids, 26 models, 20 hairstyles, FBX/OBJ/Blend/glTF, License CC0; *Universal Animation Library* — 120+ humanoid
+  animations, CC0; check the license file inside the downloaded pack and keep it with the assets):
+  - <https://quaternius.com/packs/universalbasecharacters.html>
+  - <https://quaternius.com/packs/universalanimationlibrary.html>
+  - Note: Quaternius' general license page now shows a house QAL v1.0; the pack pages explicitly say **CC0** — keep the
+    pack's own license file and re-verify before committing raw model files. If any pack is not CC0, ship only an
+    optional download/convert step instead of committing raw files.
+- **Kenney** (CC0) has low-poly character/prop kits useful as stylised fallbacks; Poly Haven models (CC0) are mostly
+  high-poly static props — the pragmatic low-poly ones for decor are `wooden_crate_01` (6.5k), `wine_barrel_01` (10.8k)
+  and `Lantern_01` (34k); everything else is reference only.
+- **Blood still owns movement/AI/quests/collision** (capsules + world heightfield); JS only selects/clamps animation clips
+  and skins them. Keep a strict fallback: `?nomodels=1` or missing pack → procedural characters from Option A.
+- Budget: ≤ 2–4 MB compressed character pack; 1 shared skeleton/atlas; LOD to billboard/procedural silhouette beyond
+  60–80 m; max 24 skinned characters visible; animation update once per frame, not per instance if shared.
+
+### Option C — 2D/billboard characters (only if style changes)
+
+Pre-rendered sprite sheets or canvas-painted characters (animated billboard planes) are cheap for distant crowds and
+stylised talk-heads, but clash with the 3D PBR world and lack real turning/occlusion. Keep as a fallback/LOD, not the main
+path.
+
+### Character-related extras
+
+- **First-person presence:** gloved hand + wooden club/sickle view-model bobbing with steps, swing arc synced to the
+  gameplay 0.42 s cooldown; optional body shadow. Add footsteps, effort breaths, hurt grunts.
+- **NPC schedules & dialogue:** villagers around the well/hall by time of day; guards patrol fences; interact prompts
+  reuse the HUD.
+- **Enemies:** current bramble slime gets audio + ichor-fluid splash/death; next add a ranged bramble-wisp and a
+  boar-like forest creature with stock CC0 rig or procedural parts.
+- **Slime combat FX in Blood:** deterministic droplet/splat particles spawned on hit; rendered as glossy crimson/ember
+  sprites + ground decals (fits the blood-fluid identity already on the landing page).
+
+---
+
+## 4. Other high-value additions
+
+| Area | What to add | Notes |
+|---|---|---|
+| Weather | rain / wet surfaces / puddle reflections / snow accumulation over time + rain, wind, thunder audio | Roadmap item; reuse sky/water/PBR shaders; weather state in Blood, presentation in retina |
+| Settings & accessibility | audio sliders/mute, subtitles on/off + size, reduce motion, quality preset, FOV; persisted | Needed before voice/music ships; keyboard/gamepad focus |
+| Save & profile | localStorage for settings/slot; deterministic save of gameplay state + seed + time | Blood state is already flat f32 — snapshot is trivial |
+| Gamepad / touch | controller mapping; touch look/move + buttons; mobile audio unlock | Helps demo conversion on phones/tablets |
+| Dialogue & quests | dialogue graph, 3–4 side bounties, NPC barks, quest log page | Builds on existing 3-stage bounty loop |
+| Lighting/FX | cascaded sun shadows, SSGI/reflections, weather VFX, embers/leaves/pollens, fluid blood splats | Roadmap performance-sensitive; keep quantization/caches |
+| Models/HDRI | optional low-poly CC0 prop pack; 1K–2K HDRI reference/IBL experiment | Keep procedural default; Poly Haven audit in `docs/ASSETS.md` |
+| Engineering | deterministic replay + netcode transport, screenshot/photo mode, localization (en/ne) | Replay can record Blood input/fixed-step commands |
+
+---
+
+## 5. Suggested delivery order
+
+1. **Audio foundation (1–2 days):** `retina/audio.js` Web Audio graph + procedural Blood synth/event buffer + UI/combat/
+   footstep cues + mute/volume/subtitles settings. Zero binary assets; works with `?noaudio=1`.
+2. **CC0 sound pack (2–3 days):** Kenney UI/impact + CC0 Freesound ambience loops per realm/time; lazy manifest loader,
+   WebM/M4A; footsteps by surface; credits file.
+3. **Voices + dialogue (3–5 days):** procedural NPC babble barks + subtitles + dialogue strip; optional Piper/Kokoro
+   generated lines with license log.
+4. **Procedural NPCs (4–6 days):** instanced villager archetypes in Blood/JS, idle/walk/talk animation, HUD prompts,
+   village schedules, first-person hand/weapon.
+5. **Optional skeletal glTF pack (1–2 weeks):** minimal skinning loader + Quaternius CC0 characters/animations,
+   shadow-pass skinning, `?nomodels=1` fallback, size/LOD budget.
+6. **Polish / launch content:** music beds, slime ichor FX, gameplay audio trail, short voiced trailer, accessibility
+   audit, performance check `?res=1&gpu=1` single tab.
+
+## 6. Rules & licensing checklist
+
+- Only **CC0 / CC-BY / OFL / MIT** assets in the repo; log source URL, author, license and modifications in
+  `docs/ASSETS.md` + per-folder `CREDITS.md`.
+- Never commit paid libraries (GameTextures, Textures.com, Mixamo raw files, Sonniss raw bundles) or unclear TTS outputs;
+  reference-only use must be labelled.
+- Voices: consent/release for human recordings; verify per-voice model licenses for Piper/Kokoro; always show subtitles;
+  never clone a real person without permission.
+- Keep **all binary media optional**: procedural fallback + `?noaudio=1` / `?nomodels=1`; lazy-load after user gesture;
+  total optional media budget ≤ 10 MB.
+- Simulation remains Blood truth; audio/animation are presentation-side and must never block the 60 Hz tick or change
+  determinism. Re-run `make dev-check`, browser checks (textured + `?notex=1` + silent) and single-tab performance
+  measurements after each phase.
