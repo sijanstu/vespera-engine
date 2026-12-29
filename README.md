@@ -162,8 +162,9 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   lightweight hillside clumps, both skipped in Snow Basin. No grass pass follows the camera.
 - **Road mask** (513² RGBA) is built from the Blood sites in JS: terrain-cost-routed lanes between villages, short
   lanes toward the shore, and cobbled village plazas.
-- **Live runtime** (fixed 60 Hz): 140-bird three-species flocking around the main village, first-person player
-  physics against the heightfield, solar arc, wind and the gameplay layer; all streamed to the GPU every frame.
+- **Live runtime** (fixed 60 Hz): 140-bird three-species flocking around the main village, player physics against the
+  heightfield (analog movement, sprint, crouch, jump), solar arc, wind and the gameplay layer; all streamed to the GPU
+  every frame.
 - **Gameplay layer** (`gameplay/`, deterministic Blood): 24 harvestable marsh-herb clumps around the plaza wells,
   bramble slimes in a home ring around every settlement, supply crates, restorative wells and a hall bounty board;
   3-slot inventory (Marsh Herb, Tonic, Wisp Ember), a three-stage village bounty chain that rewinds into a new loop,
@@ -256,17 +257,31 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   and Villager, with 3 outfit colourways each. Near villagers (within 70 m) render as **real textured, skinned,
   animated characters** from the optional CC0 Quaternius pack: Peasant/Ranger outfits in male/female cuts with
   PBR albedo/normal/ORM maps, attached base heads, eyes, brows and hairstyles, 65-joint skeletal skinning and
-  10 clips (`Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Talking_Loop`, `Walk_Loop`, `Yes`, …) crossfaded per Blood NPC
-  state (strolling → walk, attentive → greet/turn, talking → talk loop). `retina/models.js` is a raw-WebGL2 glTF 2.0
+  16 clips (`Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Talking_Loop`, `Walk_Loop`, `Yes`, `Jog_Fwd_Loop`, `Sprint_Loop`,
+  `Crouch_Idle_Loop`, `Crouch_Fwd_Loop`, `Jump_Loop`, `Sword_Regular_A`, …) crossfaded per Blood NPC state
+  (strolling → walk, attentive → greet/turn, talking → talk loop). `retina/models.js` is a raw-WebGL2 glTF 2.0
   loader + CPU animation sampler with joint matrices in an RGBA32F texture; `?nomodels=1` falls back to the original
   procedural cast (one merged sculpted mesh with role masks, hierarchical rig, gait/wave/talk gestures, fabric/skin
   rim), which also stays for far-away villagers as the LOD proxy. Each has a contextual 48-line script across four
   bounty stages, timed subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble.
+- **Battle-royale controls & 1P/3P person views**: Walk mode opens in a PUBG/Free Fire-style **third-person shoulder
+  camera** (orbit + right-shoulder offset, wall/terrain collision, aim-to-shoulder zoom) showing the player avatar — a
+  skinned Quaternius outfit mapped from the Wardrobe skin (Wayfarer, Ember Warden, Frostwatch, Gilded Hall) with idle /
+  jog / sprint / crouch / jump / sword-swing clips. `V` or the **View** chip/button switches between third-person and
+  first-person (first-person keeps the arm + blade viewmodel); the preference persists in `localStorage`
+  (`vespera.view.v1`). Desktop mapping follows PUBG/Free Fire PC conventions: `WASD` move, mouse look (pointer lock, or
+  click-drag fallback), **LMB fire** (hold to auto-swing), **RMB aim/ADS**, `Space` jump, `Shift` sprint, `C` crouch,
+  `F`/`E` interact, `R` use item, `1`–`3`/`Q`/wheel slots. On touch devices a **floating joystick** (push to edge to
+  sprint), **drag-to-look** and circular **Fire / Jump / Crouch / Aim / Use / Item / 3P** buttons appear above the
+  bottom bar. Blood owns crouch (2.6 m/s, no crouch-jump; jumping stands up), analog stick scaling and sprint speed;
+  `?touch=1`/`?touch=0` force the touch UI on or off. Camera colliders now carry absolute world heights, fixing fly/TPP
+  wall clipping.
 - **First-person arm + blade skins**: a single static merged viewmodel (glove with finger ridges, forearm sleeve, beveled
-  diamond-section blade, guard, pommel, emissive rune inlay) drawn once after post-processing. It follows walk bob,
-  breathing and the 0.42 s swing arc; the **Wardrobe** swaps sleeve/leather/metal/rune palettes and the HUD slash tint.
-- **Illusion-of-realism game feel**: dynamic contact shadows ground nearby villagers and slimes with one instanced quad
-  batch (no shadow-map invalidation); projected DOM overlays add villager nameplates, damaged/nearby slime health bars,
+  diamond-section blade, guard, pommel, emissive rune inlay) drawn once after post-processing in first-person view. It
+  follows walk bob, breathing and the 0.42 s swing arc; the **Wardrobe** swaps sleeve/leather/metal/rune palettes and
+  the HUD slash tint (and styles the third-person outfit).
+- **Illusion-of-realism game feel**: dynamic contact shadows ground nearby villagers, slimes and the third-person
+  player with one instanced quad batch (no shadow-map invalidation); projected DOM overlays add villager nameplates, damaged/nearby slime health bars,
   floating damage/heal/loot numbers and a kill flash — throttled to ~12.5 Hz with pooled elements, transform-only
   updates, distance/off-screen culling and a cached camera basis.
 - **Ichor splatter FX**: melee hits launch 8 Blood droplets; cleanses launch 20 droplets plus three immediate ground
@@ -404,19 +419,24 @@ are independent and can run side by side during development.
 - **Presets** — Alpine Dawn · Dune Sea · Coastal Isles · Snow Basin · Misty Mire
 - **First open** — begins on a curated sunlit late-morning vista of the Alpine Dawn forest village (gentle drift); choosing Walk, Fly, Cinematic, a preset or New world hands over to that mode
 - **Cinematic** — automatic orbit camera with focus-pull DOF
-- **Walk** — spawns on the village plaza; click to capture mouse, `WASD` + `Shift` + `Space`; `E` interact or talk
-  to villagers, `F` or left click attack, `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember)
+- **Walk** — spawns on the village plaza in a **third-person shoulder view** (PUBG/Free Fire style); `WASD` move,
+  mouse look (click to capture; drag also works), **LMB** fire / **hold** to auto-swing, **RMB** aim, `Space` jump,
+  `Shift` sprint, `C` crouch (jump stands up), `V` toggle **3P/1P** view, `F`/`E` interact or talk to villagers,
+  `R` use selected item, `1`–`3` / `Q` / wheel select slot (Herb · Tonic · Ember). Touch devices get a joystick
+  (push to edge to sprint), drag-look, and Fire / Jump / Crouch / Aim / Use / Item / 3P buttons (force with `?touch=1`)
 - **Sound** — press `M` to mute; the **Sound** button opens master/effects/ambience/music/voice sliders, subtitle toggle
   and mute. All effects, loop beds and villager voice barks are synthesised in Blood; sound unlocks on the first click
   or key press and settings persist in `localStorage`
 - **Wardrobe** — open **Wardrobe** to equip one of four original outfit + blade skins (Wayfarer, Ember Warden,
-  Frostwatch, Gilded Hall) for the first-person arm and sword; selection persists and tints the slash trail
+  Frostwatch, Gilded Hall) for the first-person arm and sword and the third-person outfit; selection persists and
+  tints the slash trail
 - **Fly** — free camera, `WASD` + `Space` / `Ctrl`, `Shift` boost
 - **Time** — drag the sun across the day (4h–21h solar arc)
 - **New world** — reseed terrain, settlements, roads and forests
-- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots), `?noaudio` (disable Web Audio completely)
+- Debug: `?res=1` pin 100%, `?gpu=1` GPU timer, `?noocc`, `?nocull`, `?nowater`, `?noreflect`, `?nograss`, `?noao`, `?notex`, `?nofoes` (hide slime visuals for landscape shots), `?noaudio` (disable Web Audio completely), `?nomodels` (procedural villager fallback + 1P only), `?touch=1` / `?touch=0` (force touch controls)
 - Console: `window.VESPERA` exposes camera/world/heightAt/freeze/occlusion/player/teleport helpers plus
-  `game()` (state, enemies, nodes, npcs, fx, current interaction target) and `audio()` (engine debug state)
+  `game()` (state, enemies, nodes, npcs, fx, current interaction target), `audio()` (engine debug state),
+  `models()` (pack/rows/clips), `view()` / `setView('tpp'|'fpp')` and `controls()` (joystick/aim/crouch/fire state)
 
 ---
 
@@ -449,9 +469,9 @@ make lint    # 0 findings
   built in parallel by
   `scripts/pack-textures.py` / `make textures`. Authors and source URLs:
   [`retina/textures/README.md`](retina/textures/README.md).
-- **Character pack**: 4 CC0 skinned GLB characters (Peasant/Ranger × male/female, 3 colourways) + 10 shared animation
+- **Character pack**: 4 CC0 skinned GLB characters (Peasant/Ranger × male/female, 3 colourways) + 16 shared animation
   clips from Quaternius's *Universal Base Characters*, *Modular Character Outfits – Fantasy* and *Universal Animation
-  Library 1 & 2* Standard packs (≈ 3.97 MB on disk, 2.3 MB gzipped). Built by `scripts/build_character_pack.py` /
+  Library 1 & 2* Standard packs (≈ 4.08 MB on disk, 2.33 MB gzipped). Built by `scripts/build_character_pack.py` /
   `make models`; sources, modifications and credits: [`retina/models/CREDITS.md`](retina/models/CREDITS.md).
 - **Full asset-source guide**: [`docs/ASSETS.md`](docs/ASSETS.md) — where to get more CC0 PBR textures, models,
   HUD/audio assets (Poly Haven, ambientCG, ShareTextures, 3DTextures, OpenGameArt, Kenney, Quaternius, Freesound…),
@@ -485,7 +505,8 @@ touching the simulation or renderer core.
 - [x] Deterministic villagers, contextual dialogue, trail/attention states and ichor splatter FX
 - [x] Role costumes, hierarchical procedural rig, wave/talk gestures, contact shadows, nameplates/health bars/floating text
 - [x] First-person arm + blade viewmodel with four original Wardrobe outfit/blade skins
-- [x] Optional CC0 skinned glTF character pack (4 outfits × 3 colourways, 10 clips, raw-WebGL2 skinning loader, `?nomodels=1` fallback)
+- [x] PUBG/Free Fire-style controls: touch joystick + drag-look + action buttons, WASD/mouse fire/aim/crouch/view, analog movement, 1P/3P shoulder camera & skinned third-person player
+- [x] Optional CC0 skinned glTF character pack (4 outfits × 3 colourways, 16 clips, raw-WebGL2 skinning loader, `?nomodels=1` fallback)
 - [ ] Recorded/TTS voice pack and additional creature models
 - [x] PBR material maps for terrain and buildings + heightfield horizon sun shadows
 - [x] Proximity-aware scatter, bent-normal leaf cards, lush grass tufts, fern atlas and feathered bird wings

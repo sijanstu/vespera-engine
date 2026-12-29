@@ -140,8 +140,18 @@ Renderer visibility stack (keep these when adding geometry):
   WebP, 65 joints) into VAOs/textures and samples LINEAR clips on the CPU (`CharacterInstance`). `renderer.js`
   maps role/variant to `peasant_m/f` or `ranger_m/f` + 3 colourways in `npcLook()`, picks clips in `npcClip()`, packs
   joint matrices into `charJointTex` (RGBA32F 260×24) and draws `progCharacter` for near NPCs (< 70 m); far NPCs stay
-  in the instanced procedural bucket. `?nomodels=1` must keep the procedural cast; never touch the cached static shadow
+  in the instanced procedural bucket. Row 0 is reserved for the third-person player avatar (`PLAYER_LOOKS` mapped from
+  the Wardrobe skin). `?nomodels=1` must keep the procedural cast; never touch the cached static shadow
   map for characters. `VESPERA.models()` exposes loaded rows for browser checks.
+- Controls & person views: Walk defaults to `viewMode = 'tpp'` (third-person shoulder camera `resolveTppCamera`, wall/
+  terrain collision; viewmodel only drawn when `effectiveView() === 'fpp'`). `viewMode` persists in
+  `localStorage` `vespera.view.v1`; `V`, `#viewBtn`, `#btnView` toggle it. Desktop mapping: WASD, mouse look
+  (pointer lock or drag), LMB fire (hold auto-swings), RMB aim, Space jump, Shift sprint, C crouch, F/E interact,
+  R item, 1–3/Q/wheel slots. Touch (`body[data-touch="on"]`, `?touch=1|0`): `#joy` joystick (edge = sprint),
+  canvas drag look, `#btnFire/#btnJump/#btnCrouch/#btnAim/#btnUse/#btnItem/#btnView`, tappable slots/prompt. Blood
+  `runtime/player.blood` input words: forward, strafe, jump, sprint, yaw, dt, crouch, pad; state[5] = crouch. Collider
+  `top` values are absolute world Y (not relative heights) — keep them that way for TPP/fly collision. `VESPERA.view()`
+  / `controls()` / `setView()` expose state for browser checks.
 - Viewmodel & contact shadows: `buildViewmodelMesh()` is one static merged VAO drawn after FXAA in Walk mode
   (`progViewmodel`), with part ids 0 sleeve, 1 glove, 2 blade, 3 guard, 4 rune, 5 trim; `uHoriz` shrinks the horizontal
   offset on narrow screens. Contact shadows use one instanced quad batch (`progContact`, `CONTACT_MAX 56`) drawn after

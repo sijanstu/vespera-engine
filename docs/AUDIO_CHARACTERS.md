@@ -35,15 +35,17 @@ The first three phases of this plan now ship in the engine (51 Blood tests, 0 li
   (16 words: gesture, gesture timer, greet cooldown). Greeting villagers back out to a 2.6 m personal bubble.
   FS_PROPS adds natural skin/fabric/leather/hair/eye/metal shading, high-frequency fabric bump and a soft skin rim.
 - **Optional CC0 skinned character pack (implemented).** `retina/models/` holds four real textured, skinned GLB
-  characters (Quaternius Peasant/Ranger × male/female, 3 colourways each) and a shared 10-clip animation GLB, built by
+  characters (Quaternius Peasant/Ranger × male/female, 3 colourways each) and a shared 16-clip animation GLB, built by
   `scripts/build_character_pack.py` from the CC0 Universal Base Characters, Modular Character Outfits – Fantasy and
-  Universal Animation Library 1 & 2 Standard packs (≈ 3.97 MB on disk, ≈ 2.3 MB gzipped). `retina/models.js` is a
+  Universal Animation Library 1 & 2 Standard packs (≈ 4.08 MB on disk, ≈ 2.33 MB gzipped). `retina/models.js` is a
   raw-WebGL2 glTF 2.0 loader (GLB, accessors, skins/joints/IBMs, embedded WebP textures, LINEAR animation tracks,
   `KHR_mesh_quantization` + `EXT_texture_webp`) with a CPU clip sampler, 0.26 s crossfades and 65 joint matrices per NPC
   uploaded to an RGBA32F texture (`VS_CHARACTER`/`FS_CHARACTER`, PBR albedo/normal/ORM, static shadow map, clouds,
   lamps, rim, per-NPC hair/skin tints). Near villagers (< 70 m) use role→outfit/colourway mapping and animated idle /
   walk / talk / greet clips; far ones stay on the instanced procedural proxy. `?nomodels=1` or a failed fetch keeps the
-  original procedural cast. Credits and rebuild steps: `retina/models/CREDITS.md`; asset audit: `docs/ASSETS.md`.
+  original procedural cast. The same loader drives the third-person player avatar (Wardrobe-mapped outfit + jog/sprint/
+  crouch/jump/`Sword_Regular_A` clips) in the 1P/3P view system. Credits and rebuild steps:
+  `retina/models/CREDITS.md`; asset audit: `docs/ASSETS.md`.
 - **First-person arm, blade skins & Wardrobe.** A single static merged VAO (glove with fingers, forearm sleeve, beveled
   diamond-section blade, guard/pommel, emissive rune inlay) renders after FXAA, animated by breath/walk bob and the
   0.42 s swing arc. The Wardrobe panel offers four original outfit + blade skins (Wayfarer, Ember Warden, Frostwatch,
@@ -322,8 +324,8 @@ The live `https://www.meshy.ai/tags/pubg` page is behind Cloudflare for our tool
 5. **Next — recorded/TTS voices & richer dialogue:** optional Piper/Kokoro generated or human-recorded lines with
    license log, branching quest dialogue and NPC schedules by time of day (the first-person hand/weapon viewmodel now ships).
 6. **[Done] Optional skeletal glTF pack:** raw-WebGL2 glTF 2.0 skinning/animation loader (`retina/models.js`) +
-   Quaternius CC0 Peasant/Ranger outfits, base heads/hair, 10 clips (`retina/models/`), 65-joint RGBA32F joint texture,
-   role mapping/tints, distance LOD to procedural proxy, `?nomodels=1` fallback; 3.97 MB on disk / 2.3 MB gzipped.
+   Quaternius CC0 Peasant/Ranger outfits, base heads/hair, 16 clips (`retina/models/`), 65-joint RGBA32F joint texture,
+   role mapping/tints, distance LOD to procedural proxy, `?nomodels=1` fallback; 4.08 MB on disk / 2.33 MB gzipped.
 7. **Polish / launch content:** more music beds, weather, accessibility audit, short voiced trailer, performance
    check `?res=1&gpu=1` single tab.
 

@@ -1,8 +1,8 @@
 namespace runtime
 
 /// First-person character physics against the Blood heightfield.
-/// `state` (8 f32): x, y (feet), z, vy, on_ground, pad, pad, pad
-/// `input` (8 f32): forward, strafe, jump, sprint, yaw, dt, pad, pad
+/// `state` (8 f32): x, y (feet), z, vy, on_ground, crouch, pad, pad
+/// `input` (8 f32): forward, strafe, jump, sprint, yaw, dt, crouch, pad
 /// Pure, deterministic, integer/float-exact per fixed tick.
 pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) -> u64 {
     let p = world.preset(preset_id, seed)
@@ -18,8 +18,9 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     let sprint: bool = input[3] > 0.5
     let yaw: f32 = input[4]
     let dt: f32 = std.f32.clamp(input[5], 0.001, 0.05)
+    let crouch: bool = input[6] > 0.5
 
-    let speed: f32 = if sprint { 9.5 } else { 5.2 }
+    let speed: f32 = if crouch { 2.6 } else if sprint { 9.5 } else { 5.2 }
     let fx: f32 = -std.f32.sin(yaw)
     let fz: f32 = -std.f32.cos(yaw)
     let rx: f32 = std.f32.cos(yaw)
@@ -27,13 +28,15 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     let mx: f32 = fx * fwd + rx * strafe
     let mz: f32 = fz * fwd + rz * strafe
     let ml: f32 = std.f32.hypot(mx, mz)
+    // Analog sticks scale movement smoothly; keyboard diagonals clamp to full speed.
+    let amount: f32 = std.f32.min(ml, 1.0)
     let half: f32 = p.size * 0.5 - 6.0
-    let nx: f32 = if ml > 0.001 { std.f32.clamp(x + mx / ml * speed * dt, -half, half) } else { x }
-    let nz: f32 = if ml > 0.001 { std.f32.clamp(z + mz / ml * speed * dt, -half, half) } else { z }
+    let nx: f32 = if ml > 0.001 { std.f32.clamp(x + mx / ml * speed * amount * dt, -half, half) } else { x }
+    let nz: f32 = if ml > 0.001 { std.f32.clamp(z + mz / ml * speed * amount * dt, -half, half) } else { z }
 
     // Solid ground is the terrain, or the shallow seabed near shore.
     let ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 1.1)
-    let vy2: f32 = if jump && on_ground { 5.4 } else { vy }
+    let vy2: f32 = if jump && on_ground && !crouch { 5.4 } else { vy }
     let ny: f32 = y + vy2 * dt
     let vy3: f32 = vy2 - 15.0 * dt
     let landed: bool = ny <= ground
@@ -46,7 +49,7 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     state[2] = nz
     state[3] = final_vy
     state[4] = if grounded { 1.0 } else { 0.0 }
-    state[5] = 0.0
+    state[5] = if crouch { 1.0 } else { 0.0 }
     state[6] = 0.0
     state[7] = 0.0
     1u64

@@ -126,20 +126,31 @@ Why two cores:
   nameplates, damaged/near slime health bars, pooled floating damage/heal/loot text and a kill flash. `layoutHud()`
   writes the measured bar height to `--bar-h` whenever the hint or wrap changes, so overlays clear the control bar on
   mobile. Gameplay HUD shows only in Walk mode (`body[data-mode="walk"]`), no `backdrop-filter` over the canvas.
+- **Battle-royale controls & 1P/3P view**: Walk mode defaults to a third-person shoulder camera (`resolveTppCamera`
+  marches from the player pivot to the desired shoulder position against terrain/colliders; colliders store absolute
+  world `top` now, which also fixes fly-camera wall clipping). `viewMode` persists in `localStorage`
+  (`vespera.view.v1`); FPP draws the arm/blade viewmodel, TPP hides it and renders the player through the same skinned
+  character pass (Wardrobe → `PLAYER_LOOKS` outfit/colourway/tint + `Idle_Loop`/`Jog_Fwd_Loop`/`Sprint_Loop`/
+  `Crouch_*`/`Jump_Loop`/`Sword_Regular_A`). Input is unified in `readMoveInput()` (keyboard + joystick), `applyLook()`
+  (pointer lock / drag / touch look, ADS sensitivity), and `crouch`/`aimMouse`/`aimTouch`/`fireHeld`/`jumpPulse` state;
+  Blood `runtime/player.blood` gets `input[6]` crouch (2.6 m/s, blocks jump) and analog magnitude, exposing crouch in
+  `state[5]`. Touch controls (`wireTouchControls`) wire the joystick, Fire/Jump/Crouch/Aim/Use/Item/View buttons and
+  tappable slots/prompt; `?touch=1`/`?touch=0` forces the UI; `V` toggles view on desktop.
 - **Optional CC0 skinned characters**: `retina/models.js` loads `retina/models/{peasant_m,peasant_f,ranger_m,ranger_f}.glb`
   and `anim.glb` (glTF 2.0 GLB with `KHR_mesh_quantization`, `EXT_texture_webp`, embedded textures, skins/IBMs and
-  LINEAR clips) with no 3D library. `updateCharacters()` maps Blood NPC state → role/colourway/clip, CPU-samples
+  16 LINEAR clips) with no 3D library. `updateCharacters()` maps Blood NPC state → role/colourway/clip, CPU-samples
   keyframes with 0.26 s crossfades, composes 65 joint matrices and packs them into an RGBA32F joint texture
   (260 × visible rows, `texelFetch` in `VS_CHARACTER`). Near NPCs (< 70 m) draw 4 PBR primitives each (albedo + normal
   + ORM, static shadow map, clouds, horizon, lamps, soft rim, per-NPC hair/skin tints); far NPCs remain on the
   instanced procedural bucket. `?nomodels=1` or a load failure keeps the procedural cast; `VESPERA.models()` reports
   pack state for tests.
 - **First-person viewmodel & contact shadows**: `buildViewmodelMesh()` is a single static merged VAO (beveled blade,
-  guard, gloved fingers, forearm sleeve, emissive rune) drawn once after FXAA in Walk mode through `progViewmodel`,
+  guard, gloved fingers, forearm sleeve, emissive rune) drawn once after FXAA in Walk mode through `progViewmodel` when
+  `effectiveView() === 'fpp'`,
   animated by swing timer state word 5, walk bob and aspect-compensated horizontal offset (`uHoriz`). It bypasses FBO
   depth/post-processing and needs no per-frame uploads. Contact shadows are one instanced quad batch (`progContact`,
-  up to 56 quads for nearby villagers/slimes) drawn after props with alpha blending and `depthMask(false)`, so dynamic
-  characters are grounded without invalidating the cached static shadow map. Overlay updates run at ~12.5 Hz, only
+  up to 56 quads for nearby villagers/slimes/third-person player) drawn after props with alpha blending and
+  `depthMask(false)`, so dynamic characters are grounded without invalidating the cached static shadow map. Overlay updates run at ~12.5 Hz, only
   touch visible elements, use transforms/opacity, cull by distance and screen bounds, and cache the projection basis.
 
 ## Retina renderer (WebGL2)
@@ -322,7 +333,7 @@ Why two cores:
 - **Author art pipeline**: replace procedural shader details with sampled albedo/normal/roughness maps fed as
   textures — the PBR lighting model already consumes roughness and normal. Skinned characters/future Meshy GLBs can be
   processed with `scripts/build_character_pack.py` (1K/512 WebP maps, quantised attributes, pruned clips) and loaded by
-  `retina/models.js`; keep `?nomodels=1` working and total pack ≤ 4 MB compressed (currently 2.3 MB gzipped).
+  `retina/models.js`; keep `?nomodels=1` working and total pack ≤ 4 MB compressed (currently 2.33 MB gzipped).
 
 ## Local development on this machine
 

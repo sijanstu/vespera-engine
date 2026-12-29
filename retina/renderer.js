@@ -4343,6 +4343,107 @@ const cam = { pos: [0, 40, 120], yaw: 0, pitch: -0.15, fov: 58 * Math.PI / 180, 
 const keys = {};
 let pointerLocked = false;
 let cineT = 0;
+// Battle-royale control layer: touch joystick / drag-look / action buttons, pointer lock or drag look
+// on desktop, crouch + aim handling and a 1P/3P person-view switch (Free Fire / PUBG-style mapping).
+const IS_TOUCH = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('touch');
+    if (q === '1') return true;
+    if (q === '0') return false;
+  } catch (_) { /* ignore */ }
+  return !!(window.matchMedia && (matchMedia('(pointer: coarse)').matches || (matchMedia('(hover: none)').matches && navigator.maxTouchPoints > 0)));
+})();
+document.body.dataset.touch = IS_TOUCH ? 'on' : 'off';
+let viewMode = 'tpp';
+try {
+  const sv = localStorage.getItem('vespera.view.v1');
+  if (sv === 'fpp' || sv === 'tpp') viewMode = sv;
+} catch (_) { /* ignore */ }
+let crouch = false;
+let aimTouch = false, aimMouse = false;
+let fireHeld = false;
+let jumpPulse = 0;
+let playerGrounded = true, playerMoving = false, playerSprinting = false;
+let crouchBlend = 0;
+const moveJoy = { active: false, id: null, x: 0, y: 0, mag: 0 };
+const lookPointers = new Map();
+
+function effectiveView() { return viewMode === 'tpp' && charPack ? 'tpp' : 'fpp'; }
+function isAiming() { return (aimTouch || aimMouse) && cam.mode === 'walk'; }
+function applyLook(dx, dy, touch = false) {
+  if (cam.mode === 'cine') return;
+  const base = touch ? 0.0042 : (pointerLocked ? 0.0022 : 0.0030);
+  const sens = base * (isAiming() ? 0.62 : 1);
+  cam.yaw -= dx * sens;
+  const lim = effectiveView() === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
+  cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch - dy * sens));
+}
+function readMoveInput() {
+  let fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+  let strafe = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  if (moveJoy.active) { strafe += moveJoy.x; fwd -= moveJoy.y; }
+  const len = Math.hypot(fwd, strafe);
+  if (len > 1) { fwd /= len; strafe /= len; }
+  return {
+    fwd, strafe, mag: Math.min(1, len),
+    sprint: !!(keys.ShiftLeft || keys.ShiftRight) || (moveJoy.active && moveJoy.mag > 0.92 && !crouch),
+  };
+}
+function syncCrouchUI() {
+  const el = document.getElementById('btnCrouch');
+  if (el) { el.classList.toggle('on', crouch); el.setAttribute('aria-pressed', crouch ? 'true' : 'false'); }
+  document.body.classList.toggle('crouched', crouch);
+}
+function syncAimUI() {
+  const on = isAiming();
+  const el = document.getElementById('btnAim');
+  if (el) { el.classList.toggle('on', aimTouch); el.setAttribute('aria-pressed', aimTouch ? 'true' : 'false'); }
+  document.body.classList.toggle('aiming', on);
+}
+function syncViewUI() {
+  const eff = effectiveView();
+  document.body.dataset.view = eff;
+  const cur = eff === 'tpp' ? '3P' : '1P';
+  const vb = document.getElementById('viewBtn');
+  if (vb) {
+    vb.textContent = 'View ' + cur;
+    vb.setAttribute('aria-pressed', eff === 'tpp' ? 'true' : 'false');
+  }
+  const tv = document.getElementById('btnView');
+  if (tv) { tv.textContent = cur; tv.classList.toggle('on', eff === 'tpp'); }
+}
+function toggleView() {
+  if (!charPack && document.body.dataset.models === 'off') {
+    showToast('Third-person view needs the character pack', 'gold');
+    return;
+  }
+  const next = viewMode === 'tpp' ? 'fpp' : 'tpp';
+  viewMode = next;
+  try { localStorage.setItem('vespera.view.v1', viewMode); } catch (_) { /* ignore */ }
+  const lim = effectiveView() === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
+  cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch));
+  syncViewUI();
+  audio?.ui('click');
+}
+function resetInputState() {
+  crouch = false; aimTouch = false; aimMouse = false; fireHeld = false; jumpPulse = 0;
+  moveJoy.active = false; moveJoy.id = null; moveJoy.x = 0; moveJoy.y = 0; moveJoy.mag = 0;
+  lookPointers.clear();
+  const knob = document.getElementById('joyKnob');
+  if (knob) knob.style.transform = 'translate(0px, 0px)';
+  document.getElementById('joy')?.classList.remove('active', 'sprint');
+  document.getElementById('btnFire')?.classList.remove('on');
+  document.getElementById('btnJump')?.classList.remove('on');
+  syncCrouchUI(); syncAimUI(); syncViewUI();
+}
+function updateHintText() {
+  const hintEl = document.getElementById('hint');
+  if (!hintEl) return;
+  if (cam.mode === 'cine') hintEl.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
+  else if (cam.mode === 'walk') {
+    hintEl.textContent = IS_TOUCH ? '' : `${pointerLocked ? 'Mouse look active' : 'Click world or drag to look'} · WASD move · LMB fire · RMB aim · Space jump · Shift sprint · C crouch · V view · F/E interact · R item · 1–3/Q slots · Esc release`;
+  } else hintEl.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+}
 // First-open scenic landing (Alpine Dawn main village at late morning). Ends on any mode/preset/reseed interaction.
 let landing = true;
 let landingT = 0;
@@ -4474,16 +4575,45 @@ function occludedProp(x, topY, z, r, eye) {
 }
 
 canvas.addEventListener('click', () => {
-  if (cam.mode !== 'cine' && !pointerLocked) canvas.requestPointerLock?.();
+  if (IS_TOUCH) return;
+  if (cam.mode !== 'cine' && !pointerLocked) {
+    try { canvas.requestPointerLock?.(); } catch (_) { /* drag look fallback */ }
+  }
 });
-document.addEventListener('pointerlockchange', () => { pointerLocked = document.pointerLockElement === canvas; });
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === canvas;
+  if (!pointerLocked) fireHeld = false;
+  updateHintText();
+});
+canvas.addEventListener('pointerdown', (e) => {
+  if (cam.mode === 'cine') return;
+  if (e.pointerType === 'mouse') {
+    if (pointerLocked || e.button !== 0) return;
+    lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: true });
+  } else {
+    if (lookPointers.size >= 2) return;
+    lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: false });
+  }
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const lp = lookPointers.get(e.pointerId);
+  if (!lp) return;
+  const dx = e.clientX - lp.x, dy = e.clientY - lp.y;
+  lp.x = e.clientX; lp.y = e.clientY;
+  if (dx || dy) applyLook(dx, dy, !lp.mouse);
+});
+const endLook = (e) => { lookPointers.delete(e.pointerId); };
+canvas.addEventListener('pointerup', endLook);
+canvas.addEventListener('pointercancel', endLook);
+canvas.addEventListener('lostpointercapture', endLook);
 document.addEventListener('mousemove', (e) => {
   if (!pointerLocked) return;
-  cam.yaw -= e.movementX * 0.0022;
-  cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch - e.movementY * 0.0022));
+  applyLook(e.movementX, e.movementY, false);
 });
 window.addEventListener('keydown', (e) => { keys[e.code] = true; });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; fireHeld = false; aimMouse = false; syncAimUI(); });
 
 // Keep the camera above terrain/water and out of solid props. Fly mode treats the camera as a
 // sphere that slides around buildings, trunks and rocks and lands on roofs instead of clipping inside.
@@ -4538,19 +4668,88 @@ function resolveCamera(pos, radius, collideObjects = true) {
   }
 }
 
-// Choose a clear plaza-adjacent walk spawn that is not inside a house, well, tree or lamp.
+// Choose a clear plaza-adjacent walk spawn that is not inside a house, well, tree or lamp and
+// leaves room behind the player for the third-person shoulder camera.
 function pickWalkSpawn(sx, sz) {
-  const offs = [[4.0, 0.4], [4.8, -1.4], [3.2, 3.2], [-4.0, 0.8], [-3.6, -2.8], [0.0, 5.0], [5.2, 3.2], [-5.2, 3.0], [0.0, -5.2]];
-  for (const [ox, oz] of offs) {
-    const x = sx + ox, z = sz + oz;
-    const r = resolveCollisions(x, z);
-    if (Math.hypot(r[0] - x, r[1] - z) < 0.3 && Math.hypot(r[0] - sx, r[1] - sz) > 2.4 && groundAt(r[0], r[1]) > world.info[1] + 0.6) return r;
+  if (!scene || !scene.colliders) {
+    const r = resolveCollisions(sx + 4.0, sz + 0.4);
+    return r;
   }
-  return resolveCollisions(sx + 4.0, sz + 0.4);
+  let fallback = null;
+  for (const rad of [4.6, 5.2, 4.0, 5.8]) {
+    for (let k = 0; k < 16; k++) {
+      const a = k * Math.PI * 2 / 16 + 0.3;
+      const x = sx + Math.cos(a) * rad, z = sz + Math.sin(a) * rad;
+      const r = resolveCollisions(x, z);
+      if (Math.hypot(r[0] - x, r[1] - z) > 0.3) continue;
+      if (Math.hypot(r[0] - sx, r[1] - sz) < 2.4) continue;
+      if (groundAt(r[0], r[1]) <= world.info[1] + 0.6) continue;
+      if (!fallback) fallback = r;
+      const yaw = Math.atan2(-(sx - r[0]), -(sz - r[1]));
+      const bx = Math.sin(yaw), bz = Math.cos(yaw);
+      let clear = true;
+      const gy = groundAt(r[0], r[1]) + 1.35;
+      for (let i = 1; i <= 8; i++) {
+        const t = 3.8 * i / 8;
+        const px = r[0] + bx * t, pz = r[1] + bz * t;
+        if (tppCameraBlocked([px, Math.max(gy, groundAt(px, pz) + 1.2), pz], 0.32)) { clear = false; break; }
+      }
+      if (clear) return r;
+    }
+  }
+  return fallback || resolveCollisions(sx + 4.0, sz + 0.4);
+}
+
+function tppCameraBlocked(p, r) {
+  const gy = Math.max(groundAt(p[0], p[2]), world.info[1] + 0.05);
+  if (p[1] < gy + r + 0.12) return true;
+  const half = world.info[0] * 0.5 - 1;
+  if (Math.abs(p[0]) > half || Math.abs(p[2]) > half) return true;
+  if (!scene || !scene.colliders) return false;
+  for (const c of scene.colliders) {
+    if (p[1] >= (c.top || 4.0) + r) continue;
+    const dx = p[0] - c.x, dz = p[2] - c.z;
+    if (c.t === 0) {
+      const rr = c.r + r;
+      if (dx * dx + dz * dz < rr * rr) return true;
+    } else {
+      const ex = c.hx + r, ez = c.hz + r;
+      if (dx * dx + dz * dz > (ex + ez + 2.0) ** 2) continue;
+      const co = Math.cos(c.rot), si = Math.sin(c.rot);
+      const lx = dx * co + dz * si, lz = -dx * si + dz * co;
+      if (Math.abs(lx) < ex && Math.abs(lz) < ez) return true;
+    }
+  }
+  return false;
+}
+function resolveTppCamera(pivot, desired) {
+  let best = desired;
+  for (let i = 0; i <= 16; i++) {
+    const t = 1 - (i / 16) * 0.84;
+    const p = [
+      pivot[0] + (desired[0] - pivot[0]) * t,
+      pivot[1] + (desired[1] - pivot[1]) * t,
+      pivot[2] + (desired[2] - pivot[2]) * t,
+    ];
+    best = p;
+    if (!tppCameraBlocked(p, 0.28)) break;
+  }
+  const floor = Math.max(groundAt(best[0], best[2]), world.info[1] + 0.05) + 0.36;
+  if (best[1] < floor) best[1] = floor;
+  return best;
 }
 
 function updateCamera(dt) {
-  const size = world.info[0];
+  const effView = effectiveView();
+  const baseFov = 58 * Math.PI / 180;
+  let targetFov = baseFov;
+  if (cam.mode === 'walk') {
+    if (isAiming()) targetFov = (effView === 'tpp' ? 46 : 42) * Math.PI / 180;
+    else if (effView === 'tpp' && playerSprinting && playerMoving) targetFov = 61 * Math.PI / 180;
+    const lim = effView === 'tpp' ? [-1.02, 0.86] : [-1.45, 1.45];
+    cam.pitch = Math.max(lim[0], Math.min(lim[1], cam.pitch));
+  }
+  cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 12);
   if (cam.mode === 'cine') {
     cineT += dt;
     if (landing && world) {
@@ -4588,36 +4787,45 @@ function updateCamera(dt) {
     const fwd = [-Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), -Math.cos(cam.yaw) * Math.cos(cam.pitch)];
     const flatFwd = V3.norm([fwd[0], 0, fwd[2]]);
     const right = V3.norm(V3.cross(flatFwd, [0, 1, 0]));
-    let mx = 0, mz = 0;
-    if (keys.KeyW) { mx += flatFwd[0]; mz += flatFwd[2]; }
-    if (keys.KeyS) { mx -= flatFwd[0]; mz -= flatFwd[2]; }
-    if (keys.KeyD) { mx += right[0]; mz += right[2]; }
-    if (keys.KeyA) { mx -= right[0]; mz -= right[2]; }
-    const ml = Math.hypot(mx, mz);
-    if (ml > 0) { mx /= ml; mz /= ml; }
+    const move = readMoveInput();
+    const mx = flatFwd[0] * move.fwd + right[0] * move.strafe;
+    const mz = flatFwd[2] * move.fwd + right[2] * move.strafe;
     if (cam.mode === 'walk') {
+      crouchBlend += ((crouch ? 1 : 0) - crouchBlend) * Math.min(1, dt * 10);
       // Smooth render interpolation between fixed 60 Hz Blood physics states.
       const a = Math.min(1, simAcc / SIM_DT);
-      cam.pos = [
-        playerPrev[0] + (playerCur[0] - playerPrev[0]) * a,
-        playerPrev[1] + (playerCur[1] - playerPrev[1]) * a + 1.7,
-        playerPrev[2] + (playerCur[2] - playerPrev[2]) * a,
-      ];
-      // Collision resolution already happened in the fixed-step simulation; rendering only interpolates.
-      cam.pos[1] = Math.max(cam.pos[1], Math.max(groundAt(cam.pos[0], cam.pos[2]), world.info[1] + 0.1) + 0.95);
+      const rx = playerPrev[0] + (playerCur[0] - playerPrev[0]) * a;
+      const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
+      const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
+      const eyeH = 1.70 - 0.58 * crouchBlend;
+      if (effView === 'tpp') {
+        // Shoulder camera: orbits the player, pulls in on aim and shortens against walls/terrain.
+        const aim = isAiming();
+        const pivot = [rx, ry + eyeH * 0.93 + 0.02, rz];
+        const dist = aim ? 2.15 : 3.55;
+        const shoulder = aim ? 0.70 : 0.56;
+        const desired = [
+          pivot[0] - fwd[0] * dist + right[0] * shoulder,
+          pivot[1] - fwd[1] * dist + 0.10,
+          pivot[2] - fwd[2] * dist + right[2] * shoulder,
+        ];
+        const cp = resolveTppCamera(pivot, desired);
+        cam.pos[0] = cp[0]; cam.pos[1] = cp[1]; cam.pos[2] = cp[2];
+      } else {
+        cam.pos = [rx, ry + eyeH, rz];
+        const floor = Math.max(groundAt(cam.pos[0], cam.pos[2]), world.info[1] + 0.1) + Math.min(0.92, eyeH - 0.25);
+        cam.pos[1] = Math.max(cam.pos[1], floor);
+      }
     } else { // fly
-      const speed = (keys.ShiftLeft || keys.ShiftRight) ? 75 : 22;
-      cam.pos[0] += (mx * Math.cos(cam.pitch) + fwd[0] * 0) * speed * dt;
+      const speed = move.sprint ? 75 : 22;
+      cam.pos[0] += mx * speed * dt;
       cam.pos[2] += mz * speed * dt;
-      cam.pos[0] += fwd[0] * speed * dt * 0;
       if (keys.Space) cam.pos[1] += speed * dt;
       if (keys.ControlLeft || keys.ControlRight || keys.KeyC) cam.pos[1] -= speed * dt;
-      // Forward/back also follow pitch in fly mode.
-      if (keys.KeyW) { cam.pos[0] += fwd[0] * speed * dt * 0.0; cam.pos[1] += fwd[1] * speed * dt * 0.6; }
-      if (keys.KeyS) { cam.pos[1] -= fwd[1] * speed * dt * 0.6; }
+      if (keys.KeyW) cam.pos[1] += fwd[1] * speed * dt * 0.6;
+      if (keys.KeyS) cam.pos[1] -= fwd[1] * speed * dt * 0.6;
+      resolveCamera(cam.pos, 0.55, true);
     }
-    // Keep walk/fly user inside the world; fly mode slides off buildings and never enters them.
-    resolveCamera(cam.pos, cam.mode === 'fly' ? 0.55 : 0.35, cam.mode === 'fly');
   }
 }
 
@@ -5053,6 +5261,7 @@ function render(time) {
         let fr = mat.factor[0], fg = mat.factor[1], fb = mat.factor[2];
         if (mat.name === 'hair') { fr *= c.hairTint[0]; fg *= c.hairTint[1]; fb *= c.hairTint[2]; }
         else if (mat.name === 'skin') { fr *= c.skinTint[0]; fg *= c.skinTint[1]; fb *= c.skinTint[2]; }
+        else if (c.outfitTint && mat.name.startsWith('outfit')) { fr *= c.outfitTint[0]; fg *= c.outfitTint[1]; fb *= c.outfitTint[2]; }
         gl.uniform3f(cu.uFactor, fr, fg, fb);
         gl.uniform1f(cu.uRoughness, mat.roughness);
         gl.uniform1f(cu.uMetallic, mat.metallic);
@@ -5316,7 +5525,7 @@ function render(time) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
   // First-person arm + blade: one static VAO drawn after post so scene depth/fog/DOF stay clean.
-  if (viewmodelMesh && cam.mode === 'walk') {
+  if (viewmodelMesh && cam.mode === 'walk' && effectiveView() === 'fpp') {
     const gstVm = gameState();
     if (gstVm[6] > 0.5) {
       const swT = gstVm[5];
@@ -5411,6 +5620,16 @@ const charNear = [];
 const charSlots = [];
 const charVisible = [];
 
+const PLAYER_LOOKS = [
+  { model: 'ranger_m', colorway: 0, hairTint: [0.32, 0.22, 0.15], skinTint: [0.95, 0.91, 0.87], outfitTint: [1.0, 1.0, 1.0] },     // Wayfarer
+  { model: 'ranger_m', colorway: 1, hairTint: [0.14, 0.12, 0.11], skinTint: [0.88, 0.82, 0.75], outfitTint: [1.08, 0.94, 0.90] }, // Ember Warden
+  { model: 'ranger_m', colorway: 2, hairTint: [0.60, 0.44, 0.27], skinTint: [0.95, 0.96, 1.00], outfitTint: [0.82, 0.94, 1.12] }, // Frostwatch
+  { model: 'peasant_m', colorway: 0, hairTint: [0.44, 0.21, 0.12], skinTint: [0.95, 0.91, 0.87], outfitTint: [1.06, 0.98, 0.86] }, // Gilded Hall
+];
+let playerInst = null;
+let playerMat = null;
+function playerLook() { return PLAYER_LOOKS[Math.max(0, Math.min(PLAYER_LOOKS.length - 1, selectedSkin))]; }
+
 const HAIR_TINTS = [
   [0.20, 0.15, 0.12], [0.32, 0.22, 0.15], [0.48, 0.33, 0.21],
   [0.60, 0.44, 0.27], [0.44, 0.21, 0.12], [0.14, 0.12, 0.11],
@@ -5456,7 +5675,36 @@ function charModelMatrix(out, x, y, z, yaw, scale) {
 function updateCharacters(dt) {
   charVisible.length = 0;
   if (!charPack || !scene) return;
+  const effView = effectiveView();
+  const inWalk = cam.mode === 'walk';
+  const st = gameState();
+  const alive = st[6] > 0.5;
   let row = 0;
+  const a = Math.min(1, simAcc / SIM_DT);
+  const rx = playerPrev[0] + (playerCur[0] - playerPrev[0]) * a;
+  const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
+  const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
+  // Third-person player avatar: Wardrobe skin → outfit model/colourway + combat/locomotion clips.
+  if (inWalk && effView === 'tpp' && alive) {
+    const look = playerLook();
+    if (!playerInst) playerInst = new CharacterInstance(charPack, look.model);
+    else playerInst.setModel(look.model);
+    playerInst.colorway = look.colorway;
+    let clip = 'Idle_Loop', fade = 0.2, loop = true;
+    if (st[5] > 0.001) { clip = 'Sword_Regular_A'; fade = 0.05; loop = false; }
+    else if (!playerGrounded) clip = 'Jump_Loop';
+    else if (crouch) clip = playerMoving ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop';
+    else if (playerMoving) clip = playerSprinting ? 'Sprint_Loop' : 'Jog_Fwd_Loop';
+    playerInst.update(dt, clip, { fade, loop, time: 0 });
+    charJointData.set(playerInst.joints, row * CHAR_TEX_W * 4);
+    if (!playerMat) playerMat = new Float32Array(16);
+    charModelMatrix(playerMat, rx, ry, rz, Math.PI - cam.yaw, 1.0);
+    charVisible.push({
+      row, inst: playerInst, mat: playerMat, colorway: look.colorway,
+      hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint, isPlayer: true,
+    });
+    row++;
+  }
   for (const e of charNear) {
     const look = npcLook(e.role, e.variant);
     let slot = charSlots[e.index];
@@ -5592,10 +5840,16 @@ function syncGameplayProps() {
     }
   }
   db.n = dn; stb.n = stn;
-  // Contact shadow batch: one instanced draw grounds villagers and slimes without touching the cached shadow map.
+  // Contact shadow batch: one instanced draw grounds villagers, slimes and the third-person player.
   let cc = 0;
   const cx = cam.pos[0], cz = cam.pos[2];
   const cMax2 = 92 * 92;
+  if (charPack && effectiveView() === 'tpp' && cam.mode === 'walk' && st[6] > 0.5) {
+    const b = cc * 5;
+    contactTmp[b] = playerCur[0]; contactTmp[b + 1] = playerCur[1] + 0.045; contactTmp[b + 2] = playerCur[2];
+    contactTmp[b + 3] = 0.46; contactTmp[b + 4] = 0.88;
+    cc++;
+  }
   for (let i = 0; i < gp.npcCount && cc < CONTACT_MAX - 16; i++) {
     const o = i * GAME_NPC_WORDS;
     const x = np[o], z = np[o + 2];
@@ -5962,6 +6216,10 @@ function refreshGameTarget() {
     el.classList.remove('show');
     el.dataset.label = '';
   }
+  const useBtn = document.getElementById('btnUse');
+  if (useBtn) useBtn.classList.toggle('ready', !!gameTarget);
+  const promptEl = document.getElementById('prompt');
+  if (promptEl) { promptEl.classList.toggle('show', !!gameTarget); }
   if (cross) {
     cross.classList.toggle('target', !!gameTarget);
     let combat = false;
@@ -6150,9 +6408,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && gameState()[6] > 0.5 && f32view(playerPtr, 8)[4] > 0.5) {
     audio?.playCue(CUE.JUMP, { gain: 0.48, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
   }
-  if (e.code === 'KeyE') { e.preventDefault(); useGameTarget(); }
-  else if (e.code === 'KeyF') { e.preventDefault(); tryAttack(); }
+  if (e.code === 'KeyE' || e.code === 'KeyF') { e.preventDefault(); useGameTarget(); }
   else if (e.code === 'KeyR') { e.preventDefault(); useSelectedItem(); }
+  else if (e.code === 'KeyC') { e.preventDefault(); crouch = !crouch; syncCrouchUI(); audio?.ui('click'); }
+  else if (e.code === 'KeyV') { e.preventDefault(); toggleView(); }
   else if (e.code === 'Digit1') selectGameSlot(0);
   else if (e.code === 'Digit2') selectGameSlot(1);
   else if (e.code === 'Digit3') selectGameSlot(2);
@@ -6162,14 +6421,26 @@ window.addEventListener('wheel', (e) => {
   if (cam.mode === 'walk' && pointerLocked) { e.preventDefault(); cycleGameSlot(e.deltaY > 0 ? 1 : -1); }
 }, { passive: false });
 document.addEventListener('mousedown', (e) => {
-  if (cam.mode === 'walk' && pointerLocked && e.button === 0) { e.preventDefault(); tryAttack(); }
+  if (cam.mode !== 'walk') return;
+  if (e.button === 0) {
+    if (pointerLocked) { e.preventDefault(); fireHeld = true; tryAttack(); }
+  } else if (e.button === 2) {
+    e.preventDefault(); aimMouse = true; syncAimUI();
+  }
 });
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 0) fireHeld = false;
+  else if (e.button === 2) { aimMouse = false; syncAimUI(); }
+});
+document.addEventListener('contextmenu', (e) => { if (cam.mode === 'walk') e.preventDefault(); });
 
 // ---------------------------------------------------------------------------------------------
 // World rebuild + HUD
 // ---------------------------------------------------------------------------------------------
 function rebuildScene(preset, seed) {
   charNear.length = 0; charVisible.length = 0; charSlots.length = 0;
+  resetInputState();
+  crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
   world = generateWorld(preset, seed);
   sunTime = landing ? LANDING_HOUR : 7.2;
   updateAtmosphere();
@@ -6187,34 +6458,34 @@ function rebuildScene(preset, seed) {
     const sc = world.instances[o + 3], rot = world.instances[o + 4];
     const kind = Math.round(world.instances[o + 5]);
     if (kind === 7 || kind === 8) {
-      colliders.push({ t: 1, x, z, hx: (kind === 7 ? 2.47 : 3.77) * sc, hz: (kind === 7 ? 2.17 : 2.67) * sc, rot, top: (kind === 7 ? 5.75 : 6.85) * sc });
+      colliders.push({ t: 1, x, z, hx: (kind === 7 ? 2.47 : 3.77) * sc, hz: (kind === 7 ? 2.17 : 2.67) * sc, rot, top: y + (kind === 7 ? 5.75 : 6.85) * sc });
       const c = Math.cos(rot), sn = Math.sin(rot), off = (kind === 7 ? 2.7 : 3.1) * sc;
       lamps.push({ x: x + sn * off, y: y + (kind === 7 ? 2.6 : 3.0) * sc, z: z + c * off, i: 0.24 });
     } else if (kind === 12) {
       const c = Math.cos(rot), sn = Math.sin(rot);
-      colliders.push({ t: 0, x, z, r: 0.28 * sc, top: 3.2 * sc });
+      colliders.push({ t: 0, x, z, r: 0.28 * sc, top: y + 3.2 * sc });
       lamps.push({ x: x + sn * 0.48 * sc, y: y + 2.48 * sc, z: z + c * 0.48 * sc, i: 0.88 });
     } else if (kind === 14) {
-      colliders.push({ t: 0, x, z, r: 2.15 * sc, top: 11.6 * sc });
+      colliders.push({ t: 0, x, z, r: 2.15 * sc, top: y + 11.6 * sc });
       lamps.push({ x, y: y + 9.55 * sc, z, i: 1.0 });
     } else if (kind === 9) {
-      colliders.push({ t: 1, x, z, hx: 1.9 * sc, hz: 1.9 * sc, rot, top: 8.8 * sc });
+      colliders.push({ t: 1, x, z, hx: 1.9 * sc, hz: 1.9 * sc, rot, top: y + 8.8 * sc });
     } else if (kind === 10) {
-      colliders.push({ t: 0, x, z, r: 1.42 * sc, top: 3.6 * sc });
+      colliders.push({ t: 0, x, z, r: 1.42 * sc, top: y + 3.6 * sc });
     } else if (kind === 13) {
-      colliders.push({ t: 0, x, z, r: 1.15 * sc, top: 1.8 * sc });
+      colliders.push({ t: 0, x, z, r: 1.15 * sc, top: y + 1.8 * sc });
     } else if (kind === 11) {
-      colliders.push({ t: 1, x, z, hx: 1.22 * sc, hz: 0.16 * sc, rot, top: 1.15 * sc });
+      colliders.push({ t: 1, x, z, hx: 1.22 * sc, hz: 0.16 * sc, rot, top: y + 1.15 * sc });
     } else if (kind === 0 || kind === 1) {
-      colliders.push({ t: 0, x, z, r: (kind === 0 ? 0.34 : 0.42) * sc, top: (kind === 0 ? 9.6 : 7.2) * sc });
+      colliders.push({ t: 0, x, z, r: (kind === 0 ? 0.34 : 0.42) * sc, top: y + (kind === 0 ? 9.6 : 7.2) * sc });
     } else if (kind === 2 || kind === 3) {
-      colliders.push({ t: 0, x, z, r: (kind === 2 ? 0.85 : 1.10) * sc, top: (kind === 2 ? 1.4 : 2.6) * sc });
+      colliders.push({ t: 0, x, z, r: (kind === 2 ? 0.85 : 1.10) * sc, top: y + (kind === 2 ? 1.4 : 2.6) * sc });
     } else if (kind === 20) {
-      colliders.push({ t: 0, x, z, r: 0.42 * sc, top: 6.2 * sc });
+      colliders.push({ t: 0, x, z, r: 0.42 * sc, top: y + 6.2 * sc });
     } else if (kind === 22) {
-      colliders.push({ t: 0, x, z, r: 0.58 * sc, top: 8.5 * sc });
+      colliders.push({ t: 0, x, z, r: 0.58 * sc, top: y + 8.5 * sc });
     } else if (kind === 27) {
-      colliders.push({ t: 1, x, z, hx: 1.65 * sc, hz: 0.42 * sc, rot, top: 0.95 * sc });
+      colliders.push({ t: 1, x, z, hx: 1.65 * sc, hz: 0.42 * sc, rot, top: y + 0.95 * sc });
     }
   }
   scene = {
@@ -6323,8 +6594,21 @@ function rebuildScene(preset, seed) {
       loaded: true, active: charVisible.length,
       files: Object.keys(charPack.models), clips: Object.keys(charPack.clips),
       tris: charVisible.reduce((s, c) => s + c.inst.model.tris, 0),
-      rows: charVisible.map((c) => ({ row: c.row, model: c.inst.model.key, colorway: c.colorway, clip: c.inst.clip, hairTint: c.hairTint, skinTint: c.skinTint, mats: c.inst.model.prims.map((p) => p.variants.map((v) => v.name)) })),
+      rows: charVisible.map((c) => ({ row: c.row, model: c.inst.model.key, colorway: c.colorway, clip: c.inst.clip, player: !!c.isPlayer, mats: c.inst.model.prims.map((p) => p.variants.map((v) => v.name)) })),
     } : { loaded: false, active: 0 },
+    view: () => ({ mode: viewMode, effective: effectiveView(), aim: isAiming(), crouch, touch: IS_TOUCH, fov: cam.fov }),
+    setView: (m) => {
+      viewMode = m === 'fpp' ? 'fpp' : 'tpp';
+      try { localStorage.setItem('vespera.view.v1', viewMode); } catch (_) { /* ignore */ }
+      syncViewUI();
+      return effectiveView();
+    },
+    controls: () => ({
+      crouch, aimTouch, aimMouse, fireHeld, pointerLocked,
+      joy: { active: moveJoy.active, x: moveJoy.x, y: moveJoy.y, mag: moveJoy.mag },
+      fov: cam.fov, view: effectiveView(), touch: IS_TOUCH,
+      grounded: playerGrounded, moving: playerMoving, sprinting: playerSprinting,
+    }),
     wardrobe: () => ({ skin: SKINS[selectedSkin].id, outfit: SKINS[selectedSkin].outfit, blade: SKINS[selectedSkin].blade, index: selectedSkin }),
     setSkin: (i) => { setSkin(i, true); return SKINS[selectedSkin].id; },
   };
@@ -6373,6 +6657,7 @@ function wireHud() {
   const modesEl = document.getElementById('modes');
   const setMode = (m) => {
     landing = false;
+    resetInputState();
     cam.mode = m;
     document.body.dataset.mode = m;
     [...modesEl.children].forEach((c) => c.classList.toggle('on', c.dataset.mode === m));
@@ -6388,14 +6673,17 @@ function wireHud() {
       cam.pos = [x, gy + 1.7, z];
       cam.yaw = Math.atan2(-(sx - x), -(sz - z));
       cam.pitch = -0.04;
+      cam.fov = 58 * Math.PI / 180;
+      crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
       viewBob = 0; viewMove = 0;
+      if (!IS_TOUCH) {
+        try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
+      }
     } else if (m === 'fly') {
       cam.pos[1] = Math.max(cam.pos[1], groundAt(cam.pos[0], cam.pos[2]) + 12);
     }
-    const hint = document.getElementById('hint');
-    if (m === 'cine') hint.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
-    else if (m === 'walk') hint.textContent = 'Click to capture mouse · WASD move · Shift sprint · Space jump · E interact · F / Click attack · R use item · 1–3 / Q items · Esc release';
-    else hint.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+    updateHintText();
+    syncCrouchUI(); syncAimUI(); syncViewUI();
     layoutHud();
     requestAnimationFrame(layoutHud);
     audio?.setScene(preset, nightFactor, m);
@@ -6406,8 +6694,85 @@ function wireHud() {
     refreshOverlays();
   };
   [...modesEl.children].forEach((b) => b.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); setMode(b.dataset.mode); }));
+  document.getElementById('viewBtn')?.addEventListener('click', (e) => { e.stopPropagation(); audio?.unlock(); toggleView(); });
   document.getElementById('time').addEventListener('input', (e) => { sunTime = Number(e.target.value); updateAtmosphere(); });
   document.getElementById('reseed').addEventListener('click', () => { audio?.ui('click'); landing = false; seed = (seed * 1664525 + 1013904223) >>> 0; rebuildScene(preset, seed); });
+}
+
+function wireTouchControls() {
+  const joy = document.getElementById('joy'), knob = document.getElementById('joyKnob');
+  if (joy) {
+    const setJoy = (e) => {
+      const r = joy.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      let dx = e.clientX - cx, dy = e.clientY - cy;
+      const len = Math.hypot(dx, dy), max = r.width * 0.34;
+      if (len > max) { dx *= max / len; dy *= max / len; }
+      if (knob) knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      moveJoy.x = dx / max; moveJoy.y = dy / max; moveJoy.mag = Math.min(1, len / max);
+      moveJoy.active = true;
+      joy.classList.add('active');
+      joy.classList.toggle('sprint', moveJoy.mag > 0.92 && !crouch);
+    };
+    const endJoy = (e) => {
+      if (!moveJoy.active || (e && e.pointerId !== moveJoy.id)) return;
+      moveJoy.active = false; moveJoy.id = null; moveJoy.x = 0; moveJoy.y = 0; moveJoy.mag = 0;
+      if (knob) knob.style.transform = 'translate(0px, 0px)';
+      joy.classList.remove('active', 'sprint');
+    };
+    joy.addEventListener('pointerdown', (e) => {
+      if (cam.mode !== 'walk' && cam.mode !== 'fly') return;
+      e.preventDefault(); e.stopPropagation(); audio?.unlock();
+      moveJoy.id = e.pointerId;
+      try { joy.setPointerCapture?.(e.pointerId); } catch (_) { /* ignore */ }
+      setJoy(e);
+    });
+    joy.addEventListener('pointermove', (e) => { if (moveJoy.active && e.pointerId === moveJoy.id) { e.preventDefault(); setJoy(e); } });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) joy.addEventListener(t, endJoy);
+  }
+  const bindHold = (id, down, up) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation(); audio?.unlock();
+      try { el.setPointerCapture?.(e.pointerId); } catch (_) { /* ignore */ }
+      down(el);
+    });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      el.addEventListener(t, (e) => { e.preventDefault(); if (up) up(el); });
+    }
+  };
+  const tap = (id, fn) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); audio?.unlock(); fn(el); });
+  };
+  bindHold('btnFire', (el) => {
+    fireHeld = true; el.classList.add('on');
+    if (cam.mode === 'walk') tryAttack();
+  }, (el) => { fireHeld = false; el.classList.remove('on'); });
+  bindHold('btnJump', (el) => {
+    if (cam.mode !== 'walk') return;
+    jumpPulse = 0.16; el.classList.add('on');
+    audio?.playCue(CUE.JUMP, { gain: 0.4, position: [playerCur[0], playerCur[1] + 1.2, playerCur[2]] });
+  }, (el) => el.classList.remove('on'));
+  tap('btnCrouch', () => { if (cam.mode === 'walk') { crouch = !crouch; syncCrouchUI(); } });
+  tap('btnAim', () => { if (cam.mode === 'walk') { aimTouch = !aimTouch; syncAimUI(); } });
+  tap('btnView', () => toggleView());
+  tap('btnUse', () => { if (cam.mode === 'walk') useGameTarget(); });
+  tap('btnItem', () => { if (cam.mode === 'walk') useSelectedItem(); });
+  document.querySelectorAll('#slots .slot').forEach((el) => {
+    el.addEventListener('pointerdown', (e) => {
+      if (!IS_TOUCH || cam.mode !== 'walk') return;
+      e.preventDefault(); e.stopPropagation(); audio?.unlock();
+      selectGameSlot(Number(el.dataset.slot) || 0);
+    });
+  });
+  document.getElementById('prompt')?.addEventListener('pointerdown', (e) => {
+    if (!IS_TOUCH || cam.mode !== 'walk') return;
+    e.preventDefault(); e.stopPropagation(); audio?.unlock();
+    useGameTarget();
+  });
 }
 
 // ── Sound & accessibility settings ───────────────────────────────────────────────────────────
@@ -6598,12 +6963,17 @@ function stepSim(fixedDt) {
     const wasGrounded = pstate[4] > 0.5;
     const fromX = playerCur[0], fromZ = playerCur[2];
     const inp = f32view(inputPtr, 8);
-    inp[0] = dead ? 0 : ((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0));
-    inp[1] = dead ? 0 : ((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0));
-    inp[2] = dead ? 0 : (keys.Space ? 1 : 0);
-    inp[3] = dead ? 0 : ((keys.ShiftLeft || keys.ShiftRight) ? 1 : 0);
+    if (!dead && crouch && (keys.Space || jumpPulse > 0)) { crouch = false; syncCrouchUI(); }
+    const move = readMoveInput();
+    inp[0] = dead ? 0 : move.fwd;
+    inp[1] = dead ? 0 : move.strafe;
+    inp[2] = dead ? 0 : ((keys.Space || jumpPulse > 0) ? 1 : 0);
+    inp[3] = dead ? 0 : (move.sprint ? 1 : 0);
     inp[4] = cam.yaw;
     inp[5] = fixedDt;
+    inp[6] = dead ? 0 : (crouch ? 1 : 0);
+    inp[7] = 0;
+    jumpPulse = Math.max(0, jumpPulse - fixedDt);
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
     const st = f32view(playerPtr, 8);
     let solved = resolveCollisions(st[0], st[2]);
@@ -6619,6 +6989,9 @@ function stepSim(fixedDt) {
     playerCur = [st[0], st[1], st[2]];
     // Surface-aware footsteps and landing thump (presentation only; driven by the fixed step).
     const moved = Math.hypot(st[0] - fromX, st[2] - fromZ);
+    playerGrounded = st[4] > 0.5;
+    playerMoving = !dead && moved > 0.0008;
+    playerSprinting = !dead && move.sprint && !crouch && playerMoving;
     viewBob += moved * 2.6;
     viewMove += (((!dead && moved > 0.0012) ? 1 : 0) - viewMove) * Math.min(1, fixedDt * 10);
     if (!dead && st[4] > 0.5) {
@@ -6627,7 +7000,7 @@ function stepSim(fixedDt) {
         audio?.playCue(CUE.LAND, { gain: 0.52, position: [st[0], st[1] + 1.2, st[2]] });
       }
       footAccum += moved;
-      const sprinting = !!(keys.ShiftLeft || keys.ShiftRight);
+      const sprinting = move.sprint && !crouch;
       if (footAccum > (sprinting ? 2.35 : 1.85)) {
         footAccum = 0;
         playFootstep(st[0], st[1], st[2], sprinting);
@@ -6649,6 +7022,7 @@ function stepSim(fixedDt) {
       cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
       cam.pitch = -0.04;
       footAccum = 0; viewBob = 0; viewMove = 0;
+      crouch = false; aimTouch = false; syncCrouchUI(); syncAimUI();
       hideSubtitle();
       spawnFloatCenter('RESPAWNED', 'heal', 0, -20);
       showToast('You wake beside the village well', 'gold');
@@ -6678,6 +7052,10 @@ function frame(now) {
     while (simAcc >= SIM_DT && steps < 4) { stepSim(SIM_DT); simAcc -= SIM_DT; steps++; }
     if (simAcc > SIM_DT * 4) simAcc = 0;
     updateCamera(dt);
+    if (fireHeld && cam.mode === 'walk' && wasm) {
+      const st = gameState();
+      if (st[6] > 0.5 && st[3] <= 0.001) tryAttack();
+    }
   }
   if (audio) audio.setListener(cam.pos, cam.yaw);
   syncGameplayProps();
@@ -6738,12 +7116,15 @@ async function start() {
     loadCharacterPack(gl).then((pack) => {
       charPack = pack;
       document.body.dataset.models = 'on';
+      syncViewUI();
     }).catch((err) => {
       console.warn('Character pack unavailable, using procedural villagers:', err && err.message);
       document.body.dataset.models = 'off';
+      syncViewUI();
     });
   } else {
     document.body.dataset.models = 'off';
+    syncViewUI();
   }
   for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], fernTex, treeTex[0], treeTex[1], grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
   buildBirdMesh();
@@ -6752,7 +7133,9 @@ async function start() {
   wireHud();
   wireSettings();
   wireWardrobe();
+  wireTouchControls();
   setSkin(selectedSkin, true);
+  syncCrouchUI(); syncAimUI(); syncViewUI(); updateHintText();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutHud).catch(() => {});
   document.getElementById('loading').classList.add('hide');
   requestAnimationFrame(frame);

@@ -22,8 +22,9 @@
 ┌───────────────────────────────────────▼─────────────────────────────────────────────┐
 │  retina (GPU backend, raw WebGL2)                                                  │
 │  play.html + renderer.js + assets.js + 17-layer Poly Haven texture arrays          │
-│  models.js + models/*.glb (Quaternius CC0 skinned characters + 10 clips)           │
-│  shadow → planar reflection → HDR scene (+ skinned villagers) → SSAO → bloom → ACES → FXAA│
+│  models.js + models/*.glb (Quaternius CC0 skinned characters + 16 clips)           │
+│  controls: joystick/pointer/buttons · 1P/3P camera · crouch/aim · touch UI         │
+│  shadow → planar reflection → HDR scene (+ skinned player & villagers) → SSAO → bloom → ACES → FXAA│
 └─────────────────────────────────────────────────────────────────────────────────────┘</code></pre></div>
 <h2 id="packages">Repository map</h2>
 <div class="table-wrap"><table><thead><tr><th>Package</th><th>Language</th><th>Role</th></tr></thead><tbody><tr><td><code>math</code></td><td>Blood</td><td>Q8 fixed-point math, Vec3, SplitMix64 Rng, deterministic noise / fbm.</td></tr><tr><td><code>ecs</code></td><td>Blood</td><td>Generational Entity/Registry and O(1) sparse-set Storage&lt;T&gt;.</td></tr><tr><td><code>sim</code></td><td>Blood</td><td>Fixed-step Clock, deterministic event Bus, commands, input, timelines.</td></tr><tr><td><code>physics</code></td><td>Blood</td><td>Q8 bodies, spatial-hash broadphase, sphere/AABB/ray collision, impulses.</td></tr><tr><td><code>particles</code></td><td>Blood</td><td>Dense SoA particle pool, deterministic emitters, packed sprites.</td></tr><tr><td><code>render</code></td><td>Blood</td><td>Q8 camera/projection, Gouraud frame, primitives, 5×7 vector font for the native studio.</td></tr><tr><td><code>world</code></td><td>Blood</td><td>Terrain, rivers, settlement sites, presets, scatter, biomes.</td></tr><tr><td><code>runtime</code></td><td>Blood</td><td>Live 60 Hz flocking, player physics, solar arc, wind.</td></tr><tr><td><code>gameplay</code></td><td>Blood</td><td>Interaction, 3-slot inventory, bounty quests, bramble-slime combat, HUD state, sound-event ring.</td></tr><tr><td><code>audio</code></td><td>Blood</td><td>Deterministic 48 kHz mono PCM synth: 26 cues, 3 seamless 8 s loops, 6 formant voice archetypes.</td></tr><tr><td><code>fx</code></td><td>Blood</td><td>160-slot ichor droplet/stain simulation: gravity, terrain/water impact, ageing and packing.</td></tr><tr><td><code>npc</code></td><td>Blood</td><td>18 plaza villagers, slow orbits, attention/talk states, personal space, greet-wave and talk gestures, speech timers and contextual line ids.</td></tr><tr><td><code>bridge</code></td><td>Blood</td><td>WASM exports for world + runtime + gameplay + audio + fx + npc.</td></tr><tr><td><code>retina</code></td><td>JS / WebGL2</td><td>Landing/guides site, app shell, PBR renderer, HUD, texture loader (<code>assets.js</code>), raw-WebGL2 glTF 2.0 skinning/animation loader (<code>models.js</code> + <code>models/</code>), Web Audio engine (<code>audio.js</code>), localized dialogue (<code>npc_data.js</code>).</td></tr><tr><td><code>studio</code></td><td>Blood</td><td>Optional native pkg/ui vector showcase (not required for the browser engine).</td></tr></tbody></table></div>
@@ -46,7 +47,7 @@ vespera_npc_step(...) → vespera_fx_step(...) → pumpGameEvents()  // cue ring
 // surface footsteps / jump / land are triggered from walk movement; loops fade with preset + night
 
 // render: upload live buffers, compact visible instances, draw the pass graph
-shadow (cached) → reflection → HDR scene (skinned characters + villager/droplet/stain buckets) → SSAO → bloom → ACES + DOF + fog → FXAA
+shadow (cached) → reflection → HDR scene (skinned player/villagers + gameplay buckets) → SSAO → bloom → ACES + DOF + fog → FXAA
 HUD: DOM quest/vitals/slots updated at ~11 Hz; prompt + crosshair each frame; subtitles follow NPC speech timers</code></pre></div>
 <h2 id="extend">Extending it</h2>
 <ul>

@@ -32,6 +32,17 @@ test "player walks, jumps and never sinks below the terrain" {
     let y0: f32 = state[1u64]
     for _ in 0..10u64 { runtime.player_step(0i64, 42u64, mut state, input) }
     assert state[1u64] > y0 || state[3u64] != 0.0
+    // crouch slows movement, is exposed in state[5], and blocks jumping
+    let cs: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    let ci: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    cs[1u64] = world.height_at(p, 0.0, 0.0)
+    cs[4u64] = 1.0
+    ci[0u64] = 1.0; ci[4u64] = 0.0; ci[5u64] = 0.016; ci[6u64] = 1.0; ci[2u64] = 1.0
+    runtime.player_step(0i64, 42u64, mut cs, ci)
+    assert cs[5u64] == 1.0
+    assert std.f32.abs(cs[2u64] + 2.6 * 0.016) < 0.004
+    assert cs[1u64] <= world.height_at(p, cs[0u64], cs[2u64]) + 0.06
+    assert cs[3u64] <= 0.001
 }
 
 test "boids fly above the terrain and stay deterministic" {

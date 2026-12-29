@@ -21,7 +21,7 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink); font: 13px/1.45 var(--mono); overflow: hidden; -webkit-font-smoothing: antialiased; }
-  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
   a { color: inherit; text-decoration: none; }
   button, input { font: inherit; }
   button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 1px solid var(--red); outline-offset: 2px; }
@@ -93,6 +93,9 @@
   body:not([data-mode="walk"]) .crosshair { display: none; }
   .crosshair.target::after { border-color: var(--red-hot); transform: scale(.82); }
   .crosshair.combat::after { border-color: var(--red); background: rgba(220, 31, 58, .14); transform: scale(1.16); }
+  body.aiming .crosshair::after { border-color: var(--red-hot); transform: scale(.62); background: rgba(220, 31, 58, .10); }
+  body.aiming .crosshair::before { width: 3px; height: 3px; margin: -1.5px; background: var(--red-hot); }
+  body.crouched .crosshair::after { border-style: dashed; }
 
   .hitmark { position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px; opacity: 0; transform: scale(.85) rotate(45deg); transition: opacity .08s; }
   .hitmark::before, .hitmark::after { content: ''; position: absolute; background: #ffe9d2; border-radius: 1px; box-shadow: 0 0 9px rgba(242, 54, 82, .85); }
@@ -216,6 +219,74 @@
     .toast { top: 58px; font-size: 10.5px; }
     .settings { right: 8px; bottom: calc(var(--bar-h) + 10px); width: min(328px, calc(100vw - 16px)); }
   }
+  /* ── Battle-royale controls: touch joystick, action buttons & person-view switch ─────── */
+  .touch-ui { display: none; }
+  body[data-touch="on"][data-mode="walk"] .touch-ui { display: block; }
+  body[data-touch="on"] .hint { display: none; }
+  body[data-touch="on"] .prompt { pointer-events: auto; cursor: pointer; padding: 9px 14px; }
+  body[data-touch="on"] .prompt kbd { display: none; }
+  body[data-touch="on"] .slot { pointer-events: auto; cursor: pointer; }
+  .joy { position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: calc(var(--bar-h) + 20px + env(safe-area-inset-bottom, 0px)); width: 128px; height: 128px; border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, .30); background: radial-gradient(circle at 50% 50%, rgba(10, 10, 10, .18), rgba(10, 10, 10, .56) 72%);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .35), 0 10px 26px rgba(0, 0, 0, .32); pointer-events: auto; touch-action: none; z-index: 33;
+    display: grid; place-items: center; user-select: none; -webkit-user-select: none; }
+  .joy::before { content: ''; position: absolute; inset: 18px; border-radius: 50%; border: 1px dashed rgba(255, 255, 255, .18); pointer-events: none; }
+  .joy.active { border-color: rgba(255, 255, 255, .55); }
+  .joy.sprint { border-color: var(--red); box-shadow: inset 0 0 0 1px rgba(220, 31, 58, .35), 0 0 0 5px rgba(220, 31, 58, .16), 0 10px 26px rgba(0, 0, 0, .32); }
+  .joy-knob { width: 52px; height: 52px; border-radius: 50%; background: rgba(242, 239, 233, .20); border: 1px solid rgba(255, 255, 255, .58);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .35), 0 4px 12px rgba(0, 0, 0, .35); pointer-events: none; will-change: transform; }
+  .joy.active .joy-knob { background: rgba(242, 239, 233, .34); }
+  .joy.sprint .joy-knob { background: rgba(220, 31, 58, .82); border-color: #ffd9cf; }
+  .joy-label { position: absolute; left: 50%; bottom: -17px; transform: translateX(-50%); white-space: nowrap; font: 500 7.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); text-shadow: 0 1px 5px #000; pointer-events: none; }
+  .tbtn { position: fixed; z-index: 35; display: grid; place-items: center; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .34);
+    background: rgba(10, 10, 10, .60); color: var(--ink); font: 600 8.5px/1.1 var(--mono); letter-spacing: .07em; text-transform: uppercase; text-align: center;
+    touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, .34);
+    transition: background .12s, border-color .12s, transform .08s, opacity .15s; }
+  .tbtn:active { transform: scale(.95); }
+  .tbtn.on { background: rgba(220, 31, 58, .88); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .tbtn-fire { --sz: 86px; right: max(18px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 24px + env(safe-area-inset-bottom, 0px));
+    width: var(--sz); height: var(--sz); background: rgba(220, 31, 58, .88); border-color: rgba(255, 255, 255, .58); color: #0a0a0a; font: 700 11px/1 var(--mono); letter-spacing: .12em;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .42); }
+  .tbtn-fire.on, .tbtn-fire:active { background: var(--red-hot); }
+  .tbtn-jump { --sz: 60px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 96px); bottom: calc(var(--bar-h) + 54px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-crouch { --sz: 54px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 100px); bottom: calc(var(--bar-h) + 122px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-aim { --sz: 58px; width: var(--sz); height: var(--sz); right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 120px + env(safe-area-inset-bottom, 0px)); }
+  .tbtn-view { --sz: 48px; width: var(--sz); height: var(--sz); right: max(29px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 186px + env(safe-area-inset-bottom, 0px)); font-size: 10px; }
+  .tbtn-use { --sz: 58px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 100px); bottom: calc(var(--bar-h) + 184px + env(safe-area-inset-bottom, 0px)); opacity: .42; }
+  .tbtn-use.ready { opacity: 1; background: rgba(220, 31, 58, .86); border-color: var(--red); color: #0a0a0a; font-weight: 700; }
+  .tbtn-item { --sz: 46px; width: var(--sz); height: var(--sz); right: calc(max(18px, env(safe-area-inset-right)) + 172px); bottom: calc(var(--bar-h) + 20px + env(safe-area-inset-bottom, 0px)); font-size: 8px; }
+  body[data-touch="on"] .vitals { top: 164px; bottom: auto; left: 12px; width: min(236px, 60vw); }
+  body[data-touch="on"] .quest { width: min(252px, calc(100vw - 24px)); }
+  body[data-touch="on"] .prompt { top: 250px; bottom: auto; }
+  body[data-touch="on"] .subtitle { top: 294px; bottom: auto; width: min(340px, calc(100vw - 24px)); }
+  body[data-touch="on"] .stats { font-size: 8px; max-width: 46vw; line-height: 1.45; }
+  @media (orientation: landscape) {
+    body[data-touch="on"] .quest { top: 56px; left: 12px; width: min(224px, 30vw); padding: 8px 10px 9px; }
+    body[data-touch="on"] .quest-title { font-size: 13px; }
+    body[data-touch="on"] .vitals { top: 58px; left: 50%; transform: translateX(-50%); width: min(206px, 30vw); gap: 5px; }
+    body[data-touch="on"] .health { padding: 6px 9px 7px; }
+    body[data-touch="on"] .slot { padding: 5px 5px; gap: 4px; } body[data-touch="on"] .slot .nm { display: none; }
+    body[data-touch="on"] .prompt { top: auto; bottom: calc(var(--bar-h) + 18px); max-width: min(320px, 36vw); }
+    body[data-touch="on"] .subtitle { top: auto; bottom: calc(var(--bar-h) + 62px); width: min(360px, 40vw); padding: 9px 11px 10px; }
+    body[data-touch="on"] .subtitle-text { font-size: 11.5px; }
+    body[data-touch="on"] .stats { display: none; }
+    body[data-touch="on"] .joy { width: 112px; height: 112px; bottom: calc(var(--bar-h) + 14px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .joy-knob { width: 46px; height: 46px; }
+    body[data-touch="on"] .tbtn-fire { --sz: 76px; bottom: calc(var(--bar-h) + 16px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-jump { --sz: 54px; right: calc(max(18px, env(safe-area-inset-right)) + 86px); bottom: calc(var(--bar-h) + 38px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-crouch { --sz: 48px; right: calc(max(18px, env(safe-area-inset-right)) + 90px); bottom: calc(var(--bar-h) + 98px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-aim { --sz: 52px; right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 98px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-view { --sz: 44px; right: max(28px, env(safe-area-inset-right)); bottom: calc(var(--bar-h) + 156px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-use { --sz: 52px; right: calc(max(18px, env(safe-area-inset-right)) + 90px); bottom: calc(var(--bar-h) + 152px + env(safe-area-inset-bottom, 0px)); }
+    body[data-touch="on"] .tbtn-item { --sz: 42px; right: calc(max(18px, env(safe-area-inset-right)) + 152px); bottom: calc(var(--bar-h) + 14px + env(safe-area-inset-bottom, 0px)); }
+  }
+  @media (orientation: portrait) and (max-height: 700px) {
+    body[data-touch="on"] .vitals { top: 162px; width: min(206px, 56vw); }
+    body[data-touch="on"] .prompt { top: 246px; }
+    body[data-touch="on"] .subtitle { top: 288px; }
+  }
+  body[data-touch="on"] #viewBtn { display: none; }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
     .float-text.run { opacity: 1 !important; transform: translate(-50%, -110%) !important; }
@@ -243,6 +314,7 @@
     <div class="group"><label for="time">Time</label><input id="time" type="range" min="4" max="21" step="0.1" value="7.2"></div>
     <div class="group"><label>Seed</label><button id="reseed" type="button">New world</button></div>
     <button class="chip" id="settingsBtn" type="button" aria-expanded="false" aria-controls="settingsPanel" aria-pressed="false">Sound</button>
+    <button class="chip" id="viewBtn" type="button" aria-pressed="true">View 3P</button>
     <button class="chip" id="wardrobeBtn" type="button" aria-expanded="false" aria-controls="wardrobePanel">Wardrobe</button>
     <div class="hint" id="hint">Click to capture mouse · Esc releases</div>
   </div>
@@ -277,6 +349,16 @@
     <div class="hurt" id="hurt"></div>
     <svg class="slash" id="slash" viewBox="0 0 200 200" aria-hidden="true"><path d="M24 148 C66 72 128 34 177 39 C160 92 119 146 42 165 C82 149 122 113 140 70" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/></svg>
     <div class="death" id="death"><div class="death-card"><small>THE VILLAGE KEEPS WATCH</small><h2>You fell</h2><p id="deathText">Returning to the plaza…</p></div></div>
+    <div class="touch-ui" id="touchUi" role="group" aria-label="Touch controls">
+      <div class="joy" id="joy" aria-label="Move joystick"><div class="joy-knob" id="joyKnob"></div><span class="joy-label">Move · edge sprints</span></div>
+      <button class="tbtn tbtn-fire" id="btnFire" type="button" aria-label="Fire or attack">Fire</button>
+      <button class="tbtn tbtn-jump" id="btnJump" type="button" aria-label="Jump">Jump</button>
+      <button class="tbtn tbtn-crouch" id="btnCrouch" type="button" aria-label="Crouch" aria-pressed="false">Crouch</button>
+      <button class="tbtn tbtn-aim" id="btnAim" type="button" aria-label="Aim" aria-pressed="false">Aim</button>
+      <button class="tbtn tbtn-use" id="btnUse" type="button" aria-label="Interact">Use</button>
+      <button class="tbtn tbtn-item" id="btnItem" type="button" aria-label="Use selected item">Item</button>
+      <button class="tbtn tbtn-view" id="btnView" type="button" aria-label="Switch first or third person view">3P</button>
+    </div>
   </div>
 
   <aside class="settings" id="settingsPanel" hidden aria-label="Sound and accessibility settings">
@@ -299,7 +381,7 @@
       <button class="skin-card" type="button" data-skin="2" aria-pressed="false"><span class="swatches"><i style="background:#3c5878"></i><i style="background:#aebfd0"></i><i style="background:#88d4ff"></i></span><b>Frostwatch</b><small>Rimeguard</small></button>
       <button class="skin-card" type="button" data-skin="3" aria-pressed="false"><span class="swatches"><i style="background:#6e1e2a"></i><i style="background:#d9c49c"></i><i style="background:#f2c86a"></i></span><b>Gilded Hall</b><small>Sunsteel</small></button>
     </div>
-    <p class="wardrobe-note">Original outfits and blade skins for your first-person arm and weapon. Each swaps sleeve, leather, metal and a glowing rune inlay; the slash trail follows. Selection is saved locally.</p>
+    <p class="wardrobe-note">Original outfits and blade skins: in first person they swap the sleeve, leather, metal and glowing rune inlay; in third person they style your character's outfit and tint (Wayfarer, Ember Warden, Frostwatch, Gilded Hall). The slash trail follows. Selection is saved locally.</p>
   </aside>
 </div>
 <script type="module" src="./renderer.js"></script>

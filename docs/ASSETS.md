@@ -132,7 +132,7 @@ For green-world ambient tinting and overcast/storm variants, pair the picks with
 
 ## Character pack — Quaternius CC0 (December 2026)
 
-`retina/models/` ships **4 real textured, skinned and animated characters** and **10 shared animation clips** — all
+`retina/models/` ships **4 real textured, skinned and animated characters** and **16 shared animation clips** — all
 built from four **CC0 1.0** Quaternius Standard packs (no generative AI content; attribution not required, recorded in
 `retina/models/CREDITS.md`):
 
@@ -148,10 +148,11 @@ built from four **CC0 1.0** Quaternius Standard packs (no generative AI content;
   each has outfit + sliced head + eyes + hair/eyebrows primitives, one 65-joint skin with inverse bind matrices,
   3 outfit colourways as glTF materials, and embedded WebP textures (1024² outfit albedo ×3, 512² normal + ORM;
   512² skin albedo/normal/ORM; 512² hair albedo + 256² normal; 128² eyes).
-- `anim.glb` (215 KB) — 10 clips: `Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Lantern_Loop`, `Idle_Talking_Loop`,
-  `Walk_Loop`, `Interact`, `PickUp_Table`, `Yes`, `Farm_Harvest`, `TreeChopping_Loop` (channels pruned against rest
-  pose and keyframes decimated).
-- Total **≈ 3.97 MB on disk (≈ 2.3 MB gzipped)**. Format: standard glTF 2.0 with `KHR_mesh_quantization`
+- `anim.glb` (335 KB) — 16 clips: `Idle_Loop`, `Idle_FoldArms_Loop`, `Idle_Lantern_Loop`, `Idle_Talking_Loop`,
+  `Walk_Loop`, `Jog_Fwd_Loop`, `Sprint_Loop`, `Crouch_Idle_Loop`, `Crouch_Fwd_Loop`, `Jump_Loop`,
+  `Sword_Regular_A`, `Interact`, `PickUp_Table`, `Yes`, `Farm_Harvest`, `TreeChopping_Loop` (channels pruned against
+  rest pose and keyframes decimated).
+- Total **≈ 4.08 MB on disk (≈ 2.33 MB gzipped)**. Format: standard glTF 2.0 with `KHR_mesh_quantization`
   (float positions, int8 normals, uint16 UVs, uint8 joints/weights) and `EXT_texture_webp`.
 
 **Runtime** (`retina/models.js`, raw WebGL2, no 3D libraries): parses GLB JSON+BIN, accessors, skins/joints/IBMs,
