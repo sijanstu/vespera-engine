@@ -31,6 +31,12 @@ falling back to its fully procedural materials when the pack is absent. If you a
 cannot be redistributed inside an open-source repo. For this project use CC0 equivalents above (Poly Haven and
 ambientCG cover ground, rock, snow, sand, plaster, stone, roofing, wood and bark at comparable 1K–8K quality).
 
+## Web fonts
+
+The site self-hosts **IBM Plex Mono** (400/500) and **Anton** under the SIL Open Font License 1.1 in
+`retina/media/fonts/` (license texts alongside the `.woff2` files). They give the landing and guide pages the same
+technical mono + condensed display voice as blood-lang.org without any external font requests.
+
 ## Tools (free)
 
 - **Material Maker** — node-based procedural PBR material authoring (MIT)

@@ -133,7 +133,11 @@ Renderer visibility stack (keep these when adding geometry):
   `retina/guides/*.html`, `changelog.html`, `site.css`, `fluid.js`, `media/` and `play.html` are static source files
   still deployed from `retina/`. The landing uses blood-web Tier 1 ops (`client_tab`, `client_copy`) and a standalone
   WebGL2 blood-ink canvas (`fluid.js`); guides keep `site.js`. Root `blood check` does not include the nested `site/`
-  workspace, but `make site` and the Pages workflow do — run `make site` after landing changes.
+  workspace, but `make site` and the Pages workflow do — run `make site` after landing changes. Design system mirrors
+  blood-lang.org: `#0a0a0a` ground with ink grain, `#dc1f3a` red accent, self-hosted IBM Plex Mono + Anton
+  (`retina/media/fonts/`, OFL), stamped `.stamp` highlights, 260px rail + wide stage bands, flat hairline rows/tables
+  (no rounded cards), underlined red tabs, striped crimson perf bars and a centered masthead hero behind the WebGL2
+  blood-ink canvas.
 
 
 ## Blood rules (learn these first)
