@@ -1,8 +1,8 @@
 namespace runtime
 
-/// First-person character physics against the Blood heightfield.
-/// `state` (8 f32): x, y (feet), z, vy, on_ground, crouch, pad, pad
-/// `input` (8 f32): forward, strafe, jump, sprint, yaw, dt, crouch, pad
+/// Character physics against the Blood heightfield.
+/// `state` (8 f32): x, y (feet), z, vy, on_ground, crouch, vx, vz
+/// `input` (8 f32): forward, strafe, jump, sprint, yaw, dt, crouch, guard
 /// Pure, deterministic, integer/float-exact per fixed tick.
 pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) -> u64 {
     let p = world.preset(preset_id, seed)
@@ -19,8 +19,10 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     let yaw: f32 = input[4]
     let dt: f32 = std.f32.clamp(input[5], 0.001, 0.05)
     let crouch: bool = input[6] > 0.5
+    let guard: bool = input[7] > 0.5
 
-    let speed: f32 = if crouch { 2.6 } else if sprint { 9.5 } else { 5.2 }
+    // Ground movement: jog 4.4 m/s, sprint 7.2 m/s, guard shuffle 2.5 m/s, crouch 2.2 m/s.
+    let speed: f32 = if crouch { 2.2 } else if guard { 2.5 } else if sprint { 7.2 } else { 4.4 }
     let fx: f32 = -std.f32.sin(yaw)
     let fz: f32 = -std.f32.cos(yaw)
     let rx: f32 = std.f32.cos(yaw)
@@ -30,16 +32,42 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     let ml: f32 = std.f32.hypot(mx, mz)
     // Analog sticks scale movement smoothly; keyboard diagonals clamp to full speed.
     let amount: f32 = std.f32.min(ml, 1.0)
+    let target_vx: f32 = if ml > 0.001 { mx / ml * speed * amount } else { 0.0 }
+    let target_vz: f32 = if ml > 0.001 { mz / ml * speed * amount } else { 0.0 }
+
+    // Smooth acceleration/deceleration so starts and stops have weight; reduced air control in jumps.
+    let cur_vx: f32 = state[6]
+    let cur_vz: f32 = state[7]
+    let nvx: f32 = if on_ground {
+        cur_vx + (target_vx - cur_vx) * std.f32.min(1.0, 18.0 * dt)
+    } else if ml > 0.001 {
+        cur_vx + (target_vx - cur_vx) * std.f32.min(1.0, 4.5 * dt)
+    } else {
+        cur_vx
+    }
+    let nvz: f32 = if on_ground {
+        cur_vz + (target_vz - cur_vz) * std.f32.min(1.0, 18.0 * dt)
+    } else if ml > 0.001 {
+        cur_vz + (target_vz - cur_vz) * std.f32.min(1.0, 4.5 * dt)
+    } else {
+        cur_vz
+    }
+    let still: bool = ml <= 0.001 && std.f32.hypot(nvx, nvz) < 0.06
+    let vx3: f32 = if on_ground && still { 0.0 } else { nvx }
+    let vz3: f32 = if on_ground && still { 0.0 } else { nvz }
+
     let half: f32 = p.size * 0.5 - 6.0
-    let nx: f32 = if ml > 0.001 { std.f32.clamp(x + mx / ml * speed * amount * dt, -half, half) } else { x }
-    let nz: f32 = if ml > 0.001 { std.f32.clamp(z + mz / ml * speed * amount * dt, -half, half) } else { z }
+    let nx: f32 = std.f32.clamp(x + vx3 * dt, -half, half)
+    let nz: f32 = std.f32.clamp(z + vz3 * dt, -half, half)
 
     // Solid ground is the terrain, or the shallow seabed near shore.
     let ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 1.1)
-    let vy2: f32 = if jump && on_ground && !crouch { 5.4 } else { vy }
+    let vy2: f32 = if jump && on_ground && !crouch { 6.0 } else { vy }
     let ny: f32 = y + vy2 * dt
-    let vy3: f32 = vy2 - 15.0 * dt
-    let landed: bool = ny <= ground
+    let vy3: f32 = vy2 - 17.0 * dt
+    // Stick to downhill slopes while running instead of hopping into the air on every grade change.
+    let step_down: bool = !(ny <= ground) && on_ground && !jump && vy <= 0.0 && (y - ground) <= 0.50
+    let landed: bool = ny <= ground || step_down
     let final_y: f32 = if landed { ground } else { ny }
     let final_vy: f32 = if landed { 0.0 } else { vy3 }
     let grounded: bool = landed || (final_y <= ground + 0.03)
@@ -50,20 +78,19 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     state[3] = final_vy
     state[4] = if grounded { 1.0 } else { 0.0 }
     state[5] = if crouch { 1.0 } else { 0.0 }
-    state[6] = 0.0
-    state[7] = 0.0
+    state[6] = vx3
+    state[7] = vz3
     1u64
 }
 
 /// Sun elevation (deg) and azimuth (deg) driven by the time-of-day slider.
 pub fn sun_for(preset_id: i64, seed: u64, hour: f32, mut out: [f32]) -> u64 {
     let p = world.preset(preset_id, seed)
-    // Solar arc across the day slider (4h..21h): low dawn/dusk, high noon, azimuth sweeps east to west.
-    let day_t: f32 = std.f32.clamp((hour - 4.0) / 17.0, 0.0, 1.0)
-    let s: f32 = std.f32.sin(day_t * 3.14159265)
+    let t: f32 = std.f32.clamp((hour - 4.0) / 17.0, 0.0, 1.0)
+    let s: f32 = std.f32.sin(t * 3.14159265)
     let arc: f32 = s * s
     let elev: f32 = std.f32.clamp(2.0 + arc * (p.sun_elev * 0.7 + 58.0), 2.0, 78.0)
-    let azim: f32 = p.sun_azim + (day_t - 0.188) * 150.0
+    let azim: f32 = p.sun_azim + (t - 0.188) * 150.0
     out[0] = elev
     out[1] = azim
     2u64

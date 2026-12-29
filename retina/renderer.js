@@ -4398,7 +4398,8 @@ let aimTouch = false, aimMouse = false;
 let fireHeld = false;
 let jumpPulse = 0;
 let playerGrounded = true, playerMoving = false, playerSprinting = false;
-let crouchBlend = 0;
+let crouchBlend = 0, guardBlend = 0, landDip = 0, hurtShake = 0, attackKick = 0;
+let playerSpeed = 0, playerAnimPhase = 0;
 const moveJoy = { active: false, id: null, x: 0, y: 0, mag: 0 };
 const lookPointers = new Map();
 
@@ -4422,7 +4423,7 @@ function readMoveInput() {
   if (len > 1) { fwd /= len; strafe /= len; }
   return {
     fwd, strafe, mag: Math.min(1, len),
-    sprint: !!(keys.ShiftLeft || keys.ShiftRight) || (moveJoy.active && moveJoy.mag > 0.92 && !crouch),
+    sprint: !!(keys.ShiftLeft || keys.ShiftRight) || (moveJoy.active && moveJoy.mag > 0.92 && !crouch && !isGuarding()),
   };
 }
 function syncCrouchUI() {
@@ -4669,7 +4670,7 @@ canvas.addEventListener('pointerdown', (e) => {
     if (pointerLocked || e.button !== 0) return;
     lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: true });
   } else {
-    if (lookPointers.size >= 2) return;
+    if (lookPointers.size >= 1) return;
     lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: false });
   }
   try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
@@ -4885,6 +4886,10 @@ function resolveTppCamera(pivot, desired) {
 
 function updateCamera(dt) {
   const effView = effectiveView();
+  guardBlend += ((isGuarding() ? 1 : 0) - guardBlend) * Math.min(1, dt * 14);
+  landDip += (0 - landDip) * Math.min(1, dt * 9);
+  hurtShake *= Math.exp(-dt * 8);
+  attackKick *= Math.exp(-dt * 9);
   const baseFov = 58 * Math.PI / 180;
   let targetFov = baseFov;
   if (cam.mode === 'walk') {
@@ -4942,26 +4947,32 @@ function updateCamera(dt) {
       const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
       const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
       const eyeH = 1.70 - 0.58 * crouchBlend;
+      const sprintBob = playerSprinting ? 1.5 : 1.0;
       if (effView === 'tpp') {
-        // Shoulder camera: orbits the player, pulls in on aim and shortens against walls/terrain.
-        const aim = false;
-        const pivot = [rx, ry + eyeH * 0.93 + 0.02, rz];
-        // Narrow portrait screens need a little extra distance so the avatar doesn't fill the view.
+        // Shoulder camera: orbits the player, bobs with stride, shortens during a swing and on walls.
+        const bobY = Math.sin(viewBob * 1.15) * 0.016 * viewMove * sprintBob - landDip * 0.55;
+        const pivot = [rx, ry + eyeH * 0.93 + 0.02 + bobY, rz];
         const aspect = canvas.width / Math.max(1, canvas.height);
         const narrow = Math.min(1.35, Math.max(1, 0.95 / Math.max(0.45, aspect)));
-        const dist = (aim ? 2.15 : 3.55) * narrow;
-        const shoulder = (aim ? 0.70 : 0.56) * Math.min(1.15, narrow);
+        const dist = 3.55 * narrow - 0.10 * attackKick;
+        const shoulder = 0.56 * Math.min(1.15, narrow);
         const desired = [
           pivot[0] - fwd[0] * dist + right[0] * shoulder,
-          pivot[1] - fwd[1] * dist + 0.10,
+          pivot[1] - fwd[1] * dist + 0.10 - landDip * 0.35,
           pivot[2] - fwd[2] * dist + right[2] * shoulder,
         ];
         const cp = resolveTppCamera(pivot, desired);
         cam.pos[0] = cp[0]; cam.pos[1] = cp[1]; cam.pos[2] = cp[2];
       } else {
-        cam.pos = [rx, ry + eyeH, rz];
+        const bobY = Math.sin(viewBob * 1.15) * 0.024 * viewMove * sprintBob - landDip;
+        cam.pos = [rx, ry + eyeH + bobY, rz];
         const floor = Math.max(groundAt(cam.pos[0], cam.pos[2]), world.info[1] + 0.1) + Math.min(0.92, eyeH - 0.25);
         cam.pos[1] = Math.max(cam.pos[1], floor);
+      }
+      if (hurtShake > 0.001) {
+        const tShake = performance.now() * 0.04;
+        cam.pos[1] += Math.sin(tShake) * hurtShake * 0.045;
+        cam.pos[0] += Math.cos(tShake * 0.83) * hurtShake * 0.025;
       }
     } else { // fly
       const speed = move.sprint ? 75 : 22;
@@ -5701,7 +5712,7 @@ function render(time) {
       gl.uniform1f(progViewmodel.u.uMove, viewMove);
       gl.uniform1f(progViewmodel.u.uBob, viewBob);
       gl.uniform1f(progViewmodel.u.uSkin, selectedSkin);
-      gl.uniform1f(progViewmodel.u.uGuard, isGuarding() ? 1 : 0);
+      gl.uniform1f(progViewmodel.u.uGuard, guardBlend);
       gl.uniform1f(progViewmodel.u.uHoriz, Math.max(0.34, Math.min(1, (canvas.width / Math.max(1, canvas.height)) / 1.6)));
       gl.uniform1f(progViewmodel.u.uExposure, exposure * 0.9);
       gl.uniform3f(progViewmodel.u.uSunView, V3.dot(sunDir, right), V3.dot(sunDir, up), -V3.dot(sunDir, fwd));
@@ -5858,28 +5869,47 @@ function updateCharacters(dt) {
   const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
   const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
   // Third-person player avatar: Wardrobe skin → outfit + sword clips (combo, guard, locomotion).
-  if (inWalk && effView === 'tpp' && alive) {
+  if (inWalk && effView === 'tpp') {
     const look = playerLook();
     if (!playerInst) playerInst = new CharacterInstance(charPack, look.model);
     else playerInst.setModel(look.model);
     playerInst.colorway = look.colorway;
-    let clip = 'Sword_Idle', fade = 0.18, loop = true, speed = 1;
-    if (st[5] > 0.001) {
+    let clip = 'Sword_Idle', fade = 0.18, loop = true, speed = 1, hint = 0;
+    if (!alive) {
+      clip = 'Death01'; fade = 0.07; loop = false; speed = 1.0; hint = 0;
+    } else if (st[5] > 0.001) {
       const ci = Math.round(st[31]) % 3;
       clip = ci === 0 ? 'Sword_Regular_A' : ci === 1 ? 'Sword_Regular_B' : 'Sword_Regular_C';
-      fade = 0.04; loop = false; speed = ci === 2 ? 2.15 : 1.05;
-    } else if (isGuarding()) { clip = 'Sword_Block'; fade = 0.10; loop = true; speed = 1.0; }
-    else if (!playerGrounded) clip = 'Jump_Loop';
-    else if (crouch) clip = playerMoving ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop';
-    else if (playerMoving) clip = playerSprinting ? 'Sprint_Loop' : 'Jog_Fwd_Loop';
-    playerInst.update(dt, clip, { fade, loop, time: 0, speed });
+      fade = 0.04; loop = false; speed = ci === 0 ? 1.03 : ci === 1 ? 1.12 : 2.75; hint = 0;
+    } else if (isGuarding()) {
+      if (playerMoving) { clip = 'Jog_Fwd_Loop'; fade = 0.14; loop = true; speed = Math.max(0.35, Math.min(0.85, playerSpeed / 4.4)); hint = playerAnimPhase * 0.5; }
+      else { clip = 'Sword_Block'; fade = 0.10; loop = true; speed = 1.0; hint = 0; }
+    } else if (!playerGrounded) {
+      clip = 'Jump_Loop'; fade = 0.10; loop = true; speed = 1.0; hint = 0;
+    } else if (crouch) {
+      clip = playerMoving ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop';
+      speed = playerMoving ? Math.max(0.7, Math.min(1.4, playerSpeed / 1.7)) : 1.0;
+      hint = playerMoving ? playerAnimPhase * 0.55 : 0;
+    } else if (playerMoving) {
+      if (playerSprinting) {
+        clip = 'Sprint_Loop';
+        speed = Math.max(0.72, Math.min(1.45, playerSpeed / 6.0));
+      } else {
+        clip = 'Jog_Fwd_Loop';
+        speed = Math.max(0.62, Math.min(1.35, playerSpeed / 4.2));
+      }
+      hint = playerAnimPhase * 0.5;
+    } else {
+      clip = 'Sword_Idle'; hint = 0;
+    }
+    playerInst.update(dt, clip, { fade, loop, time: hint, speed });
     charJointData.set(playerInst.joints, row * CHAR_TEX_W * 4);
     if (!playerMat) playerMat = new Float32Array(16);
     charModelMatrix(playerMat, rx, ry, rz, Math.PI - cam.yaw, 1.0);
     charVisible.push({
       row, inst: playerInst, mat: playerMat, colorway: look.colorway,
       hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint, isPlayer: true,
-      weapon: true, hurt: st[4] > 0 ? Math.min(1, st[4] / 0.38) : 0,
+      weapon: true, hurt: alive && st[4] > 0 ? Math.min(1, st[4] / 0.38) : 0,
     });
     row++;
   }
@@ -5894,21 +5924,27 @@ function updateCharacters(dt) {
     }
     slot.inst.colorway = look.colorway;
     let clip = 'Idle_Loop', fade = 0.18, loop = true, speed = 1, hint = 0;
+    const eSpeed = [3.8, 3.0, 4.7][e.variant % 3];
     if (!e.alive) {
       // Death01 plays once and holds its final pose until the next wave resets the raider.
-      clip = 'Death01'; fade = 0.08; loop = false; speed = 1.15; hint = 0;
+      clip = 'Death01'; fade = 0.08; loop = false; speed = 1.0; hint = 0;
     } else if (e.ai === 4 || (e.hitKind === 1 && e.hitTimer > 0)) {
-      clip = 'Hit_Knockback'; fade = 0.05; loop = false; speed = 1.55; hint = 0;
+      clip = 'Hit_Knockback'; fade = 0.05; loop = false; speed = 1.5; hint = 0;
     } else if (e.hitTimer > 0) {
       clip = 'Hit_Chest'; fade = 0.04; loop = false; speed = 1.0; hint = 0;
     } else if (e.ai === 2) {
       clip = e.variant === 1 ? 'Sword_Regular_B' : 'Sword_Regular_A';
-      fade = 0.05; loop = false; speed = e.variant === 1 ? 0.92 : 1.10; hint = 0;
+      fade = 0.05; loop = false; speed = e.variant === 1 ? 1.0 : 0.86; hint = 0;
     } else if (e.ai === 3) {
       clip = 'Sword_Idle'; fade = 0.14; loop = true; speed = 1.0; hint = 0;
     } else if (e.moving) {
-      clip = e.ai === 1 ? (e.variant === 2 ? 'Sprint_Loop' : 'Jog_Fwd_Loop') : 'Walk_Loop';
-      fade = 0.18; loop = true; speed = 1.0;
+      if (e.ai === 1) {
+        clip = e.variant === 2 ? 'Sprint_Loop' : 'Jog_Fwd_Loop';
+        speed = Math.max(0.72, Math.min(1.35, eSpeed / (e.variant === 2 ? 5.0 : 3.6)));
+      } else {
+        clip = 'Walk_Loop'; speed = 0.9;
+      }
+      fade = 0.18; loop = true;
       hint = e.clock * (e.ai === 1 ? 1.0 : 0.5) + e.variant * 2.1;
     } else {
       clip = e.ai === 1 ? 'Sword_Idle' : 'Idle_Loop';
@@ -6291,6 +6327,7 @@ function tryAttack() {
     BigInt(scene.gameplay.enemyCount), playerCur[0], playerCur[2], cam.yaw));
   if (ev === 8) return;
   TUTORIAL_FLAGS.fire = true;
+  attackKick = Math.min(1.2, attackKick + (Math.round(gameState()[31]) === 2 ? 0.85 : 0.5));
   playSlash();
   if (ev & 1) {
     const en = gameEnemiesView();
@@ -6721,13 +6758,20 @@ function wireTouchControls() {
       const r = joy.getBoundingClientRect();
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
       let dx = e.clientX - cx, dy = e.clientY - cy;
-      const len = Math.hypot(dx, dy), max = r.width * 0.34;
+      const len = Math.hypot(dx, dy), max = r.width * 0.36;
       if (len > max) { dx *= max / len; dy *= max / len; }
       if (knob) knob.style.transform = `translate(${dx}px, ${dy}px)`;
-      moveJoy.x = dx / max; moveJoy.y = dy / max; moveJoy.mag = Math.min(1, len / max);
+      // Radial dead zone so tiny thumb rests do not drift the player; rescale the usable travel to 0..1.
+      const raw = Math.min(1, len / max);
+      const dead = 0.14;
+      const mag = raw <= dead ? 0 : Math.min(1, (raw - dead) / (1 - dead));
+      const dlen = Math.hypot(dx, dy);
+      moveJoy.x = dlen > 0.001 ? (dx / dlen) * mag : 0;
+      moveJoy.y = dlen > 0.001 ? (dy / dlen) * mag : 0;
+      moveJoy.mag = mag;
       moveJoy.active = true;
       joy.classList.add('active');
-      joy.classList.toggle('sprint', moveJoy.mag > 0.92 && !crouch);
+      joy.classList.toggle('sprint', moveJoy.mag > 0.92 && !crouch && !isGuarding());
     };
     const endJoy = (e) => {
       if (!moveJoy.active || (e && e.pointerId !== moveJoy.id)) return;
@@ -7211,7 +7255,8 @@ function stepSim(fixedDt) {
     inp[4] = cam.yaw;
     inp[5] = fixedDt;
     inp[6] = dead ? 0 : (crouch ? 1 : 0);
-    inp[7] = 0;
+    inp[7] = dead ? 0 : (isGuarding() ? 1 : 0);
+    const vyBeforeLand = pstate[3];
     jumpPulse = Math.max(0, jumpPulse - fixedDt);
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
     const st = f32view(playerPtr, 8);
@@ -7230,21 +7275,23 @@ function stepSim(fixedDt) {
     const moved = Math.hypot(st[0] - fromX, st[2] - fromZ);
     playerGrounded = st[4] > 0.5;
     playerMoving = !dead && moved > 0.0008;
-    playerSprinting = !dead && move.sprint && !crouch && playerMoving;
-    if (playerMoving) TUTORIAL_FLAGS.move = true;
+    playerSprinting = !dead && move.sprint && !crouch && !isGuarding() && playerMoving;
+    playerSpeed = dead ? 0 : moved / fixedDt;
+    if (playerMoving) { playerAnimPhase += moved; TUTORIAL_FLAGS.move = true; }
     if (playerSprinting) TUTORIAL_FLAGS.sprint = true;
     viewBob += moved * 2.6;
     viewMove += (((!dead && moved > 0.0012) ? 1 : 0) - viewMove) * Math.min(1, fixedDt * 10);
     if (!dead && st[4] > 0.5) {
       if (!wasGrounded) {
         footAccum = 0;
+        landDip = Math.min(0.16, 0.055 + Math.min(0.11, Math.abs(vyBeforeLand) * 0.014));
         audio?.playCue(CUE.LAND, { gain: 0.52, position: [st[0], st[1] + 1.2, st[2]] });
       }
       footAccum += moved;
-      const sprinting = move.sprint && !crouch;
-      if (footAccum > (sprinting ? 2.35 : 1.85)) {
+      const stride = crouch ? 1.35 : (playerSprinting ? 2.55 : 1.85);
+      if (footAccum > stride) {
         footAccum = 0;
-        playFootstep(st[0], st[1], st[2], sprinting);
+        playFootstep(st[0], st[1], st[2], playerSprinting);
       }
     }
     // Blood combat tick: raider AI/waves, player damage/death/respawn and guard state.
@@ -7253,6 +7300,7 @@ function stepSim(fixedDt) {
       gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2], cam.yaw, isGuarding() ? 1n : 0n));
     if ((gev & 1) && gst[0] < hpBeforeHit - 0.01) {
       spawnFloatCenter('-' + Math.max(1, Math.round(hpBeforeHit - gst[0])), 'hurt', 46, 40);
+      hurtShake = Math.min(1.2, hurtShake + 0.75);
     }
     if (gev & 4) {
       const r = pickWalkSpawn(world.sites[0], world.sites[1]);
@@ -7262,7 +7310,8 @@ function stepSim(fixedDt) {
       playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
       cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
       cam.pitch = -0.04;
-      footAccum = 0; viewBob = 0; viewMove = 0;
+      footAccum = 0; viewBob = 0; viewMove = 0; landDip = 0; hurtShake = 0; attackKick = 0;
+      playerSpeed = 0; playerAnimPhase = 0;
       crouch = false; aimTouch = false; syncCrouchUI(); syncAimUI();
       hideSubtitle();
       spawnFloatCenter('RESPAWNED', 'heal', 0, -20);

@@ -38,11 +38,33 @@ test "player walks, jumps and never sinks below the terrain" {
     cs[1u64] = world.height_at(p, 0.0, 0.0)
     cs[4u64] = 1.0
     ci[0u64] = 1.0; ci[4u64] = 0.0; ci[5u64] = 0.016; ci[6u64] = 1.0; ci[2u64] = 1.0
-    runtime.player_step(0i64, 42u64, mut cs, ci)
+    for _ in 0..90u64 { runtime.player_step(0i64, 42u64, mut cs, ci) }
     assert cs[5u64] == 1.0
-    assert std.f32.abs(cs[2u64] + 2.6 * 0.016) < 0.004
+    assert std.f32.abs(cs[6u64]) < 0.001 && std.f32.abs(cs[7u64] + 2.2) < 0.03
     assert cs[1u64] <= world.height_at(p, cs[0u64], cs[2u64]) + 0.06
     assert cs[3u64] <= 0.001
+}
+
+test "movement accelerates to jog, sprint and guard speeds with planar velocity" {
+    let p = world.preset(0i64, 42u64)
+    let s: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    let i: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    s[1u64] = world.height_at(p, 0.0, 0.0); s[4u64] = 1.0
+    i[0u64] = 1.0; i[4u64] = 0.0; i[5u64] = 1.0 / 60.0
+    for _ in 0..45u64 { runtime.player_step(0i64, 42u64, mut s, i) }
+    assert std.f32.abs(s[7u64] + 4.4) < 0.08
+    i[3u64] = 1.0
+    for _ in 0..45u64 { runtime.player_step(0i64, 42u64, mut s, i) }
+    assert std.f32.abs(s[7u64] + 7.2) < 0.12
+    i[3u64] = 0.0; i[7u64] = 1.0
+    for _ in 0..60u64 { runtime.player_step(0i64, 42u64, mut s, i) }
+    assert std.f32.abs(s[7u64] + 2.5) < 0.08
+    // Releasing input decelerates smoothly to a stop rather than snapping.
+    i[0u64] = 0.0; i[7u64] = 0.0
+    runtime.player_step(0i64, 42u64, mut s, i)
+    assert std.f32.abs(s[7u64]) > 1.6 && std.f32.abs(s[7u64]) < 2.0
+    for _ in 0..20u64 { runtime.player_step(0i64, 42u64, mut s, i) }
+    assert s[6u64] == 0.0 && s[7u64] == 0.0
 }
 
 test "boids fly above the terrain and stay deterministic" {

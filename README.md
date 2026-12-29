@@ -264,6 +264,12 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   procedural cast (one merged sculpted mesh with role masks, hierarchical rig, gait/wave/talk gestures, fabric/skin
   rim), which also stays for far-away villagers as the LOD proxy. Each has a contextual 48-line script across four
   bounty stages, timed subtitles and formant voice barks; villagers step back to a 2.6 m personal bubble.
+- **Movement & animation feel**: walk/jog 4.4 m/s, sprint 7.2 m/s, guard 2.5 m/s and crouch 2.2 m/s with smooth
+  Blood-owned acceleration/deceleration and downhill ground sticking (no slope hopping). Clip playback speed now
+  tracks real planar speed (jog/sprint/crouch), combo clips match their cooldowns (1.03×/1.12×/2.75×), enemy wind-ups
+  and death/hit clips are time-matched, and the third-person player has a full `Death01` corpse. Feel effects: stride
+  head bob (1P/3P), landing dip, attack lunge, hurt camera shake, smoothed Guard blend, surface footstep cadence and
+  a touch joystick radial dead zone with edge sprint and single-finger look.
 - **Combat only — hunt the raiders**: the game is now a pure melee hunt. Blood spawns 8 humanoid raiders around
   the village in escalating waves (`gameplay/gameplay.blood`): three archetypes (Raider, Brute, Skirmisher) with
   chase/flank AI, telegraphed sword wind-ups, hit reactions, stagger interruption and a full `Death01` kill pose.
@@ -294,7 +300,7 @@ Every world is seeded — press **New world** in the HUD for a fresh island, set
   click-drag fallback), **LMB fire** (hold to auto-swing), **RMB aim/ADS**, `Space` jump, `Shift` sprint, `C` crouch,
   `F`/`E` interact, `R` use item, `1`–`3`/`Q`/wheel slots. On touch devices a **floating joystick** (push to edge to
   sprint), **drag-to-look** and circular **Fire / Jump / Crouch / Aim / Use / Item / 3P** buttons appear above the
-  bottom bar. Blood owns crouch (2.6 m/s, no crouch-jump; jumping stands up), analog stick scaling and sprint speed;
+  bottom bar. Blood owns crouch (2.2 m/s, no crouch-jump; jumping stands up), analog stick scaling and sprint speed;
   `?touch=1`/`?touch=0` force the touch UI on or off. Camera colliders now carry absolute world heights, fixing fly/TPP
   wall clipping. Desktop LMB fire also works without pointer lock, `Esc` releases the mouse and opens the pause menu,
   Space is edge-triggered (no bunny-hop), arrow keys move, wheel works unlocked, and keys are ignored while a slider
