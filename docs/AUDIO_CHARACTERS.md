@@ -199,6 +199,43 @@ Pre-rendered sprite sheets or canvas-painted characters (animated billboard plan
 stylised talk-heads, but clash with the 3D PBR world and lack real turning/occlusion. Keep as a fallback/LOD, not the main
 path.
 
+### External character sourcing audit — Sketchfab PUBG collection (Dec 2026)
+
+Checked [`arhamtaqi79/collections/pubg-39ad153c830f47dd92e4f4294c4b7c21`](https://sketchfab.com/arhamtaqi79/collections/pubg-39ad153c830f47dd92e4f4294c4b7c21)
+via the public Sketchfab API (snapshot: 20 models, 55 subscribers).
+
+| Check | Result |
+|---|---|
+| Contents | PUBG Mobile cosmetic suits (Blood Raven X, Ocean Archlord X, Pharaoh X, Mummy Character, Pro League), UAZ/crate/airdrop models, a house/bridge, logo/box and fan animation clips |
+| Licences shown | 19 uploader-set **CC BY**, 1 non-downloadable (Sketchfab Standard). Several descriptions call them PUBG packs; Ocean Archlord explicitly says *“THIS IS A COPYRIGHTED PACK. USE IT FOR YOUR PERSONAL USE.”* |
+| Geometry | 143 to **1,385,436 faces** (median 20,305); suits are 20k–45k faces; Pro League is a 1.38M-face statue |
+| Animation | Only 4 of 20 models report any animation; the character suits are static showcase meshes, not game-ready walk/talk rigs |
+| Verdict | **Do not import, bundle or reference as source geometry.** Uploaders cannot re-licence Krafton/PUBG intellectual property; the CC-BY label only covers their own upload, not the underlying game designs, logos or characters. Also poor technical fit: exotic mobile-game armor, A/T-pose static meshes, heavy textures and polycounts. |
+
+**Legally usable alternatives (verified Dec 2026):**
+
+| Source | Licence | Model / format | Fit for Vespera |
+|---|---|---|---|
+| [Quaternius — Universal Base Characters](https://quaternius.com/packs/universalbasecharacters.html) + [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html) | **CC0** per pack pages (free portion; check bundled licence) | 6 rigged humanoids, 20 hairstyles, 26 models; 120+ humanoid animations; FBX/OBJ/glTF/GLB/Blend | Best legal first pack: zero attribution, standard glTF, plenty of animations. Stylised low-poly, not photoreal. |
+| [DanlyVostok — Military tactical suit (LowPolyGameReady)](https://sketchfab.com/3d-models/military-tactical-suit-lowpolygameready-ef698ce36b1545a78ce592dd3db4c7ed) / [Game Ready low poly character tactical](https://sketchfab.com/3d-models/game-ready-low-poly-character-tactical-342501b0c84843a3a418319c31ea26fa) / [Jumpsuit Striker14](https://sketchfab.com/3d-models/jumpsuit-low-poly-game-ready-striker14-da288adbddf949aa85962968732f0999) | **CC BY** (attribution) | 12.5k–31.8k faces, rigged, animated, game-ready | Best tested CC-BY tactical/guard look; needs an attribution note in `docs/ASSETS.md`. Modern not medieval. |
+| [DM-913 — Armored Guard Knight Rig](https://sketchfab.com/3d-models/armored-guard-knight-rig-b7bba7eddb13470b88eb8b24531cb6b3) | **CC BY** | 25.5k faces, rigged, 1 animation | Fits a fantasy village guard/captain; heavy armour silhouette, may need 1K texture downscale. |
+| [Ferocious Industries — PBR Shadowkin Mage (Rigged)](https://sketchfab.com/3d-models/pbr-shadowkin-mage-rigged-7aab96637055455297d158584b1602cd) | **CC BY** | 16k faces, humanoid rig, 2 animations, 3–4K PBR maps | Good rigged dark-mage/elder variant; downscale textures to 1K/512 for the web budget. |
+| [ardhanaputra — Cool Man](https://sketchfab.com/3d-models/cool-man-ad14b71697dd4ea7836c1f06c75e5f72) | **CC BY** | 16.7k faces, rigged, 6 animations, stylised | Usable stylised townsfolk/merchant; not photoreal. |
+| Blender Studio open-movie characters | CC BY 4.0 (per production) | High-fidelity rigs, 100k+ faces, Blend | Reference/offline only unless decimated heavily; too heavy for 60 fps directly. |
+| Adobe Mixamo | Adobe terms / account required | Rigged humanoids + large animation library | Useful as an **authoring tool**; do not commit raw Mixamo files or rely on them at runtime. |
+
+Avoid models whose description says “inspired by” a film/game character or resembles a real person (personality/IP rights),
+and anything ripped from a commercial game. Always verify the licence on the model page/API, save the licence file with
+any downloaded pack, and record title, author, URL and modifications in `docs/ASSETS.md`.
+
+**If we adopt an external pack, the missing engineering piece is a glTF 2.0 skinning loader** (parse `.glb` JSON/BIN,
+accessors/bufferViews, joints + inverse bind matrices, vertex weights/joints, animation channels; skin in the vertex
+shader for both colour and depth/contact-shadow buckets; 1K/512 textures; ≤ 4 MB compressed; LOD/billboard beyond 60–80 m;
+`?nomodels=1` falls back to the current procedural cast). Keep the procedural cast as the default/offline/`?notex=1` path
+because it is original, zero-file, 70k tris total and already animated with Blood-driven gestures. For “PUBG/Free Fire-style”
+flair, the safer route is to keep creating original flashy Wardrobe and role costumes with the techniques already in
+place: strong silhouettes, layered materials, emissive rune inlays, contrast palettes and animation flourishes.
+
 ### Character-related extras
 
 - **First-person presence:** gloved hand + wooden club/sickle view-model bobbing with steps, swing arc synced to the
