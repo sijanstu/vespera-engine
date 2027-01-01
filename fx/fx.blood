@@ -5,12 +5,14 @@ namespace fx
 /// The renderer only uploads this flat buffer as two instanced prop buckets.
 ///
 /// Slot words (`FX_WORDS` = 10):
-///   0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz, 6 age, 7 life, 8 size, 9 kind (0 droplet, 1 stain).
+///   0 x, 1 y, 2 z, 3 vx, 4 vy, 5 vz, 6 age, 7 life, 8 size, 9 kind (0 droplet, 1 stain, 2 spark, 3 dust).
 /// A slot with `life <= 0` is free.
 pub const FX_WORDS: u64 = 10u64;
 pub const FX_MAX: u64 = 160u64;
 pub const KIND_DROPLET: f32 = 0.0;
 pub const KIND_STAIN: f32 = 1.0;
+pub const KIND_SPARK: f32 = 2.0;
+pub const KIND_DUST: f32 = 3.0;
 pub const GRAVITY: f32 = 9.8;
 pub const STAIN_LIFE: f32 = 11.0;
 
@@ -44,11 +46,73 @@ fn seed_for(seed: u64, x: f32, z: f32, salt: u64) -> u64 {
     seed ^ (0x9e3779b97f4a7c15u64.wrapping_mul(salt + 1u64)) ^ (qx << 17u64) ^ (qz << 33u64)
 }
 
+fn sparks(seed: u64, mut fx: [f32], cap: u64, x: f32, y: f32, z: f32, dx: f32, dz: f32, power: f32) -> u64 {
+    let rng = math.Rng.new(seed_for(seed, x, z, 0x57ee1u64))
+    let pw: f32 = std.f32.clamp(power, 0.5, 2.0)
+    let count: u64 = (12.0 * pw).to_u64()
+    let len: f32 = std.f32.max(std.f32.hypot(dx, dz), 0.001)
+    let ax: f32 = dx / len
+    let az: f32 = dz / len
+    let cursor: u64 = (rand01(mut rng) * cap.to_f32()).to_u64() % cap
+    let spawned: u64 = 0u64
+    for _ in 0..count {
+        let slot: u64 = find_free(fx, cap, cursor)
+        if slot >= cap { break }
+        let b: u64 = slot * FX_WORDS
+        let speed: f32 = (2.2 + rand01(mut rng) * 4.6) * pw
+        let side: f32 = (rand01(mut rng) - 0.5) * 2.2
+        fx[b] = x
+        fx[b + 1u64] = y
+        fx[b + 2u64] = z
+        fx[b + 3u64] = (ax - az * side) * speed * 0.7
+        fx[b + 4u64] = (rand01(mut rng) - 0.25) * speed
+        fx[b + 5u64] = (az + ax * side) * speed * 0.7
+        fx[b + 6u64] = 0.0
+        fx[b + 7u64] = 0.16 + rand01(mut rng) * 0.26
+        fx[b + 8u64] = 0.010 + rand01(mut rng) * 0.012
+        fx[b + 9u64] = KIND_SPARK
+        spawned = spawned + 1u64
+        cursor = slot + 1u64
+    }
+    spawned
+}
+
+fn dust(seed: u64, mut fx: [f32], cap: u64, x: f32, y: f32, z: f32, dx: f32, dz: f32, power: f32) -> u64 {
+    let rng = math.Rng.new(seed_for(seed, x, z, 0xd057u64))
+    let pw: f32 = std.f32.clamp(power, 0.4, 2.0)
+    let count: u64 = 2u64 + (4.0 * pw).to_u64()
+    let turn: f32 = rand01(mut rng) * 6.2831853
+    let cursor: u64 = (rand01(mut rng) * cap.to_f32()).to_u64() % cap
+    let spawned: u64 = 0u64
+    for i in 0..count {
+        let slot: u64 = find_free(fx, cap, cursor)
+        if slot >= cap { break }
+        let b: u64 = slot * FX_WORDS
+        let ang: f32 = turn + 6.2831853 * (i.to_f32() + rand01(mut rng) * 0.6) / count.to_f32()
+        let speed: f32 = (0.5 + rand01(mut rng) * 0.8) * pw
+        fx[b] = x + std.f32.cos(ang) * 0.16
+        fx[b + 1u64] = y + 0.10
+        fx[b + 2u64] = z + std.f32.sin(ang) * 0.16
+        fx[b + 3u64] = std.f32.cos(ang) * speed + dx * 0.15
+        fx[b + 4u64] = (0.25 + rand01(mut rng) * 0.45) * pw
+        fx[b + 5u64] = std.f32.sin(ang) * speed + dz * 0.15
+        fx[b + 6u64] = 0.0
+        fx[b + 7u64] = 0.50 + rand01(mut rng) * 0.45
+        fx[b + 8u64] = (0.13 + rand01(mut rng) * 0.11) * (0.6 + 0.4 * pw)
+        fx[b + 9u64] = KIND_DUST
+        spawned = spawned + 1u64
+        cursor = slot + 1u64
+    }
+    spawned
+}
+
 /// Launch a splatter burst at (x, y, z) in direction (dx, dz). `kind` 0 = sword hit,
-/// 1 = kill / cleanse. Returns the number of droplets launched (capacity permitting).
+/// 1 = kill / cleanse, 2 = steel sparks, 3 = ground dust. Returns the number of particles launched (capacity permitting).
 pub fn burst(preset_id: i64, seed: u64, mut fx: [f32], x: f32, y: f32, z: f32, dx: f32, dz: f32, kind: u64, power: f32) -> u64 {
     let cap: u64 = std.num.min(fx.len() / FX_WORDS, FX_MAX)
     if cap == 0u64 { return 0u64 }
+    if kind == 2u64 { return sparks(seed, mut fx, cap, x, y, z, dx, dz, power) }
+    if kind == 3u64 { return dust(seed, mut fx, cap, x, y, z, dx, dz, power) }
     let p = world.preset(preset_id, seed)
     let kill: bool = kind == 1u64
     let count: u64 = if kill { 20u64 } else { 8u64 }
@@ -164,6 +228,33 @@ pub fn step(preset_id: i64, seed: u64, mut fx: [f32], dt_in: f32) -> u64 {
                 fx[b + 4u64] = vy
                 fx[b + 5u64] = vz * 0.992
             }
+        } else if fx[b + 9u64] > 2.5 {
+            // Dust loses its push almost at once, then hangs and spreads.
+            let drag: f32 = 1.0 - 3.4 * dt
+            fx[b] = fx[b] + fx[b + 3u64] * dt
+            fx[b + 1u64] = fx[b + 1u64] + fx[b + 4u64] * dt
+            fx[b + 2u64] = fx[b + 2u64] + fx[b + 5u64] * dt
+            fx[b + 3u64] = fx[b + 3u64] * drag
+            fx[b + 4u64] = fx[b + 4u64] * drag
+            fx[b + 5u64] = fx[b + 5u64] * drag
+            fx[b + 8u64] = fx[b + 8u64] + 0.42 * dt
+        } else if fx[b + 9u64] > 1.5 {
+            let vy: f32 = fx[b + 4u64] - GRAVITY * dt
+            let nx: f32 = fx[b] + fx[b + 3u64] * dt
+            let ny: f32 = fx[b + 1u64] + vy * dt
+            let nz: f32 = fx[b + 2u64] + fx[b + 5u64] * dt
+            let floor: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level) + 0.02
+            if ny < floor {
+                // Skip once off the ground with most of the energy gone.
+                ny = floor
+                vy = std.f32.abs(vy) * 0.35
+                fx[b + 3u64] = fx[b + 3u64] * 0.5
+                fx[b + 5u64] = fx[b + 5u64] * 0.5
+            }
+            fx[b] = nx
+            fx[b + 1u64] = ny
+            fx[b + 2u64] = nz
+            fx[b + 4u64] = vy
         }
         live = live + 1u64
     }
@@ -171,7 +262,7 @@ pub fn step(preset_id: i64, seed: u64, mut fx: [f32], dt_in: f32) -> u64 {
 }
 
 /// Packed sprite = (x, y, z, size, fade, kind). Fade is 1 for droplets/stains except the last 12%
-/// of a stain's life, where it shrinks out. Used by the renderer's instance uploader.
+/// of a stain's life, where it shrinks out; sparks and dust fade across their whole life. Used by the renderer's instance uploader.
 pub fn pack(fx: [f32], max_slots: u64, mut out: [f32]) -> u64 {
     let cap: u64 = std.num.min(max_slots, FX_MAX)
     let n: u64 = 0u64
@@ -182,7 +273,8 @@ pub fn pack(fx: [f32], max_slots: u64, mut out: [f32]) -> u64 {
         if out.len() < (n + 1u64) * 6u64 { break }
         let age: f32 = fx[b + 6u64]
         let rem: f32 = (life - age) / life
-        let fade: f32 = if fx[b + 9u64] > 0.5 { std.f32.min(1.0, rem * 8.0) } else { 1.0 }
+        let kind: f32 = fx[b + 9u64]
+        let fade: f32 = if kind > 1.5 { rem } else if kind > 0.5 { std.f32.min(1.0, rem * 8.0) } else { 1.0 }
         let o: u64 = n * 6u64
         out[o] = fx[b]
         out[o + 1u64] = fx[b + 1u64]
