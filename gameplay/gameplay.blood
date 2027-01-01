@@ -8,7 +8,8 @@ namespace gameplay
 ///  0 hp, 1 max_hp, 2 unused, 3 attack_cd, 4 hurt_flash, 5 swing_timer, 6 alive, 7 respawn_timer,
 ///  8 wave_kills, 9 wave_size, 10 total_kills, 11 wave (0-based), 12 enemies_alive,
 ///  13 next_wave_timer, 14 score, 15 combo_next (0..2), 16 combo_timer, 17 guarding,
-///  18 elapsed_s, 19..21 reserved, 22 event seq, 23..30 eight-slot sound event ring,
+///  18 elapsed_s, 19 swing_serial (increments on every sword swing), 20..21 reserved,
+///  22 event seq, 23..30 eight-slot sound event ring,
 ///  31 last_combo (clip/damage used by the most recent swing).
 ///
 /// Enemy words (`ENEMY_WORDS` = 24):
@@ -16,7 +17,7 @@ namespace gameplay
 ///  10 dead_timer, 11 variant (0 Raider, 1 Brute, 2 Skirmisher), 12 ai_state
 ///  (0 patrol, 1 chase, 2 windup/attack, 3 recover, 4 stagger), 13 state_timer,
 ///  14 home_x, 15 home_z, 16 strafe_sign, 17 attack_hit_done, 18 hit_kind (0 light, 1 heavy),
-///  19 moving, 20..23 reserved.
+///  19 moving, 20 aggro_delay (seconds before a freshly spawned raider engages), 21..22 velocity x/z, 23 reserved.
 pub const STATE_WORDS: u64 = 32u64
 pub const ENEMY_WORDS: u64 = 24u64
 pub const MAX_ENEMIES: u64 = 8u64
@@ -25,11 +26,21 @@ pub const ATTACK_REACH: f32 = 2.9
 pub const ATTACK_CONE: f32 = 0.05
 pub const COMBO_WINDOW: f32 = 1.10
 pub const SWING_SECONDS: f32 = 0.34
+/// How quickly a raider reaches the velocity it wants, per second.
+pub const ACCEL: f32 = 9.0
+/// Shortest pause between one raider's strikes, in seconds.
+pub const STRIKE_REST: f32 = 4.5
 pub const WAVE_DELAY: f32 = 4.0
 pub const RESPAWN_SECONDS: f32 = 3.0
 pub const AGGRO_RADIUS: f32 = 8.5
 pub const LOSE_RADIUS: f32 = 30.0
 pub const WINDUP_HIT_AT: f32 = 0.24
+/// Only this many raiders may chase and strike at once; the rest hold the plaza until a slot frees.
+pub const MAX_ENGAGED: u64 = 3u64
+/// Seconds before the first raider of the first wave engages, so a new player can find the controls.
+pub const OPENING_GRACE: f32 = 4.0
+/// Seconds raiders hold back after the player respawns among them.
+pub const RESPAWN_GRACE: f32 = 3.0
 
 @derive(Copy)
 pub struct Spot { pub x: f32, pub y: f32, pub z: f32 }
@@ -110,9 +121,10 @@ fn place_enemy(p: world.Preset, i: u64, wave: u64, px: f32, pz: f32, mut out: [f
     // raiders are in view from the first frame instead of hidden behind houses around the map.
     let base_ang: f32 = std.f32.atan2(pz - site_pos.z, px - site_pos.x) + wf * 0.37
     let last: f32 = if n > 1u64 { (n - 1u64).to_f32() } else { 1.0 }
-    let off: f32 = -0.92 + i.to_f32() * (1.84 / last)
+    // A wide arc inside the clear plaza ring keeps raiders out of the well, houses and each other.
+    let off: f32 = -1.12 + i.to_f32() * (2.24 / last)
     let ang: f32 = base_ang + off + (wf * 0.19)
-    let rad: f32 = 2.55 + (i % 3u64).to_f32() * 0.42 + ((i + wave) % 2u64).to_f32() * 0.25
+    let rad: f32 = 3.05 + (i % 3u64).to_f32() * 0.24 + ((i + wave) % 2u64).to_f32() * 0.16
     let sp: Spot = ring_spot(p, site, ang, rad)
     let variant: u64 = i % 3u64
     let mhp: f32 = variant_hp(variant, wave)
@@ -136,7 +148,8 @@ fn place_enemy(p: world.Preset, i: u64, wave: u64, px: f32, pz: f32, mut out: [f
     out[b + 17u64] = 0.0
     out[b + 18u64] = 0.0
     out[b + 19u64] = 0.0
-    out[b + 20u64] = 0.0
+    let grace: f32 = if wave == 0u64 { OPENING_GRACE } else { 1.1 + wf * 0.3 }
+    out[b + 20u64] = grace + i.to_f32() * 0.38
     out[b + 21u64] = 0.0
     out[b + 22u64] = 0.0
     out[b + 23u64] = 0.0
@@ -174,6 +187,7 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
     let cd: f32 = if combo == 0u64 { 0.42 } else if combo == 1u64 { 0.48 } else { 0.72 }
     state[3u64] = cd
     state[5u64] = SWING_SECONDS
+    state[19u64] = state[19u64] + 1.0
     state[31u64] = combo.to_f32()
     state[15u64] = ((combo + 1u64) % 3u64).to_f32()
     state[16u64] = COMBO_WINDOW
@@ -199,6 +213,8 @@ pub fn attack(mut state: [f32], mut enemies: [f32], n: u64, px: f32, pz: f32, ya
                     enemies[base + 17u64] = 0.0
                     enemies[base + 8u64] = std.f32.max(enemies[base + 8u64], 0.45)
                     let kb: f32 = if combo == 2u64 { 0.95 } else { 0.38 }
+                    enemies[base + 21u64] = 0.0
+                    enemies[base + 22u64] = 0.0
                     if d > 0.05 {
                         enemies[base] = enemies[base] + dx / d * kb
                         enemies[base + 2u64] = enemies[base + 2u64] + dz / d * kb
@@ -249,6 +265,9 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             state[0u64] = state[1u64]
             state[7u64] = 0.0
             state[4u64] = 0.0
+            for i in 0..n {
+                enemies[i * ENEMY_WORDS + 20u64] = RESPAWN_GRACE + i.to_f32() * 0.38
+            }
             ev = ev | 4i64
             emit(mut state, audio.CUE_RESPAWN)
         }
@@ -277,6 +296,16 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
     let wave: u64 = state[11u64].to_u64()
     let player_alive: bool = state[6u64] > 0.5
 
+    // Count raiders already in the fight (chasing, winding up, recovering or staggered).
+    let engaged: u64 = 0u64
+    for i in 0..n {
+        let b0: u64 = i * ENEMY_WORDS
+        if enemies[b0 + 6u64] > 0.5 {
+            let ai0: u64 = (enemies[b0 + 12u64] + 0.5).to_u64() % 8u64
+            if ai0 >= 1u64 && ai0 <= 4u64 { engaged = engaged + 1u64 }
+        }
+    }
+
     for i in 0..n {
         let base: u64 = i * ENEMY_WORDS
         if enemies[base + 6u64] < 0.5 {
@@ -287,6 +316,7 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             enemies[base + 8u64] = std.f32.max(enemies[base + 8u64] - dt, 0.0)
             enemies[base + 9u64] = enemies[base + 9u64] + dt
             enemies[base + 13u64] = std.f32.max(enemies[base + 13u64] - dt, 0.0)
+            enemies[base + 20u64] = std.f32.max(enemies[base + 20u64] - dt, 0.0)
             let ex: f32 = enemies[base]
             let ez: f32 = enemies[base + 2u64]
             let variant: u64 = (enemies[base + 11u64] + 0.5).to_u64() % 3u64
@@ -296,8 +326,9 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             let dx: f32 = px - ex
             let dz: f32 = pz - ez
             let dist: f32 = std.f32.hypot(dx, dz)
-            let tx: f32 = ex
-            let tz: f32 = ez
+            // Behaviours ask for a velocity; the body accelerates toward it, so raiders never start or stop dead.
+            let wish_x: f32 = 0.0
+            let wish_z: f32 = 0.0
             let want_yaw: f32 = enemies[base + 3u64]
             let reach: f32 = variant_reach(variant)
             let speed: f32 = variant_speed(variant)
@@ -346,7 +377,7 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                 if st_timer <= 0.0 {
                     ai = 3u64
                     st_timer = 0.42 + variant.to_f32() * 0.08
-                    enemies[base + 8u64] = 1.05 + variant.to_f32() * 0.16 + (i % 3u64).to_f32() * 0.12
+                    enemies[base + 8u64] = STRIKE_REST + variant.to_f32() * 0.16 + (i % 3u64).to_f32() * 0.45
                     hit_done = 0.0
                 }
             } else if ai == 3u64 {
@@ -354,28 +385,31 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                 if player_alive && dist > 0.05 { want_yaw = yaw_to(dx, dz) }
                 if st_timer <= 0.0 { ai = 1u64 }
             } else if ai == 0u64 {
-                // Patrol around the home ring until the player comes near.
-                if player_alive && (dist < AGGRO_RADIUS || enemies[base + 7u64] > 0.0) {
+                // Patrol around the home ring until the player comes near and a fight slot is free.
+                if player_alive && ((enemies[base + 20u64] <= 0.0 && dist < AGGRO_RADIUS) || enemies[base + 7u64] > 0.0) && engaged < MAX_ENGAGED {
                     ai = 1u64
+                    engaged = engaged + 1u64
                 } else {
-                    let wob: f32 = enemies[base + 9u64] * 0.32 + i.to_f32() * 1.7
+                    // The home point lingers and moves on, so patrols stroll, pause and stroll again.
+                    let lap: f32 = enemies[base + 9u64] * 0.32 + i.to_f32() * 1.7
+                    let wob: f32 = lap + 0.75 * std.f32.sin(lap * 1.7)
                     let hx: f32 = enemies[base + 14u64] + std.f32.cos(wob) * 2.1
                     let hz: f32 = enemies[base + 15u64] + std.f32.sin(wob * 0.8) * 2.1
                     let mdx: f32 = hx - ex
                     let mdz: f32 = hz - ez
                     let md: f32 = std.f32.hypot(mdx, mdz)
-                    if md > 0.35 {
-                        tx = ex + mdx / md * 1.05 * dt
-                        tz = ez + mdz / md * 1.05 * dt
-                        want_yaw = yaw_to(mdx, mdz)
-                    } else if dist > 0.05 {
-                        want_yaw = yaw_to(dx, dz)
+                    if md > 0.001 {
+                        let pace: f32 = std.f32.min(md * 1.3, 1.05)
+                        wish_x = mdx / md * pace
+                        wish_z = mdz / md * pace
+                        if pace > 0.35 { want_yaw = yaw_to(mdx, mdz) }
                     }
                 }
             } else {
                 // Chase, flank and strike.
                 if !player_alive || dist > LOSE_RADIUS {
                     ai = 0u64
+                    if engaged > 0u64 { engaged = engaged - 1u64 }
                 } else {
                     if dist > 0.05 { want_yaw = yaw_to(dx, dz) }
                     let inv: f32 = 1.0 / std.f32.max(dist, 0.001)
@@ -392,20 +426,15 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
                         st_timer = 0.48 + variant.to_f32() * 0.05
                         hit_done = 0.0
                         emit(mut state, audio.CUE_SLIME_BITE)
-                    } else if dist > reach + 0.35 {
-                        tx = ex + dx * inv * speed * dt
-                        tz = ez + dz * inv * speed * dt
-                    } else if dist < 1.5 {
-                        tx = ex - dx * inv * 1.8 * dt
-                        tz = ez - dz * inv * 1.8 * dt
                     } else {
-                        let side: f32 = enemies[base + 16u64]
-                        tx = ex - dz * inv * side * 1.25 * dt
-                        tz = ez + dx * inv * side * 1.25 * dt
-                        if dist > 3.0 {
-                            tx = tx + dx * inv * 1.2 * dt
-                            tz = tz + dz * inv * 1.2 * dt
-                        }
+                        // Hold a ring just outside reach and circle on it; step in once a strike is available.
+                        let ready: bool = enemies[base + 8u64] <= 0.15 && attackers < 2u64
+                        let ring: f32 = if ready { reach - 0.25 } else { reach + 0.30 }
+                        let gap: f32 = dist - ring
+                        let toward: f32 = clampf(gap * 4.0, -1.8, speed)
+                        let around: f32 = enemies[base + 16u64] * 1.25 * (1.0 - clampf(std.f32.abs(gap), 0.0, 1.0))
+                        wish_x = dx * inv * toward - dz * inv * around
+                        wish_z = dz * inv * toward + dx * inv * around
                     }
                 }
             }
@@ -413,17 +442,24 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             // Soft separation so raiders fan out instead of stacking into one body.
             for j in 0..n {
                 if j != i && enemies[j * ENEMY_WORDS + 6u64] > 0.5 {
-                    let ox: f32 = tx - enemies[j * ENEMY_WORDS]
-                    let oz: f32 = tz - enemies[j * ENEMY_WORDS + 2u64]
+                    let ox: f32 = ex - enemies[j * ENEMY_WORDS]
+                    let oz: f32 = ez - enemies[j * ENEMY_WORDS + 2u64]
                     let od2: f32 = ox * ox + oz * oz
                     if od2 > 0.0001 && od2 < 2.56 {
                         let od: f32 = std.f32.sqrt(od2)
-                        let push: f32 = (1.6 - od) * 0.5
-                        tx = tx + ox / od * push
-                        tz = tz + oz / od * push
+                        let push: f32 = (1.6 - od) * 2.6
+                        wish_x = wish_x + ox / od * push
+                        wish_z = wish_z + oz / od * push
                     }
                 }
             }
+            let grip: f32 = std.f32.min(1.0, ACCEL * dt)
+            let vx: f32 = enemies[base + 21u64] + (wish_x - enemies[base + 21u64]) * grip
+            let vz: f32 = enemies[base + 22u64] + (wish_z - enemies[base + 22u64]) * grip
+            enemies[base + 21u64] = vx
+            enemies[base + 22u64] = vz
+            let tx: f32 = ex + vx * dt
+            let tz: f32 = ez + vz * dt
             if player_alive && dist < 0.80 && dist > 0.001 {
                 let push: f32 = 0.80 - dist
                 tx = tx - dx / dist * push
@@ -436,7 +472,7 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             if moved > 0.00005 {
                 enemies[base] = tx
                 enemies[base + 2u64] = tz
-                let g: f32 = std.f32.max(world.height_at(p, tx, tz), p.water_level + 0.05)
+                let g: f32 = std.f32.max(world.height_at(p, tx, tz), p.water_level - 0.40)
                 enemies[base + 1u64] = g
                 enemies[base + 19u64] = 1.0
             } else {
@@ -446,13 +482,13 @@ pub fn step(preset_id: i64, seed: u64, mut state: [f32], mut enemies: [f32], n: 
             let cur_yaw: f32 = enemies[base + 3u64]
             let diff: f32 = std.f32.atan2(std.f32.sin(want_yaw - cur_yaw), std.f32.cos(want_yaw - cur_yaw))
             let rate: f32 = if ai == 2u64 { 8.0 } else if ai == 1u64 { 6.5 } else { 3.6 }
-            enemies[base + 3u64] = cur_yaw + clampf(diff, -rate * dt, rate * dt)
+            enemies[base + 3u64] = cur_yaw + clampf(diff * std.f32.min(1.0, 11.0 * dt), -rate * dt, rate * dt)
             enemies[base + 12u64] = ai.to_f32()
             enemies[base + 13u64] = st_timer
             enemies[base + 17u64] = hit_done
             // Idle enemies that never moved still track ground height.
             if moved <= 0.00005 {
-                enemies[base + 1u64] = std.f32.max(world.height_at(p, ex, ez), p.water_level + 0.05)
+                enemies[base + 1u64] = std.f32.max(world.height_at(p, ex, ez), p.water_level - 0.40)
             }
         }
     }

@@ -67,6 +67,23 @@ test "movement accelerates to jog, sprint and guard speeds with planar velocity"
     assert s[6u64] == 0.0 && s[7u64] == 0.0
 }
 
+test "steep uphill faces block a grounded walker instead of letting them scale cliffs" {
+    let p = world.preset(0i64, 42u64)
+    let s: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    let i: Vec<f32> = Vec.filled<f32>(8u64, 0.0)
+    // Steep slope on the north-west shoulder of the Alpine map (rises ~1.8 m per metre toward -z).
+    s[0u64] = -114.0; s[2u64] = -20.0
+    s[1u64] = world.height_at(p, -114.0, -20.0); s[4u64] = 1.0
+    let y0: f32 = s[1u64]
+    i[0u64] = 1.0; i[4u64] = 0.0; i[5u64] = 1.0 / 60.0
+    for _ in 0..90u64 { runtime.player_step(0i64, 42u64, mut s, i) }
+    // It may creep onto the low apron, but it must not climb the steep face or tunnel along z.
+    assert s[1u64] - y0 < 0.35
+    assert s[2u64] > -21.2
+    let g0: f32 = world.height_at(p, s[0u64], s[2u64])
+    assert s[1u64] <= g0 + 0.06
+}
+
 test "boids fly above the terrain and stay deterministic" {
     let n: u64 = 24u64
     let a: Vec<f32> = Vec.filled<f32>(n * 8u64, 0.0)

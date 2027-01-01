@@ -59,9 +59,37 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     let half: f32 = p.size * 0.5 - 6.0
     let nx: f32 = std.f32.clamp(x + vx3 * dt, -half, half)
     let nz: f32 = std.f32.clamp(z + vz3 * dt, -half, half)
+    let mvx: f32 = vx3
+    let mvz: f32 = vz3
 
-    // Solid ground is the terrain, or the shallow seabed near shore.
-    let ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 1.1)
+    // Climb limit: while grounded, refuse faces steeper than ~51 degrees and slide along the
+    // contour on the remaining axis instead of scaling cliffs. Airborne jumps keep their momentum.
+    let old_ground: f32 = std.f32.max(world.height_at(p, x, z), p.water_level - 0.40)
+    let rise_cap: f32 = std.f32.hypot(nx - x, nz - z) * 1.25 + 0.002
+    let new_ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 0.40)
+    if on_ground && !jump && (new_ground - old_ground) > rise_cap {
+        let dx: f32 = nx - x
+        let dz: f32 = nz - z
+        let gx: f32 = std.f32.max(world.height_at(p, nx, z), p.water_level - 0.40)
+        let gz: f32 = std.f32.max(world.height_at(p, x, nz), p.water_level - 0.40)
+        let can_x: bool = (gx - old_ground) <= std.f32.abs(dx) * 1.25 + 0.002
+        let can_z: bool = (gz - old_ground) <= std.f32.abs(dz) * 1.25 + 0.002
+        if can_x && std.f32.abs(dx) > 0.00001 {
+            nz = z
+            mvz = 0.0
+        } else if can_z && std.f32.abs(dz) > 0.00001 {
+            nx = x
+            mvx = 0.0
+        } else {
+            nx = x
+            nz = z
+            mvx = 0.0
+            mvz = 0.0
+        }
+    }
+
+    // Solid ground is the terrain, or the wading floor 0.4 m below the water surface (matches JS groundAt).
+    let ground: f32 = std.f32.max(world.height_at(p, nx, nz), p.water_level - 0.40)
     let vy2: f32 = if jump && on_ground && !crouch { 6.0 } else { vy }
     let ny: f32 = y + vy2 * dt
     let vy3: f32 = vy2 - 17.0 * dt
@@ -78,8 +106,8 @@ pub fn player_step(preset_id: i64, seed: u64, mut state: [f32], input: [f32]) ->
     state[3] = final_vy
     state[4] = if grounded { 1.0 } else { 0.0 }
     state[5] = if crouch { 1.0 } else { 0.0 }
-    state[6] = vx3
-    state[7] = vz3
+    state[6] = mvx
+    state[7] = mvz
     1u64
 }
 

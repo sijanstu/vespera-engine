@@ -69,6 +69,76 @@ test "killing all raiders awards score, starts the next wave and scales veterans
     assert e[4u64] > gameplay.variant_hp(0u64, 0u64) && e[6u64] == 1.0
 }
 
+test "only a few raiders engage at once and a freed slot pulls in the next" {
+    let s: Vec<f32> = fresh()
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e, gameplay.MAX_ENEMIES)
+    let cx: f32 = 0.0
+    let cz: f32 = 0.0
+    for i in 0..n {
+        cx = cx + e[i * gameplay.ENEMY_WORDS]
+        cz = cz + e[i * gameplay.ENEMY_WORDS + 2u64]
+    }
+    cx = cx / n.to_f32(); cz = cz / n.to_f32()
+    for _ in 0..390u64 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, cx, cz, 0.0, 0.0)
+        let active: u64 = 0u64
+        for i in 0..n {
+            let ai: u64 = (e[i * gameplay.ENEMY_WORDS + 12u64] + 0.5).to_u64() % 8u64
+            if e[i * gameplay.ENEMY_WORDS + 6u64] > 0.5 && ai >= 1u64 && ai <= 4u64 { active = active + 1u64 }
+        }
+        assert active <= gameplay.MAX_ENGAGED
+    }
+    let engaged: u64 = 0u64
+    for i in 0..n {
+        let ai: u64 = (e[i * gameplay.ENEMY_WORDS + 12u64] + 0.5).to_u64() % 8u64
+        if e[i * gameplay.ENEMY_WORDS + 6u64] > 0.5 && ai >= 1u64 && ai <= 4u64 {
+            engaged = engaged + 1u64
+            e[i * gameplay.ENEMY_WORDS + 6u64] = 0.0
+        }
+    }
+    assert engaged == gameplay.MAX_ENGAGED
+    // Slots free up on the next ticks: new raiders step in and the cap still holds.
+    let active2: u64 = 0u64
+    for _ in 0..30u64 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, cx, cz, 0.0, 0.0)
+        active2 = 0u64
+        for i in 0..n {
+            let ai: u64 = (e[i * gameplay.ENEMY_WORDS + 12u64] + 0.5).to_u64() % 8u64
+            if e[i * gameplay.ENEMY_WORDS + 6u64] > 0.5 && ai >= 1u64 && ai <= 4u64 { active2 = active2 + 1u64 }
+        }
+        assert active2 <= gameplay.MAX_ENGAGED
+    }
+    assert active2 > 0u64
+}
+
+test "raiders hold back at the start and again after the player respawns" {
+    let s: Vec<f32> = fresh()
+    let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
+    let n: u64 = gameplay.enemies_init(0i64, 42u64, 0.0, 0.0, mut e, gameplay.MAX_ENEMIES)
+    let px: f32 = e[0u64] + 1.5
+    let pz: f32 = e[2u64]
+    for _ in 0..210u64 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
+        assert s[0u64] == s[1u64]
+    }
+    // An idle player is eventually struck down.
+    let ticks: u64 = 0u64
+    while s[6u64] > 0.5 && ticks < 3600u64 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
+        ticks = ticks + 1u64
+    }
+    assert s[6u64] < 0.5
+    while s[6u64] < 0.5 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
+    }
+    // Back on their feet with the raiders still around: no strike lands during the grace period.
+    for _ in 0..150u64 {
+        gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
+        assert s[0u64] == s[1u64]
+    }
+}
+
 test "raiders chase, telegraph attacks, damage a guarding player less, and respawn the player" {
     let s: Vec<f32> = fresh()
     let e: Vec<f32> = Vec.filled<f32>(gameplay.MAX_ENEMIES * gameplay.ENEMY_WORDS, 0.0)
@@ -77,7 +147,7 @@ test "raiders chase, telegraph attacks, damage a guarding player less, and respa
     let pz: f32 = e[2u64]
     let ev: i64 = 0i64
     let saw_windup: bool = false
-    for _ in 0..180u64 {
+    for _ in 0..360u64 {
         ev = ev | gameplay.step(0i64, 42u64, mut s, mut e, n, 1.0 / 60.0, px, pz, 0.0, 0.0)
         for k in 0..n {
             if e[k * gameplay.ENEMY_WORDS + 12u64] == 2.0 { saw_windup = true }
