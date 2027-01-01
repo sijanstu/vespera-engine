@@ -52,3 +52,76 @@ test "presets differ in mood and clamp out-of-range ids" {
     assert p0.mountain_amp == p2.mountain_amp
     assert p0.seed == p2.seed
 }
+
+fn drawn_heights(p: world.Preset) -> Vec<f32> {
+    let g: u64 = world.GROUND_GRID
+    let h: Vec<f32> = Vec.filled<f32>(g * g, 0.0)
+    for gx in 0..g {
+        for gz in 0..g {
+            let x: f32 = (gx.to_f32() / (g - 1u64).to_f32() - 0.5) * p.size
+            let z: f32 = (gz.to_f32() / (g - 1u64).to_f32() - 0.5) * p.size
+            h[gx * g + gz] = world.height_at(p, x, z)
+        }
+    }
+    h
+}
+
+fn check_seated(id: i64) {
+    let cap: u64 = 14000u64
+    for s in 0..2u64 {
+        let p = world.preset(id, 42u64 + s * 977u64)
+        let h: Vec<f32> = drawn_heights(p)
+        let a: Vec<f32> = Vec.filled<f32>(cap * 8u64, 0.0)
+        let b: Vec<f32> = Vec.filled<f32>(cap * 8u64, 0.0)
+        let placed: u64 = world.scatter_into(p, mut a, cap)
+        let kept: u64 = world.settle(p, h, mut a, placed)
+        let replaced: u64 = world.scatter_into(p, mut b, cap)
+        let again: u64 = world.settle(p, h, mut b, replaced)
+        assert kept == again
+        assert kept <= placed && kept > placed / 2u64
+        for i in 0..kept {
+            let o: u64 = i * 8u64
+            for w in 0..8u64 { assert a[o + w] == b[o + w] }
+            let kind: f32 = a[o + 5u64]
+            let y: f32 = a[o + 1u64]
+            if world.is_anchored(kind) {
+                if kind != world.KIND_LILY {
+                    let gap: f32 = y - world.lowest_under(p.size, h, a[o], a[o + 2u64], 1.0, kind, a[o + 4u64])
+                    assert gap < 0.12
+                }
+            } else {
+                let f = world.footing(kind)
+                let scale: f32 = a[o + 3u64]
+                let low: f32 = world.lowest_under(p.size, h, a[o], a[o + 2u64], f.radius * scale, kind, a[o + 4u64])
+                let centre: f32 = world.surface_at(p.size, h, a[o], a[o + 2u64])
+                assert y <= low + 0.001
+                assert centre - y <= (f.sink + f.bury) * scale + 0.001
+                assert !f.dry || centre >= p.water_level + 0.05
+            }
+        }
+    }
+}
+
+test "settle seats every prop: Alpine Dawn" { check_seated(0i64) }
+test "settle seats every prop: Dune Sea" { check_seated(1i64) }
+test "settle seats every prop: Coastal Isles" { check_seated(2i64) }
+test "settle seats every prop: Snow Basin" { check_seated(3i64) }
+test "settle seats every prop: Misty Mire" { check_seated(4i64) }
+
+test "settle drops broken records and keeps the rest in order" {
+    let p = world.preset(0i64, 42u64)
+    let g: u64 = world.GROUND_GRID
+    let h: Vec<f32> = Vec.filled<f32>(g * g, p.water_level + 5.0)
+    let v: Vec<f32> = Vec.filled<f32>(32u64, 0.0)
+    for i in 0..4u64 {
+        v[i * 8u64] = i.to_f32() * 10.0
+        v[i * 8u64 + 1u64] = 90.0
+        v[i * 8u64 + 3u64] = 1.0
+        v[i * 8u64 + 5u64] = world.KIND_BOULDER
+    }
+    v[8u64 + 1u64] = 0.0 / 0.0
+    v[16u64 + 3u64] = 0.0
+    assert world.settle(p, h, mut v, 4u64) == 2u64
+    assert v[0u64] == 0.0 && v[8u64] == 30.0
+    assert v[1u64] < p.water_level + 5.0
+}

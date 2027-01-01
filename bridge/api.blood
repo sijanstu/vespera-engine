@@ -76,7 +76,8 @@ pub fn world_generate(seed: u64, preset_id: i64, mut heights: [f32], mut inst: [
             heights[gx * grid + gz] = world.height_at(p, x, z)
         }
     }
-    world.scatter_into(p, mut inst, max_inst)
+    let placed: u64 = world.scatter_into(p, mut inst, max_inst)
+    world.settle(p, heights, mut inst, placed)
 }
 
 /// Writes the 3 settlement sites as (x, z, pad_height, pad_radius) words; returns the site count.

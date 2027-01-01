@@ -1,0 +1,156 @@
+namespace world
+
+/// Vertices per side of the terrain lattice the renderer draws.
+pub const GROUND_GRID: u64 = 513u64
+
+/// How one kind of prop meets the ground.
+/// `radius`: footprint at scale 1. `sink`: deepest it may be lowered at scale 1.
+/// `bury`: how far it is always pressed in at scale 1. `max_slope`: steepest ground it may stand on.
+/// `dry`: must stand above the waterline.
+@derive(Copy)
+pub struct Footing { pub radius: f32, pub sink: f32, pub bury: f32, pub max_slope: f32, pub dry: bool }
+
+pub fn footing(kind: f32) -> Footing {
+    if kind == KIND_TREE { Footing { radius: 0.34, sink: 0.42, bury: 0.03, max_slope: 0.82, dry: true } }
+    else if kind == KIND_BROADLEAF { Footing { radius: 0.56, sink: 0.45, bury: 0.03, max_slope: 0.70, dry: true } }
+    else if kind == KIND_SWAMP_TREE { Footing { radius: 0.74, sink: 0.52, bury: 0.04, max_slope: 0.62, dry: false } }
+    else if kind == KIND_SNAG { Footing { radius: 0.44, sink: 0.40, bury: 0.04, max_slope: 0.74, dry: false } }
+    else if kind == KIND_BUSH { Footing { radius: 0.45, sink: 0.36, bury: 0.02, max_slope: 0.74, dry: true } }
+    else if kind == KIND_ROCK { Footing { radius: 0.72, sink: 0.62, bury: 0.10, max_slope: 0.78, dry: true } }
+    else if kind == KIND_BOULDER { Footing { radius: 0.80, sink: 0.56, bury: 0.20, max_slope: 0.60, dry: true } }
+    else if kind == KIND_LOG { Footing { radius: 1.45, sink: 0.22, bury: 0.05, max_slope: 0.44, dry: true } }
+    else if kind == KIND_FERN { Footing { radius: 0.46, sink: 0.32, bury: 0.02, max_slope: 0.66, dry: true } }
+    else if kind == KIND_REEDS { Footing { radius: 0.40, sink: 0.24, bury: 0.03, max_slope: 0.40, dry: false } }
+    else { Footing { radius: 0.24, sink: 0.24, bury: 0.02, max_slope: 0.80, dry: true } }
+}
+
+/// Lily pads float and buildings stand on graded village pads, so neither is moved.
+pub fn is_anchored(kind: f32) -> bool {
+    kind == KIND_LILY || (kind >= KIND_HOUSE && kind <= KIND_LIGHTHOUSE)
+}
+
+/// Height of the drawn terrain surface: the same two triangles per cell the renderer indexes.
+pub fn surface_at(size: f32, heights: [f32], x: f32, z: f32) -> f32 {
+    let last: f32 = (GROUND_GRID - 1u64).to_f32()
+    let fx: f32 = std.f32.min(std.f32.max((x / size + 0.5) * last, 0.0), last - 0.001)
+    let fz: f32 = std.f32.min(std.f32.max((z / size + 0.5) * last, 0.0), last - 0.001)
+    let gx: u64 = fx.to_u64()
+    let gz: u64 = fz.to_u64()
+    let u: f32 = fx - gx.to_f32()
+    let v: f32 = fz - gz.to_f32()
+    let b: f32 = heights[(gx + 1u64) * GROUND_GRID + gz]
+    let c: f32 = heights[gx * GROUND_GRID + gz + 1u64]
+    if u + v <= 1.0 {
+        let a: f32 = heights[gx * GROUND_GRID + gz]
+        a + (b - a) * u + (c - a) * v
+    } else {
+        let d: f32 = heights[(gx + 1u64) * GROUND_GRID + gz + 1u64]
+        d + (c - d) * (1.0 - u) + (b - d) * (1.0 - v)
+    }
+}
+
+/// Lowest drawn ground under a footprint. Logs touch along their axis, everything else around a ring.
+pub fn lowest_under(size: f32, heights: [f32], x: f32, z: f32, radius: f32, kind: f32, rot: f32) -> f32 {
+    let low: f32 = surface_at(size, heights, x, z)
+    if kind == KIND_LOG {
+        let ax: f32 = std.f32.cos(rot) * radius
+        let az: f32 = std.f32.sin(rot) * radius
+        for i in 0..5u64 {
+            let t: f32 = i.to_f32() * 0.5 - 1.0
+            low = std.f32.min(low, surface_at(size, heights, x + ax * t, z + az * t))
+        }
+    } else {
+        for i in 0..8u64 {
+            let a: f32 = i.to_f32() * 0.78539816
+            low = std.f32.min(low, surface_at(size, heights, x + std.f32.cos(a) * radius, z + std.f32.sin(a) * radius))
+        }
+    }
+    low
+}
+
+fn is_sane(v: f32) -> bool { v == v && v > -100_000.0 && v < 100_000.0 }
+
+const TUMBLE_STEPS: u64 = 40u64
+const TUMBLE_STRIDE: f32 = 1.5
+
+fn slope_x(size: f32, heights: [f32], x: f32, z: f32, e: f32) -> f32 {
+    (surface_at(size, heights, x + e, z) - surface_at(size, heights, x - e, z)) / (2.0 * e)
+}
+
+fn slope_z(size: f32, heights: [f32], x: f32, z: f32, e: f32) -> f32 {
+    (surface_at(size, heights, x, z + e) - surface_at(size, heights, x, z - e)) / (2.0 * e)
+}
+
+/// Whether a prop standing at this point touches the ground all round without sinking past its limit.
+fn can_rest(size: f32, heights: [f32], x: f32, z: f32, scale: f32, f: Footing, kind: f32, rot: f32) -> bool {
+    let r: f32 = f.radius * scale
+    let e: f32 = std.f32.max(r, 0.5)
+    let slope: f32 = std.f32.hypot(slope_x(size, heights, x, z, e), slope_z(size, heights, x, z, e))
+    slope <= f.max_slope
+        && surface_at(size, heights, x, z) - lowest_under(size, heights, x, z, r, kind, rot) <= f.sink * scale
+}
+
+/// Final pass over a scattered world: seats every prop on the drawn terrain. Loose rock on a slope too
+/// steep to hold it tumbles downhill until it can rest; anything that still cannot sit is dropped. Compacts `inst` in place, keeps order, returns the new count.
+pub fn settle(p: Preset, heights: [f32], mut inst: [f32], count: u64) -> u64 {
+    if heights.len() < GROUND_GRID * GROUND_GRID { return count }
+    let kept: u64 = 0u64
+    for i in 0..count {
+        let from: u64 = i * 8u64
+        let sane: bool = true
+        for w in 0..7u64 {
+            if !is_sane(inst[from + w]) { sane = false }
+        }
+        if sane && inst[from + 3u64] > 0.0 {
+            let x: f32 = inst[from]
+            let z: f32 = inst[from + 2u64]
+            let scale: f32 = inst[from + 3u64]
+            let kind: f32 = inst[from + 5u64]
+            let y: f32 = inst[from + 1u64]
+            let rot: f32 = inst[from + 4u64]
+            let keep: bool = true
+            if !is_anchored(kind) {
+                let f: Footing = footing(kind)
+                let r: f32 = f.radius * scale
+                let e: f32 = std.f32.max(r, 0.5)
+                if kind == KIND_ROCK || kind == KIND_BOULDER {
+                    let resting: bool = can_rest(p.size, heights, x, z, scale, f, kind, rot)
+                    let moved: bool = false
+                    for _ in 0..TUMBLE_STEPS {
+                        if !resting {
+                            let gx: f32 = slope_x(p.size, heights, x, z, e)
+                            let gz: f32 = slope_z(p.size, heights, x, z, e)
+                            let g: f32 = std.f32.max(std.f32.hypot(gx, gz), 0.001)
+                            x = x - gx / g * TUMBLE_STRIDE
+                            z = z - gz / g * TUMBLE_STRIDE
+                            resting = can_rest(p.size, heights, x, z, scale, f, kind, rot)
+                            moved = true
+                        }
+                    }
+                    if moved && in_site(p, x, z, 16.0) { keep = false }
+                    if std.f32.abs(x) > p.size * 0.5 || std.f32.abs(z) > p.size * 0.5 { keep = false }
+                }
+                let gx: f32 = slope_x(p.size, heights, x, z, e)
+                let gz: f32 = slope_z(p.size, heights, x, z, e)
+                // A fallen trunk rolls until it lies across the slope.
+                if kind == KIND_LOG && std.f32.hypot(gx, gz) > 0.08 { rot = std.f32.atan2(gx, 0.0 - gz) }
+                if !can_rest(p.size, heights, x, z, scale, f, kind, rot) { keep = false }
+                let centre: f32 = surface_at(p.size, heights, x, z)
+                let low: f32 = lowest_under(p.size, heights, x, z, r, kind, rot)
+                let floor: f32 = centre - f.sink * scale
+                if f.dry && centre < p.water_level + 0.05 { keep = false }
+                y = std.f32.max(low, floor) - f.bury * scale
+            }
+            if keep {
+                let to: u64 = kept * 8u64
+                for w in 0..8u64 { inst[to + w] = inst[from + w] }
+                inst[to] = x
+                inst[to + 1u64] = y
+                inst[to + 2u64] = z
+                inst[to + 4u64] = rot
+                kept = kept + 1u64
+            }
+        }
+    }
+    kept
+}
