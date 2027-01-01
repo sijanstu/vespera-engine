@@ -8,7 +8,7 @@
 
 [![Blood](https://img.shields.io/badge/Blood-0.0.25-ff5a3c?style=for-the-badge&logo=rust&logoColor=white)](#blood-is-the-brain)
 [![WebGL2](https://img.shields.io/badge/WebGL2-PBR%20Retina-38bdf8?style=for-the-badge&logo=webgl2&logoColor=white)](#retina-is-the-retina)
-[![Tests](https://img.shields.io/badge/tests-51%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
+[![Tests](https://img.shields.io/badge/tests-61%20passing-3fb950?style=for-the-badge&logo=checkmarx&logoColor=white)](#testing)
 [![Assets](https://img.shields.io/badge/textures-CC0%20Poly%20Haven-f59e0b?style=for-the-badge)](#assets--credits)
 [![FPS](https://img.shields.io/badge/100%25%20res-60--120%20fps-8b5cf6?style=for-the-badge)](#performance)
 [![License](https://img.shields.io/badge/license-MIT-9ca3af?style=for-the-badge)](LICENSE)
@@ -45,6 +45,19 @@ layers real photographic surface detail, roughness, AO and normal maps over the 
 **CC0 skinned character pack** from [Quaternius](https://quaternius.com) (4 textured outfits with 3 colourways each,
 10 skeletal animation clips, ≈ 4 MB) loads through a raw-WebGL2 glTF 2.0 loader and falls back to the procedural cast
 with `?nomodels=1`. See **[docs/ASSETS.md](docs/ASSETS.md)** for the curated list of CC0 asset sites we recommend.
+
+### Run locally
+
+```sh
+git clone https://github.com/sijanstu/vespera-engine.git
+cd vespera-engine
+cd retina && python3 -m http.server 5181
+# open http://localhost:5181/play.html
+```
+
+The built `retina/world.wasm` is not checked in. To rebuild it or run the test suite, install [Blood](https://blood-lang.org) and use `make world` / `make dev-check`.
+
+> **Share a world:** every realm has a shareable link (`play.html?preset=2&seed=12345`). Press **Copy link** in the lobby to grab yours.
 
 ---
 
