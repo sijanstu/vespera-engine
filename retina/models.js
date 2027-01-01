@@ -242,7 +242,7 @@ async function buildModel(gl, buf, meta, fallback, anisoExt) {
         gl.bindBuffer(gl.ARRAY_BUFFER, up.buffer);
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, up.ncomp, up.compType, up.normalized, up.stride, 0);
-        attribs.push(up.buffer);
+        attribs.push({ loc, up });
       };
       bind('POSITION', 0);
       bind('NORMAL', 1);
@@ -255,7 +255,7 @@ async function buildModel(gl, buf, meta, fallback, anisoExt) {
       const variants = [];
       for (const mi of colorways) variants.push(await resolveMaterial(mi));
       prims.push({
-        vao, indexType: idx.compType, indexCount: idx.count,
+        vao, attribs, indexType: idx.compType, indexCount: idx.count,
         variants, isOutfit: !!prim.extras && Array.isArray(prim.extras.colorways),
         doubleSided: variants[0].doubleSided,
       });
@@ -268,6 +268,42 @@ async function buildModel(gl, buf, meta, fallback, anisoExt) {
     tris: prims.reduce((s, p) => s + p.indexCount / 3, 0),
   };
   return model;
+}
+
+// The male peasant outfit ends at the rolled sleeves and has no arms of its own. Both male outfits
+// share one skeleton and bind pose, so the ranger's bracers and gloves fit it without any offset.
+function graftForearms(gl, donorBuf, donor, target) {
+  const { gltf, bin } = parseGLB(donorBuf);
+  const src = gltf.meshes.flatMap((m) => m.primitives);
+  const at = donor.prims.findIndex((p) => p.isOutfit);
+  if (at < 0) return;
+  const read = (index) => readFloatAccessor(gltf, bin, index).data;
+  const joints = read(src[at].attributes.JOINTS_0);
+  const weights = read(src[at].attributes.WEIGHTS_0);
+  const indices = read(src[at].indices);
+  const onForearm = donor.jointNames.map((n) => /^(lowerarm|hand|thumb|index|middle|ring|pinky)_/.test(n));
+  const keep = (v) => {
+    let best = v * 4;
+    for (let k = best + 1; k < v * 4 + 4; k++) if (weights[k] > weights[best]) best = k;
+    return onForearm[joints[best]];
+  };
+  const picked = [];
+  for (let i = 0; i < indices.length; i += 3) {
+    if (keep(indices[i]) && keep(indices[i + 1]) && keep(indices[i + 2])) picked.push(indices[i], indices[i + 1], indices[i + 2]);
+  }
+  const outfit = donor.prims[at];
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  for (const { loc, up } of outfit.attribs) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, up.buffer);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, up.ncomp, up.compType, up.normalized, up.stride, 0);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(picked), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  target.prims.push({ ...outfit, vao, indexType: gl.UNSIGNED_SHORT, indexCount: picked.length });
+  target.tris += picked.length / 3;
 }
 
 function compileClips(model, clips) {
@@ -360,6 +396,52 @@ function sampleClip(model, clip, time, T, R, S) {
   }
 }
 
+// Metres one full left-right cycle covers in each travel clip, and where in the clip the left foot leads.
+const GAITS = {
+  Walk_Loop: { stride: 1.28, lead: 0 },
+  Crouch_Fwd_Loop: { stride: 1.36, lead: 0 },
+  Jog_Fwd_Loop: { stride: 5.5, lead: 0.96 },
+  Sprint_Loop: { stride: 6.0, lead: 0.85 },
+};
+// The spine untwists the hips in thirds, so the chest keeps facing where the character looks.
+const UNTWIST = { spine_01: 0.45, spine_02: 0.33, spine_03: 0.22 };
+const MAX_TWIST = 1.2;
+const MAX_JOINTS = 128;
+const makePose = () => ({ T: new Float32Array(MAX_JOINTS * 3), R: new Float32Array(MAX_JOINTS * 4), S: new Float32Array(MAX_JOINTS * 3) });
+const layerPose = makePose(), gaitPose = makePose();
+const ramp = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+function mixQuat(out, o, src, w) {
+  const dot = out[o] * src[o] + out[o + 1] * src[o + 1] + out[o + 2] * src[o + 2] + out[o + 3] * src[o + 3];
+  const k = dot < 0 ? -w : w, r = 1 - w;
+  let l = 0;
+  for (let i = 0; i < 4; i++) { out[o + i] = out[o + i] * r + src[o + i] * k; l += out[o + i] * out[o + i]; }
+  l = Math.sqrt(l) || 1;
+  for (let i = 0; i < 4; i++) out[o + i] /= l;
+}
+
+function mixPose(out, src, w, joints) {
+  if (w <= 0) return;
+  for (let j = 0; j < joints; j++) {
+    for (let i = j * 3; i < j * 3 + 3; i++) {
+      out.T[i] += (src.T[i] - out.T[i]) * w;
+      out.S[i] += (src.S[i] - out.S[i]) * w;
+    }
+    mixQuat(out.R, j * 4, src.R, w);
+  }
+}
+
+// out[o] = a * b, conjugating a first when asked.
+function mulQuat(out, o, a, ai, b, bi, conjugateA = false) {
+  const s = conjugateA ? -1 : 1;
+  const ax = a[ai] * s, ay = a[ai + 1] * s, az = a[ai + 2] * s, aw = a[ai + 3];
+  const bx = b[bi], by = b[bi + 1], bz = b[bi + 2], bw = b[bi + 3];
+  out[o] = aw * bx + ax * bw + ay * bz - az * by;
+  out[o + 1] = aw * by - ax * bz + ay * bw + az * bx;
+  out[o + 2] = aw * bz + ax * by - ay * bx + az * bw;
+  out[o + 3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
 export class CharacterInstance {
   constructor(pack, modelKey = 'peasant_m') {
     this.pack = pack;
@@ -371,20 +453,25 @@ export class CharacterInstance {
     this.T = new Float32Array(this.n * 3);
     this.R = new Float32Array(this.n * 4);
     this.S = new Float32Array(this.n * 3);
-    this.pT = new Float32Array(this.n * 3);
-    this.pR = new Float32Array(this.n * 4);
-    this.pS = new Float32Array(this.n * 3);
-    this.prevT = new Float32Array(this.n * 3);
-    this.prevR = new Float32Array(this.n * 4);
-    this.prevS = new Float32Array(this.n * 3);
+    // The pose on screen, and what is left of its distance from the current animation after a change.
+    this.shownT = new Float32Array(this.n * 3);
+    this.shownR = new Float32Array(this.n * 4);
+    this.offT = new Float32Array(this.n * 3);
+    this.offR = new Float32Array(this.n * 4);
     this.colorway = 0;
+    this.reset();
+    this.setModel(modelKey);
+  }
+
+  reset() {
     this.clip = null;
-    this.prevClip = null;
+    this.serial = 0;
     this.time = 0;
-    this.prevTime = 0;
     this.fade = 0;
     this.fadeDur = 0;
-    this.setModel(modelKey);
+    this.phase = 0;
+    this.twist = 0;
+    this.reverse = false;
   }
 
   setModel(modelKey) {
@@ -393,64 +480,133 @@ export class CharacterInstance {
     if (!m) return;
     this.model = m;
     if (!m.compiled) compileClips(m, this.pack.clips);
-    this.clip = null; this.prevClip = null; this.time = 0; this.prevTime = 0; this.fade = 0;
-  }
-
-  setClip(name, { time = 0, fade = 0.24 } = {}) {
-    const clips = this.model.compiled;
-    if (!clips || !clips[name] || this.clip === name) return false;
-    if (this.clip && fade > 0) {
-      this.prevClip = this.clip; this.prevTime = this.time; this.fade = 0; this.fadeDur = fade;
-    } else {
-      this.prevClip = null; this.fade = 0; this.fadeDur = 0;
+    this.untwist = new Float32Array(m.jointCount);
+    this.legs = [];
+    for (const [name, j] of m.jointByName) {
+      if (UNTWIST[name]) this.untwist[j] = -UNTWIST[name];
+      if (/^(thigh|calf|foot|ball)_/.test(name)) this.legs.push(j);
     }
-    this.clip = name; this.time = time;
-    return true;
+    this.pelvis = m.jointByName.get('pelvis');
+    this.spine = m.jointByName.get('spine_01');
+    this.untwist[this.pelvis] = 1;
+    this.reset();
   }
 
+  sampleAt(name, cycles, pose) {
+    const clip = this.model.compiled[name];
+    sampleClip(this.model, clip, (cycles - Math.floor(cycles)) * clip.duration, pose.T, pose.R, pose.S);
+  }
+
+  // Walk, jog and sprint share one stride phase. The mix is picked so that step length times step rate
+  // equals the ground speed, which keeps the feet planted at every pace.
+  sampleTravel(dt, gait, pose) {
+    const slow = gait.crouch ? 'Crouch_Fwd_Loop' : 'Walk_Loop';
+    const v = gait.speed;
+    const sprint = gait.crouch ? 0 : ramp(5.2, 7.0, v);
+    const short = GAITS[slow].stride;
+    const long = GAITS.Jog_Fwd_Loop.stride + (GAITS.Sprint_Loop.stride - GAITS.Jog_Fwd_Loop.stride) * sprint;
+    const run = Math.min(1, Math.max(0, (v / (0.55 + 0.36 * Math.sqrt(v)) - short) / (long - short)));
+    this.phase += dt * Math.max(v, 0.35) / (short + (long - short) * run) * (this.reverse ? -1 : 1);
+    this.phase -= Math.floor(this.phase);
+    this.sampleAt(slow, this.phase + GAITS[slow].lead, pose);
+    if (run > 0.01) {
+      const name = sprint > 0.5 ? 'Sprint_Loop' : 'Jog_Fwd_Loop', other = sprint > 0.5 ? 'Jog_Fwd_Loop' : 'Sprint_Loop';
+      const rest = sprint > 0.5 ? 1 - sprint : sprint;
+      this.sampleAt(name, this.phase + GAITS[name].lead, layerPose);
+      mixPose(pose, layerPose, run * (1 - rest * run), this.n);
+      if (rest > 0.01) {
+        this.sampleAt(other, this.phase + GAITS[other].lead, layerPose);
+        mixPose(pose, layerPose, run * rest, this.n);
+      }
+    }
+  }
+
+  // Turn the hips toward the direction of travel; past a right angle the character steps backwards instead.
+  steer(dt, gait, weight) {
+    const a = gait.angle;
+    if (Math.abs(a) > 1.95) this.reverse = true;
+    else if (Math.abs(a) < 1.35) this.reverse = false;
+    const hips = this.reverse ? a - Math.sign(a) * Math.PI : a;
+    const want = Math.max(-MAX_TWIST, Math.min(MAX_TWIST, hips)) * weight;
+    this.twist += (want - this.twist) * (1 - Math.exp(-dt * 10));
+  }
+
+  // Play `clipName`. With opts.gait = { speed, angle, crouch }, opts.travel blends that idle clip into walking and
+  // running; otherwise the legs keep stepping underneath the action whenever the character is on the move.
   update(dt, clipName, opts = {}) {
     const clips = this.model.compiled;
     if (!clips || !clips[clipName]) return;
-    if (this.clip !== clipName) {
-      const duration = clips[clipName].duration || 1;
-      const hint = opts.time !== undefined ? ((opts.time % duration) + duration) % duration : 0;
-      this.setClip(clipName, { time: hint, fade: opts.fade !== undefined ? opts.fade : 0.24 });
-    }
-    const step = dt * (opts.speed !== undefined ? opts.speed : 1);
-    if (this.clip) {
-      const dur = clips[this.clip].duration || 1;
-      this.time += step;
-      if (opts.loop === false) { if (this.time > dur) this.time = dur; }
-      else this.time %= dur;
-    }
-    let weight = 1;
-    if (this.prevClip && this.fadeDur > 0) {
-      this.fade += dt;
-      weight = Math.min(1, this.fade / this.fadeDur);
-      if (weight >= 1) { this.prevClip = null; this.fadeDur = 0; }
-      else {
-        const pc = clips[this.prevClip];
-        this.prevTime += step;
-        if (pc.duration > 0) this.prevTime %= pc.duration;
-        sampleClip(this.model, pc, this.prevTime, this.prevT, this.prevR, this.prevS);
-      }
-    }
-    sampleClip(this.model, clips[this.clip], this.time, this.T, this.R, this.S);
-    if (this.prevClip && weight < 1) {
-      const w = weight;
-      for (let i = 0; i < this.T.length; i++) this.T[i] += (this.prevT[i] - this.T[i]) * (1 - w);
-      for (let i = 0; i < this.S.length; i++) this.S[i] += (this.prevS[i] - this.S[i]) * (1 - w);
-      for (let j = 0; j < this.n; j++) {
-        const o = j * 4;
-        let ax = this.R[o], ay = this.R[o + 1], az = this.R[o + 2], aw = this.R[o + 3];
-        let bx = this.prevR[o], by = this.prevR[o + 1], bz = this.prevR[o + 2], bw = this.prevR[o + 3];
-        if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw; }
-        const x = ax * w + bx * (1 - w), y = ay * w + by * (1 - w), z = az * w + bz * (1 - w), qw = aw * w + bw * (1 - w);
-        const l = Math.hypot(x, y, z, qw) || 1;
-        this.R[o] = x / l; this.R[o + 1] = y / l; this.R[o + 2] = z / l; this.R[o + 3] = qw / l;
-      }
-    }
+    const { gait = null, travel = false, serial = 0, loop = true, fade = 0.2, speed = 1 } = opts;
+    const changed = this.clip !== clipName || this.serial !== serial;
+    const first = this.clip === null;
+    const duration = clips[clipName].duration || 1;
+    if (changed) { this.clip = clipName; this.serial = serial; this.time = opts.time ? opts.time % duration : 0; }
+    else this.time += dt * speed;
+    this.time = loop ? this.time % duration : Math.min(this.time, duration);
+
+    sampleClip(this.model, clips[clipName], this.time, this.T, this.R, this.S);
+    const moving = gait ? (travel ? ramp(0.08, 0.75, gait.speed) : ramp(0.5, 1.5, gait.speed)) : 0;
+    if (gait) this.steer(dt, gait, ramp(0.2, 0.8, gait.speed));
+    else this.twist *= Math.exp(-dt * 10);
+    if (moving > 0) {
+      this.sampleTravel(dt, gait, gaitPose);
+      if (travel) mixPose(this, gaitPose, moving, this.n);
+      else this.stepUnderAction(gaitPose, moving);
+    } else if (!gait || gait.speed < 0.05) this.phase = 0;
+
+    this.settle(dt, changed && !first, fade);
     this.compose();
+  }
+
+  // Legs and hips follow the gait while the chest keeps the orientation the action gave it.
+  stepUnderAction(pose, w) {
+    const hip = this.pelvis * 4, back = this.spine * 4;
+    const chest = new Float32Array(4);
+    mulQuat(chest, 0, this.R, hip, this.R, back);
+    mixQuat(this.R, hip, pose.R, w);
+    mulQuat(this.R, back, this.R, hip, chest, 0, true);
+    for (let i = this.pelvis * 3; i < this.pelvis * 3 + 3; i++) this.T[i] += (pose.T[i] - this.T[i]) * w;
+    for (const j of this.legs) mixQuat(this.R, j * 4, pose.R, w);
+  }
+
+  // Changing animation never cuts: the gap between the pose on screen and the new one is carried over and eased out.
+  settle(dt, changed, fade) {
+    const { T, R, offT, offR, shownT, shownR, n } = this;
+    if (changed) {
+      const inv = new Float32Array(4);
+      for (let i = 0; i < T.length; i++) offT[i] = shownT[i] - T[i];
+      for (let o = 0; o < n * 4; o += 4) {
+        inv[0] = -R[o]; inv[1] = -R[o + 1]; inv[2] = -R[o + 2]; inv[3] = R[o + 3];
+        mulQuat(offR, o, shownR, o, inv, 0);
+        if (offR[o + 3] < 0) for (let i = o; i < o + 4; i++) offR[i] = -offR[i];
+      }
+      this.fade = 0; this.fadeDur = fade;
+    }
+    if (this.fadeDur > 0) {
+      this.fade += dt;
+      const k = 1 - ramp(0, this.fadeDur, this.fade);
+      if (k <= 0) this.fadeDur = 0;
+      else {
+        const q = new Float32Array(4);
+        for (let i = 0; i < T.length; i++) T[i] += offT[i] * k;
+        for (let o = 0; o < n * 4; o += 4) {
+          q[0] = offR[o] * k; q[1] = offR[o + 1] * k; q[2] = offR[o + 2] * k; q[3] = 1 - k + offR[o + 3] * k;
+          const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+          for (let i = 0; i < 4; i++) q[i] /= l;
+          mulQuat(R, o, q, 0, R, o);
+        }
+      }
+    }
+    shownT.set(T); shownR.set(R);
+  }
+
+  // Rotate a joint's world orientation about the vertical through the joint itself.
+  turnJoint(j, angle) {
+    const w = this.world, c = Math.cos(angle), s = Math.sin(angle);
+    for (let o = j * 16; o < j * 16 + 12; o += 4) {
+      const x = w[o], z = w[o + 2];
+      w[o] = c * x - s * z; w[o + 2] = s * x + c * z;
+    }
   }
 
   compose() {
@@ -466,6 +622,7 @@ export class CharacterInstance {
         mulMat(this.tmp, j * 16, this.local.subarray(j * 16, j * 16 + 16), 0);
         this.world.set(this.tmp.subarray(j * 16, j * 16 + 16), j * 16);
       }
+      if (this.untwist[j] !== 0 && Math.abs(this.twist) > 0.001) this.turnJoint(j, this.untwist[j] * this.twist);
     }
     for (let j = 0; j < n; j++) {
       this.tmp.set(this.world.subarray(j * 16, j * 16 + 16), j * 16);
@@ -501,6 +658,7 @@ export async function loadCharacterPack(gl, baseUrl) {
     const k = keys[i];
     models[k] = await buildModel(gl, modelBufs[i], { key: k, ...manifest.models[k] }, fallback, anisoExt);
   }
+  if (models.ranger_m && models.peasant_m) graftForearms(gl, modelBufs[keys.indexOf('ranger_m')], models.ranger_m, models.peasant_m);
   gl.bindTexture(gl.TEXTURE_2D, null);
   return { manifest, models, clips, fallback, base };
 }

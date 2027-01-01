@@ -9,7 +9,7 @@ import { loadCharacterPack, CharacterInstance } from './models.js';
 
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
-if (!gl) { document.getElementById('loadingText').textContent = 'WebGL2 is not available in this browser.'; throw new Error('no webgl2'); }
+if (!gl) { document.getElementById('loadingText').textContent = 'This browser cannot show the game. Try a current version of Chrome, Edge, Safari or Firefox.'; throw new Error('no webgl2'); }
 const multDrawExt = gl.getExtension('WEBGL_multi_draw');
 // Half-float render targets power the HDR scene, bloom and planar reflection. iOS Safari exposes
 // EXT_color_buffer_float on recent versions and EXT_color_buffer_half_float on older ones; if
@@ -31,7 +31,8 @@ function makeFallbackArray(r, g, b, a) {
 const fallbackTex = { albedo: makeFallbackArray(255, 255, 255, 255), mat: makeFallbackArray(128, 128, 200, 255) };
 function activeTex() { return texPack || fallbackTex; }
 const timerExt = location.search.includes('gpu') ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
-let gpuQuery = null, gpuPending = null, gpuMs = 0;
+let gpuQuery = null, gpuPending = null, gpuMs = 0, gpuSamples = [];
+const skipPass = new Set(); // profiling only: passes named here are left out so their cost can be compared
 let shaderTime = 0; // single time value per frame so every pass agrees (and frame-freeze tests are exact)
 // A GPU reset (context loss) must not leave a frozen or half-drawn canvas; reload once restored.
 let contextLost = false;
@@ -191,7 +192,7 @@ vec3 skyFog(vec3 d, out float cloudCov) {
       float m = c2.r * 0.50 + c2.g * 0.32 + c2.b * 0.18;
       float dens = n * 0.76 + m * 0.24 + (c1.b - 0.5) * 0.04;
       float th = 0.678 - 0.185 * smoothstep(0.0, 0.7, cover);
-      float cov = smoothstep(th, th + 0.075, dens) * smoothstep(0.015, 0.09, d.y);
+      float cov = smoothstep(th, th + 0.075, dens) * smoothstep(0.015, 0.20, d.y);
       cloudCov = cov;
       if (cov > 0.001) {
         float rim = 1.0 - smoothstep(th, th + 0.15, dens);
@@ -207,13 +208,16 @@ vec3 skyFog(vec3 d, out float cloudCov) {
       }
     }
   }
-  vec3 below = mix(uHorizon * 0.62, vec3(0.015, 0.02, 0.026), smoothstep(0.0, 0.30, -d.y));
-  col = mix(below, col, smoothstep(-0.02, 0.02, d.y));
-  return col;
+  vec3 below = mix(uHorizon * 1.013, vec3(0.015, 0.02, 0.026), smoothstep(0.02, 0.40, -d.y));
+  return mix(below, col, smoothstep(-0.01, 0.01, d.y));
 }
+// Colour of the air between the camera and a surface. Matches the cloudless sky at the horizon, so land and
+// sea dissolve into it, and stays bright below the horizon where the dome itself turns dark.
 vec3 skyFog(vec3 d) {
-  float cc;
-  return skyFog(d, cc);
+  float y = max(d.y, 0.0);
+  vec3 col = mix(uZenith, uHorizon, pow(1.0 - y, 3.0));
+  col = mix(col, uHorizon * 1.06, exp(-y * 9.0) * 0.22);
+  return mix(col, uHorizon * 0.62 + uZenith * 0.18, smoothstep(0.02, 0.55, -d.y));
 }
 vec3 skyColor(vec3 d) {
   float cc = 0.0;
@@ -391,111 +395,163 @@ ${GLSL_CLOUD_SHADOW}
 ${GLSL_SHADOW}
 ${GLSL_TERRAIN_SHADOW}
 ${GLSL_PBR}
+// Ground materials: 0 grass, 1 rock, 2 sand, 3 snow, 4 forest earth, 5 peat.
+struct Ground { vec3 tone; float lift; float rough; float ao; vec2 bump; };
+
+float groundLayer(int id) {
+  if (id == 0) return 0.0;
+  if (id == 1) return 1.0;
+  if (id == 2) return uStyle > 0.5 ? 15.0 : 2.0;
+  if (id == 3) return 3.0;
+  return id == 4 ? 12.0 : 13.0;
+}
+float groundScale(int id) {
+  return id == 0 ? 0.26 : (id == 1 ? 0.14 : (id == 2 ? 0.17 : (id == 3 ? 0.10 : 0.23)));
+}
+// Mean linear colour of each photographic layer. Dividing by it leaves only the surface variation, so the
+// realm palette decides the colour and the photo decides the detail.
+vec3 groundMean(int id) {
+  if (id == 0) return vec3(0.319, 0.236, 0.106);
+  if (id == 1) return vec3(0.232, 0.146, 0.084);
+  if (id == 2) return uStyle > 0.5 ? vec3(0.282, 0.238, 0.195) : vec3(0.227, 0.174, 0.110);
+  if (id == 3) return vec3(0.380, 0.378, 0.390);
+  return id == 4 ? vec3(0.152, 0.109, 0.063) : vec3(0.139, 0.099, 0.038);
+}
+const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
+
+// p/dx/dy are metres on the projection plane. A second, rotated and larger copy of the layer takes over
+// in soft patches and with distance, which hides the tile grid.
+Ground groundSample(int id, vec2 p, vec2 dx, vec2 dy, float blend) {
+  Ground g;
+  float k = groundScale(id);
+  const mat2 turn = mat2(0.809, 0.588, -0.588, 0.809);
+  if (uTexOn > 0.5) {
+    float layer = groundLayer(id);
+    vec2 uvA = p * k, uvB = turn * p * (k * 0.41) + 0.37;
+    vec3 a = textureGrad(uAlbArr, vec3(uvA, layer), dx * k, dy * k).rgb;
+    vec3 b = textureGrad(uAlbArr, vec3(uvB, layer), turn * dx * (k * 0.41), turn * dy * (k * 0.41)).rgb;
+    vec4 mat = textureGrad(uMatArr, vec3(uvA, layer), dx * k, dy * k);
+    vec3 ratio = mix(a, b, blend) / groundMean(id);
+    float lum = dot(ratio, LUM);
+    g.tone = clamp(mix(vec3(lum), ratio, id == 1 ? 0.30 : (uStyle > 0.5 ? 0.12 : 0.55)), 0.0, 2.6);
+    if (id == 3) g.tone = mix(vec3(1.0), g.tone, 0.30);
+    g.lift = lum;
+    g.rough = clamp(mat.b, 0.2, 1.0);
+    g.ao = mat.a;
+    g.bump = (mat.rg * 2.0 - 1.0) * (1.0 - blend * 0.6);
+  } else {
+    vec4 t = id == 1 ? textureGrad(uRockTex, p * 0.16, dx * 0.16, dy * 0.16)
+      : (id == 0 || id >= 4 ? textureGrad(uMeadowTex, p * 0.30, dx * 0.30, dy * 0.30)
+                            : textureGrad(uDetail, p * 0.22, dx * 0.22, dy * 0.22).wxyz);
+    bool fine = id == 2 || id == 3;
+    g.lift = fine ? 0.86 + 0.28 * t.r : 0.52 + 1.05 * t.r;
+    g.tone = vec3(g.lift);
+    g.rough = id == 3 ? 0.6 : 0.88;
+    g.ao = fine ? 1.0 : t.a;
+    g.bump = (t.gb * 2.0 - 1.0) * (fine ? 0.35 : 0.8);
+  }
+  return g;
+}
 void main(){
   // Planar reflection is rendered from a mirrored camera; clip anything below the water plane
   // so submerged seabed geometry never mirrors into the sky/water reflection.
   if (uReflPass > 0.5 && vPos.y < uWaterLevel + 0.02) discard;
-  vec3 N = normalize(vNormal);
+  vec3 Ng = normalize(vNormal);
+  vec3 N = Ng;
   vec3 V = normalize(uCamPos - vPos);
+  vec3 dpx = dFdx(vPos), dpy = dFdy(vPos);
   float h = vSurfaceH;
-  float n1 = vnoise(vPos.xz * 0.045) * 0.6 + vnoise(vPos.xz * 0.09 + 3.1) * 0.4;
-  float n2 = vnoise(vPos.xz * 0.22 + 3.7);
   float slope = 1.0 - N.y;
-  float grain = (vnoise(vPos.xz * 1.7) - 0.5) * 2.0;
-  float nearDist = length(vPos - uCamPos);
-  float nearK = 1.0 - smoothstep(6.0, 55.0, nearDist);
+  float dist = length(vPos - uCamPos);
+  float broad = vnoise(vPos.xz * 0.018 + 5.0);
+  float n1 = vnoise(vPos.xz * 0.07 + 3.1);
+  float n2 = vnoise(vPos.xz * 0.31 + 3.7);
+  float edge = (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.3;
 
-  float wSand = 1.0 - smoothstep(uWaterLevel + 0.15, uWaterLevel + 1.05, h + (n2 - 0.5) * 0.5);
-  float wRock = smoothstep(uRockSlope - 0.10, uRockSlope + 0.10, slope + (n1 - 0.5) * 0.12);
-  float wSnow = smoothstep(uSnowLine - 9.0 + (n1 - 0.5) * 12.0, uSnowLine + 4.0, h) * (1.0 - smoothstep(0.40, 0.78, slope) * 0.92);
-  wRock = max(wRock, smoothstep(uSnowLine - 22.0, uSnowLine - 4.0, h) * 0.55);
-  float wGrass = clamp(1.0 - wSand - wRock - wSnow, 0.0, 1.0);
-  float sum = wSand + wRock + wSnow + wGrass + 1e-5;
-  wSand /= sum; wRock /= sum; wSnow /= sum; wGrass /= sum;
+  // How much each material wants this spot, before the surfaces compete by height.
+  float w[6];
+  float bank = 1.0 - smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.35, h + edge * 0.8);
+  if (uStyle > 0.5) bank = max(bank, smoothstep(0.34, 0.56, n1 * 0.55 + broad * 0.45));
+  float cliff = smoothstep(uRockSlope * 0.46, uRockSlope * 0.80, slope + edge * 0.16);
+  float cold = smoothstep(uSnowLine - 10.0, uSnowLine + 5.0, h + edge * 22.0);
+  // In winter realms wind leaves snow lying in the sheltered, level parts of the valley as well.
+  float winter = step(uSnowLine, 80.0);
+  cold = max(cold, winter * smoothstep(0.30, 0.52, n1 * 0.45 + broad * 0.40 + n2 * 0.15 - slope * 0.55) * 0.86);
+  float forest = smoothstep(0.50, 0.68, vnoise(vPos.xz * 0.021 + 17.3) * 0.7 + n1 * 0.3);
+  vec4 trail = texture(uRoadTex, vPos.xz / uSize + 0.5);
+  float litter = smoothstep(0.05, 0.75, trail.a);
+  w[1] = max(cliff, cold * 0.35 * smoothstep(0.10, 0.30, slope));
+  w[3] = cold * (1.0 - smoothstep(0.30, 0.62, slope + edge * 0.12));
+  w[2] = bank * (1.0 - w[1]) * (1.0 - uSwamp);
+  w[5] = bank * (1.0 - w[1]) * uSwamp;
+  float open = max(1.0 - w[1] - w[2] - w[3] - w[5], 0.0);
+  float earth = clamp(max(forest * 0.72, max(litter * 0.9, uSwamp * 0.45)) + smoothstep(0.12, 0.32, slope) * 0.25, 0.0, 0.94);
+  if (uStyle > 0.5) earth *= 0.35;
+  w[4] = open * earth;
+  w[0] = open * (1.0 - earth);
 
-  // High-detail tiling patterns (1024²): meadow clumps/strands and fractured rock.
-  vec4 m1 = texture(uMeadowTex, vPos.xz * 0.21);
-  vec4 m2 = texture(uMeadowTex, vPos.xz * 0.83 + 0.37);
-  vec4 r1 = texture(uRockTex, vPos.xz * 0.13);
-  vec4 r2 = texture(uRockTex, vPos.xz * 0.55 + 0.19);
-  float patchN = vnoise(vPos.xz * 0.045 + 11.0);
-  float patch2 = vnoise(vPos.xz * 0.013 + 5.0);
-  vec3 grass = uGrass * (0.40 + 1.35 * m1.r) * (0.66 + 0.68 * m2.r);
-  grass = mix(grass, grass * vec3(1.38, 1.18, 0.64), smoothstep(0.42, 0.82, patchN) * 0.65);
-  grass = mix(grass, grass * vec3(0.80, 1.08, 0.72), smoothstep(0.55, 0.90, patch2) * 0.50);
-  grass *= 0.82 + 0.36 * m2.a;
-  float rn = vnoise(vPos.xz * 0.22 + vPos.y * 0.13);
-  float strata = 0.5 + 0.5 * sin(vPos.y * 0.42 + rn * 5.0 + n1 * 4.0);
-  vec3 rock = uRock * (0.50 + 1.00 * r1.r) * (0.64 + 0.76 * r2.r) * (0.74 + 0.46 * strata);
-  rock = mix(rock, rock * vec3(1.18, 1.10, 0.96), smoothstep(0.50, 0.85, patch2) * 0.40);
-  // Cliff detail grain from the detail map (avoids stretched planar rock texture on steep faces).
-  vec4 dCliff4 = texture(uDetail, vPos.zy * 0.31 + 7.3);
-  vec3 dCliff = dCliff4.xyz * 2.0 - 1.0;
-  rock *= 0.86 + 0.28 * dCliff4.a;
-  vec3 sand = uSand * (0.80 + 0.30 * n2 + 0.14 * m2.r);
-  vec3 snow = uSnow * (0.92 + 0.10 * grain + 0.05 * patch2);
-  vec3 albedo = grass * wGrass + rock * wRock + sand * wSand + snow * wSnow;
-  float rough = 0.92 * wGrass + 0.80 * wRock + 0.86 * wSand + 0.50 * wSnow;
-  // CC0 PBR layer (Poly Haven) for the dominant ground material, blended over procedural detail.
-  float wMax = max(max(wGrass, wRock), max(wSand, wSnow));
-  float sandLayer = uStyle > 0.5 ? 15.0 : 2.0;
-  float tLayer = wSnow >= wMax ? 3.0 : (wSand >= wMax ? sandLayer : (wRock >= wMax ? 1.0 : 0.0));
-  float tScale = tLayer < 0.5 ? 0.22 : (tLayer < 1.5 ? 0.16 : (tLayer < 2.5 ? 0.15 : (tLayer < 3.5 ? 0.11 : 0.15)));
-  vec2 tUv = (tLayer > 0.5 && tLayer < 1.5 && abs(N.y) < 0.55) ? vPos.zy * tScale : vPos.xz * tScale;
-  vec3 realAlb = texture(uAlbArr, vec3(tUv, tLayer)).rgb;
-  vec4 realMat = texture(uMatArr, vec3(tUv, tLayer));
-  float lReal = max(dot(realAlb, vec3(0.2126, 0.7152, 0.0722)), 0.002);
-  float lProc = max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.002);
-  float tMean = tLayer < 0.5 ? 0.239 : (tLayer < 1.5 ? 0.158 : (tLayer < 2.5 ? 0.178 : (tLayer < 3.5 ? 0.379 : 0.244)));
-  vec3 texMatched = realAlb * (lProc / lReal);
-  vec3 lumMod = albedo * clamp(lReal / tMean, 0.40, 2.1);
-  float texK = uTexOn * 0.72;
-  albedo = mix(albedo, mix(lumMod, texMatched, 0.48), texK);
-  // Real roughness + baked AO from the packed Poly Haven material layers.
-  rough = mix(rough, clamp(realMat.b, 0.16, 1.0), uTexOn * 0.68);
-  albedo *= mix(1.0, mix(0.72, 1.08, realMat.a), uTexOn * 0.62);
+  int first = 0, second = 0;
+  float wFirst = -1.0, wSecond = -1.0;
+  for (int i = 0; i < 6; i++) {
+    if (w[i] > wFirst) { second = first; wSecond = wFirst; first = i; wFirst = w[i]; }
+    else if (w[i] > wSecond) { second = i; wSecond = w[i]; }
+  }
 
-  // Biome overlays from the extra CC0 layers: forest floor, mossy rock and swamp peat.
-  float forestN = fbm(vPos.xz * 0.0075 + 17.3);
-  float forestW = smoothstep(0.47, 0.66, forestN) * wGrass * (1.0 - smoothstep(0.62, 0.80, wSnow)) * (1.0 - wSand * 0.6);
-  forestW = max(forestW, uSwamp * smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.6, h) * wGrass * 0.70);
-  if (uTexOn > 0.5 && forestW > 0.01) {
-    vec2 fUv = vPos.xz * 0.24;
-    vec3 fAlb = texture(uAlbArr, vec3(fUv, 12.0)).rgb;
-    vec4 fMat = texture(uMatArr, vec3(fUv, 12.0));
-    float fMean = 0.109;
-    vec3 fT = mix(albedo * clamp(dot(fAlb, vec3(0.2126, 0.7152, 0.0722)) / fMean, 0.55, 1.7), fAlb * (max(dot(albedo, vec3(0.2126, 0.7152, 0.0722)), 0.004) / max(dot(fAlb, vec3(0.2126, 0.7152, 0.0722)), 0.004)), 0.40);
-    albedo = mix(albedo, fT, forestW * 0.64);
-    rough = mix(rough, clamp(fMat.b, 0.35, 1.0), forestW * 0.45);
-    realMat.rg = mix(realMat.rg, fMat.rg, forestW * 0.45);
+  vec3 tint[6];
+  // Sunlit meadow drifts between lush and dry; both stay close to the realm's own green.
+  float dry = smoothstep(0.35, 0.75, broad * 0.65 + n1 * 0.35);
+  tint[0] = uGrass * mix(vec3(0.98, 0.94, 1.02), vec3(1.30, 1.02, 1.00), dry * (1.0 - 0.75 * uStyle));
+  float strata = vnoise(vec2(vPos.y * 0.55 + n1 * 2.2, broad * 4.0));
+  tint[1] = uRock * (0.80 + 0.42 * strata);
+  tint[2] = uSand * mix(vec3(1.0), vec3(0.80, 0.75, 0.68), uStyle);
+  tint[3] = uSnow * (0.97 + 0.03 * n1);
+  tint[4] = mix(vec3(0.150, 0.112, 0.072), uGrass, 0.42);
+  tint[5] = mix(vec3(0.080, 0.064, 0.040), uGrass, 0.30);
+
+  // Steep faces project from the side so nothing stretches down a cliff.
+  float side = smoothstep(0.22, 0.42, slope);
+  bool alongX = abs(N.x) > abs(N.z);
+  vec2 p = vPos.xz, dx = dpx.xz, dy = dpy.xz;
+  vec2 ps = alongX ? vPos.zy : vPos.xy, dxs = alongX ? dpx.zy : dpx.xy, dys = alongX ? dpy.zy : dpy.xy;
+  float blend = max(smoothstep(0.38, 0.62, vnoise(vPos.xz * 0.11 + 9.0)), smoothstep(30.0, 130.0, dist));
+  Ground ga = groundSample(first, p, dx, dy, blend);
+  if (first == 1 && side > 0.01) {
+    Ground gs = groundSample(1, ps, dxs, dys, blend);
+    ga.tone = mix(ga.tone, gs.tone, side); ga.lift = mix(ga.lift, gs.lift, side);
+    ga.rough = mix(ga.rough, gs.rough, side); ga.ao = mix(ga.ao, gs.ao, side); ga.bump = mix(ga.bump, gs.bump, side);
   }
-  float mossW = smoothstep(0.46, 0.68, fbm(vPos.xz * 0.023 + 3.7)) * wRock * (1.0 - wSnow) * (0.55 + 0.45 * (1.0 - smoothstep(0.35, 0.85, slope)));
-  if (uTexOn > 0.5 && mossW > 0.01) {
-    vec2 mUv = vPos.xz * 0.19 + vec2(vPos.y * 0.045);
-    vec3 mAlb = texture(uAlbArr, vec3(mUv, 14.0)).rgb;
-    float mMean = 0.15;
-    vec3 mT = mAlb * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / mMean, 0.45, 1.8);
-    albedo = mix(albedo, mT, mossW * 0.58);
-    rough = mix(rough, 0.90, mossW * 0.40);
+  vec3 albedo = ga.tone * tint[first];
+  float rough = ga.rough, ao = ga.ao;
+  vec2 bump = ga.bump * (first == 1 ? 1.35 : 1.0);
+  float mixB = 0.0;
+  if (wSecond > 0.04) {
+    Ground gb = groundSample(second, p, dx, dy, blend);
+    if (second == 1 && side > 0.01) {
+      Ground gs = groundSample(1, ps, dxs, dys, blend);
+      gb.tone = mix(gb.tone, gs.tone, side); gb.lift = mix(gb.lift, gs.lift, side); gb.bump = mix(gb.bump, gs.bump, side);
+    }
+    // The taller surface wins the border: grass breaks up around stones, snow settles between them.
+    float ha = wFirst + ga.lift * 0.32, hb = wSecond + gb.lift * 0.32;
+    float reach = max(ha, hb) - mix(0.16, 0.34, smoothstep(20.0, 160.0, dist));
+    float ka = max(ha - reach, 0.0), kb = max(hb - reach, 0.0);
+    mixB = kb / (ka + kb + 1e-5);
+    albedo = mix(albedo, gb.tone * tint[second], mixB);
+    rough = mix(rough, gb.rough, mixB);
+    ao = mix(ao, gb.ao, mixB);
+    bump = mix(bump, gb.bump * (second == 1 ? 1.35 : 1.0), mixB);
   }
-  // Swamp: dark leaf-litter peat along the waterline and wetter banks.
-  float peatW = uSwamp * (1.0 - smoothstep(uWaterLevel + 0.15, uWaterLevel + 1.35, h));
-  if (uTexOn > 0.5 && peatW > 0.01) {
-    vec2 pUv = vPos.xz * 0.21;
-    vec3 pAlb = texture(uAlbArr, vec3(pUv, 13.0)).rgb;
-    vec4 pMat = texture(uMatArr, vec3(pUv, 13.0));
-    float pMean = 0.096;
-    vec3 pT = pAlb * clamp(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / pMean, 0.40, 1.5);
-    albedo = mix(albedo, mix(albedo, pT, 0.85) * vec3(0.72, 0.78, 0.60), peatW * 0.78);
-    rough = mix(rough, clamp(pMat.b * 0.72, 0.22, 1.0), peatW * 0.60);
-    realMat.rg = mix(realMat.rg, pMat.rg, peatW * 0.50);
-  }
+  float onRock = (first == 1 ? 1.0 - mixB : 0.0) + (second == 1 ? mixB : 0.0);
+  float wSnow = (first == 3 ? 1.0 - mixB : 0.0) + (second == 3 ? mixB : 0.0);
+  float onSand = (first == 2 ? 1.0 - mixB : 0.0) + (second == 2 ? mixB : 0.0);
+  // Lichen and moss gather on the ledges of rock in the green realms.
+  float moss = onRock * smoothstep(0.42, 0.70, n1 * 0.6 + n2 * 0.4) * (1.0 - smoothstep(0.30, 0.55, slope)) * (1.0 - cold) * (1.0 - uStyle);
+  albedo = mix(albedo, uGrass * dot(ga.tone, LUM) * 1.05, moss * 0.55);
+  albedo *= mix(0.72, 1.0, ao);
 
   // Roads: packed dirt lanes with pebbles + irregular cobblestone village plazas.
-  vec2 ruv = vPos.xz / uSize + 0.5;
-  vec3 road = texture(uRoadTex, ruv).rgb;
-  float pathW = smoothstep(0.06, 0.68, road.r);
-  float cobbleW = smoothstep(0.10, 0.62, road.g);
+  float rag = (n2 - 0.5) * 0.22;
+  float pathW = smoothstep(0.10, 0.62, trail.r + rag * step(0.02, trail.r));
+  float cobbleW = smoothstep(0.14, 0.58, trail.g + rag * step(0.02, trail.g));
   float roadW = clamp(max(pathW, cobbleW), 0.0, 1.0);
   if (roadW > 0.001) {
     vec3 roadCol = vec3(0.35, 0.29, 0.21);
@@ -535,7 +591,6 @@ void main(){
       vec3 dAlb = texture(uAlbArr, vec3(vPos.xz * 0.34, 5.0)).rgb;
       roadCol = mix(roadCol, dAlb * 1.85, uTexOn * 0.55 * pw);
     }
-    float winter = step(uSnowLine, 80.0);
     float snowRoad = clamp(max(winter * 0.72, smoothstep(uSnowLine - 8.0, uSnowLine + 4.0, h)), 0.0, 1.0);
     roadCol = mix(roadCol, uSnow * 0.94, snowRoad * (0.62 - 0.25 * pathW));
     albedo = mix(albedo, roadCol, roadW * 0.94);
@@ -543,40 +598,28 @@ void main(){
     wSnow *= (1.0 - roadW * 0.55);
   }
 
-  // Slope cavity darkening grounds crevices.
-  float cavity = mix(1.0, 0.70, smoothstep(0.15, 0.7, slope));
-  albedo *= cavity;
+  // Earth lies in the shade of whatever stands on it.
+  albedo *= 1.0 - trail.a * 0.34 * (1.0 - roadW * 0.5);
 
-  // Wet shoreline / riverbank pebble band.
-  float wet = 1.0 - smoothstep(uWaterLevel, uWaterLevel + 0.55, h);
-  float wetBank = 1.0 - smoothstep(uWaterLevel + 0.25, uWaterLevel + 1.6, h);
-  albedo *= (1.0 - wet * 0.35) * (1.0 - wetBank * 0.14);
-  albedo = mix(albedo, albedo * vec3(0.82, 0.84, 0.82) + vec3(0.018, 0.018, 0.016), wetBank * (1.0 - roadW) * 0.35);
-  rough = mix(rough, 0.34, wet * 0.6);
-  rough = mix(rough, 0.42, wetBank * 0.35);
+  // Wet shoreline and river banks.
+  float wet = 1.0 - smoothstep(uWaterLevel + 0.02, uWaterLevel + 0.60, h + edge * 0.25);
+  albedo *= 1.0 - wet * 0.42;
+  rough = mix(rough, 0.36, wet * 0.7);
 
-  // Soil / dry-grass breaks and mottling.
-  float soil = smoothstep(0.58, 0.82, vnoise(vPos.xz * 0.55 + 3.1));
-  albedo = mix(albedo, albedo * vec3(1.20, 1.10, 0.80), soil * 0.5 * wGrass);
+  // Fine grain close to the eye; it fades out before it can shimmer.
+  float nearK = 1.0 - smoothstep(4.0, 34.0, dist);
+  vec4 grain = texture(uDetail, vPos.xz * 0.62);
+  albedo *= 1.0 + (grain.a - 0.5) * 0.34 * nearK * (1.0 - wSnow * 0.6);
+  bump += (grain.xy * 2.0 - 1.0) * nearK * 0.30;
+  // Wind ripples on open sand.
+  float ripple = vPos.x * 2.1 + vPos.z * 1.0 + n2 * 3.4 + n1 * 5.0;
+  bump += vec2(0.90, 0.42) * cos(ripple) * onSand * uStyle * 0.20 * (1.0 - smoothstep(25.0, 90.0, dist)) * (1.0 - roadW);
 
-  // Multi-scale procedural detail: height/normal grain that stays crisp up close.
-  vec4 dA = texture(uDetail, vPos.xz * 0.10);
-  vec4 dB = texture(uDetail, vPos.xz * 0.46 + 0.37);
-  vec2 dn = (dA.xy * 2.0 - 1.0) * 1.15 + (dB.xy * 2.0 - 1.0) * (0.95 + 0.85 * nearK);
-  float detA = mix(1.0, 0.60 + 0.80 * dA.a, 0.60) * mix(1.0, 0.64 + 0.72 * dB.a, 0.55 + 0.25 * nearK);
-  albedo *= detA;
-
-  vec2 mn = (m1.gb * 2.0 - 1.0) * 1.05 + (m2.gb * 2.0 - 1.0) * (1.15 * nearK);
-  vec2 rkn = (r1.gb * 2.0 - 1.0) * 1.35 + (r2.gb * 2.0 - 1.0) * (1.25 * nearK);
-  // Sand wind ripples.
-  float ripPhase = vPos.x * 0.75 + vPos.z * 0.35 + n2 * 6.0;
-  vec2 sn = vec2(cos(ripPhase) * 1.6, cos(ripPhase) * 0.7) * wSand * 0.55;
-  vec2 pnrm = mn * wGrass + rkn * wRock + (dn * 0.42 + sn) * (wSand + wSnow);
-  vec2 cliffN = dCliff.xy * wRock * (0.45 + 0.55 * smoothstep(0.2, 0.7, slope));
-  float patAO = mix(1.0, mix(m1.a, r1.a, wRock), 0.75);
-  albedo *= mix(0.74, 1.16, patAO);
-  vec2 realNxy = (realMat.rg * 2.0 - 1.0) * (uTexOn * (0.85 - 0.35 * wRock));
-  N = normalize(N + vec3(pnrm.x, 0.0, pnrm.y) * (0.62 + 0.35 * wRock) + vec3(dn.x, 0.0, dn.y) * (0.26 + 0.16 * wRock) + vec3(cliffN.x, 0.0, cliffN.y) * 0.40 + vec3(realNxy.x, 0.0, realNxy.y) + vec3(grain, 0.0, -grain) * 0.07);
+  float relief = mix(1.0, 0.45, smoothstep(40.0, 220.0, dist)) * (1.0 - wSnow * 0.45);
+  bump *= relief;
+  vec3 lean = vec3(bump.x, 0.0, bump.y);
+  vec3 leanSide = alongX ? vec3(0.0, bump.y, bump.x) : vec3(bump.x, bump.y, 0.0);
+  N = normalize(N + mix(lean, leanSide, side * onRock) * 0.80);
 
   float glint = pow(max(0.0, vnoise(vPos.xz * 8.5) - 0.62) * 2.6, 3.0);
   albedo *= 1.0 + glint * wSnow * (1.0 - roadW) * 0.28;
@@ -587,7 +630,6 @@ void main(){
   col += vec3(0.020, 0.025, 0.020) * glint * wSnow * sh;
 
   // Height + distance fog with sun in-scattering.
-  float dist = length(vPos - uCamPos);
   float hf = exp(-max(h - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
@@ -608,14 +650,34 @@ const FS_DEPTH_ALPHA = `#version 300 es
 precision highp float;
 in vec2 vUv;
 in float vMat;
-uniform sampler2D uFoliage0, uFoliage1, uTreeTex0, uTreeTex1;
+in float vLayer;
+uniform sampler2D uFoliage0, uFoliage1, uFoliage2;
+uniform highp sampler2DArray uTreeArr;
 void main(){
   int m = int(vMat + 0.5);
   if (m == 1) { if (texture(uFoliage0, vUv).a < 0.45) discard; }
-  else if (m == 2 || m == 23) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
-  else if (m == 15) { if (texture(uTreeTex0, vUv).a < 0.45) discard; }
-  else if (m == 16) { if (texture(uTreeTex1, vUv).a < 0.45) discard; }
+  else if (m == 2) { if (texture(uFoliage1, vUv).a < 0.45) discard; }
+  else if (m == 23) { if (texture(uFoliage2, vUv).a < 0.45) discard; }
+  else if (m == 15) { if (texture(uTreeArr, vec3(vUv, vLayer)).a < 0.45) discard; }
 }`;
+
+// Per-instance build of trees and rocks, shared by the lit and depth passes so shadows match.
+// Instance kinds: 0 conifer, 1 broadleaf, 2 rock, 3 boulder, 15 bush, 22 swamp willow.
+const GLSL_PROP_SHAPE = `
+float propKind(float packed) { return floor(packed + 0.01); }
+vec3 propShape(float kind, float variation) {
+  float a = fract(variation * 7.31), b = fract(variation * 17.93);
+  if (kind < 0.5) return vec3(mix(0.80, 1.10, a), mix(1.12, 0.94, b), mix(0.80, 1.10, a));
+  if (kind < 1.5 || kind == 22.0) return vec3(mix(0.88, 1.16, a), mix(1.10, 0.90, b), mix(1.12, 0.90, a));
+  if (kind < 3.5) return vec3(mix(0.82, 1.26, a), mix(0.72, 1.16, b), mix(1.16, 0.84, a));
+  return vec3(1.0);
+}
+// Far trees pick one of four baked views; the choice belongs to the instance so it never changes on screen.
+float treeLayer(float kind, float variation) {
+  float species = kind < 0.5 ? 0.0 : (kind < 1.5 ? 1.0 : (kind == 22.0 ? 2.0 : 3.0));
+  return species * 4.0 + floor(fract(variation * 23.7) * 3.999);
+}
+`;
 
 const VS_PROPS = `#version 300 es
 layout(location=0) in vec3 aPos;
@@ -626,12 +688,14 @@ layout(location=6) in vec3 iPos;
 layout(location=7) in vec4 iParams; // scale, rotY, kind, variation (+ gesture amount fraction for villagers)
 uniform mat4 uViewProj, uLightVP;
 uniform float uTime;
+uniform vec3 uCamPos, uSunDir;
 out vec3 vPos, vNormal;
 out vec4 vShadow;
-out float vMat, vVar, vLocalY, vAux;
+out float vMat, vVar, vLocalY, vAux, vFade;
 out vec2 vUv;
 out vec3 vLeafN, vLocal, vLocalN;
 
+${GLSL_PROP_SHAPE}
 void nRotX(inout vec3 p, inout vec3 n, vec3 piv, float a) {
   float c = cos(a), s = sin(a);
   vec3 q = p - piv;
@@ -644,6 +708,7 @@ void nRotZ(inout vec3 p, inout vec3 n, vec3 piv, float a) {
   p = piv + vec3(q.x * c - q.y * s, q.x * s + q.y * c, q.z);
   n = vec3(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
 }
+invariant gl_Position;
 void main(){
   float scale = iParams.x, rot = iParams.y, variation = iParams.w;
   float c = cos(rot), s = sin(rot);
@@ -651,6 +716,17 @@ void main(){
   vec3 np = aPos;
   vec3 nn = aNormal;
   float npcPart = 0.0;
+  float kind = m < 30.5 ? propKind(iParams.z) : 99.0;
+  vec3 shape = propShape(kind, variation);
+  np *= shape;
+  nn = normalize(nn / shape);
+  if (m > 14.5 && m < 15.5) {
+    // Far tree card turns about its trunk to face the viewer.
+    vec2 f = normalize(uCamPos.xz - iPos.xz + vec2(1e-4, 0.0));
+    nn = vec3(f.x, 0.0, f.y);
+    np = vec3(f.y * np.x, np.y, -f.x * np.x);
+    c = 1.0; s = 0.0;
+  }
   if (m > 32.5 && m < 33.5) {
     // Procedural villager rig: decode role/variant/gesture/state from the packed variation word.
     float code = aUv.x;
@@ -792,10 +868,17 @@ void main(){
   vec3 world = iPos + lp * scale;
   vPos = world; vNormal = normalize(ln); vMat = aMat; vVar = variation; vLocalY = aPos.y;
   vAux = (m > 32.5 && m < 33.5) ? npcPart : iParams.z;
+  vFade = 0.0;
+  if (kind < 98.0) {
+    vFade = iParams.z - kind;
+    vAux = (m > 14.5 && m < 15.5) ? treeLayer(kind, variation) : kind;
+  }
   vUv = aUv;
   if (m > 29.5 && m < 30.5) vUv = vec2((floor(fract(variation * 9.71) * 2.999) + clamp(aUv.x, 0.015, 0.985)) / 3.0, aUv.y);
   vLeafN = normalize(lnLeaf); vLocal = aPos; vLocalN = normalize(aNormal);
   vShadow = uLightVP * vec4(world + normalize(ln) * 0.12, 1.0);
+  // A far card stands inside its own crown; read the shadow map from the sunlit side so it does not shade itself.
+  if (m > 14.5 && m < 15.5) vShadow = uLightVP * vec4(vPos + uSunDir * scale * 3.2, 1.0);
   gl_Position = uViewProj * vec4(world, 1.0);
 }`;
 
@@ -807,11 +890,17 @@ layout(location=6) in vec3 iPos;
 layout(location=7) in vec4 iParams;
 uniform mat4 uLightVP;
 uniform float uTime;
+uniform vec2 uFacing;
 out vec2 vUv;
-out float vMat;
+out float vMat, vLayer;
+${GLSL_PROP_SHAPE}
 void main(){
   float c = cos(iParams.y), s = sin(iParams.y);
-  vec3 lp = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
+  float kind = propKind(iParams.z);
+  vec3 np = aPos * propShape(kind, iParams.w);
+  if (aMat > 14.5 && aMat < 15.5) { np = vec3(uFacing.y * np.x, np.y, -uFacing.x * np.x); c = 1.0; s = 0.0; }
+  vLayer = treeLayer(kind, iParams.w);
+  vec3 lp = vec3(np.x * c - np.z * s, np.y, np.x * s + np.z * c);
   float leaf = ((aMat > 0.5 && aMat < 2.5) || aMat > 14.5) ? 1.0 : 0.0;
   float sway = leaf > 0.5 ? (aMat > 14.5 ? 0.55 : 1.0) : (aMat < 0.5 ? 0.18 : 0.0);
   float hLocal = max(aPos.y, 0.0);
@@ -830,17 +919,54 @@ void main(){
   gl_Position = uLightVP * vec4(iPos + lp * iParams.x, 1.0);
 }`;
 
+// Which tree fragments exist at all. The depth and lit passes share this: if they disagreed, crowns would show holes.
+const GLSL_TREE_CUT = `
+bool treeDithered(int m) {
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  // Near and far trees trade places through dither instead of popping. The far one is fully in before the
+  // near one starts to go, so the crown never has holes.
+  if (vFade > 0.02 && (vFade < 0.45 ? ign < vFade * 5.0 - 1.0 : ign >= 2.0 - (vFade - 0.5) * 5.0)) return true;
+  // Boughs brushing the lens thin out so standing in a tree never blinds the player.
+  if (m == 1 || m == 2 || m == 23) {
+    float near = distance(uCamPos, vPos);
+    if (near < 3.2 && ign > smoothstep(1.2, 3.2, near)) return true;
+  }
+  return false;
+}
+// Settled snow bridges the gaps between needles.
+float needleCut(float up) { return mix(0.38, 0.10, uSnowCover * smoothstep(0.05, 0.50, up)); }
+`;
+const FS_TREE_DEPTH = `#version 300 es
+precision highp float;
+in vec3 vPos, vNormal;
+in float vMat, vAux, vFade;
+in vec2 vUv;
+uniform vec3 uCamPos;
+uniform float uSnowCover;
+uniform sampler2D uFoliage0, uFoliage1, uFoliage2;
+uniform highp sampler2DArray uTreeArr;
+${GLSL_TREE_CUT}
+void main(){
+  int m = int(vMat + 0.5);
+  if (treeDithered(m)) discard;
+  if (m == 1) {
+    float up = normalize(vNormal).y;
+    if (texture(uFoliage0, vUv).a < needleCut(gl_FrontFacing ? up : -up)) discard;
+  } else if (m == 2) { if (texture(uFoliage1, vUv).a < 0.36) discard; }
+  else if (m == 23) { if (texture(uFoliage2, vUv).a < 0.36) discard; }
+  else if (m == 15) { if (texture(uTreeArr, vec3(vUv, vAux)).a < 0.42) discard; }
+}`;
 const FS_PROPS = `#version 300 es
 precision highp float;
 precision highp sampler2DArray;
 in vec3 vPos, vNormal;
 in vec4 vShadow;
-in float vMat, vVar, vLocalY, vAux;
+in float vMat, vVar, vLocalY, vAux, vFade;
 in vec2 vUv;
 in vec3 vLeafN, vLocal, vLocalN;
 out vec4 o;
-uniform sampler2D uDetail, uFoliage0, uFoliage1, uRockPattern, uTreeTex0, uTreeTex1, uGrassClumpTex, uWaterPlant, uFernTex, uGrassTuftTex;
-uniform sampler2DArray uAlbArr, uMatArr;
+uniform sampler2D uDetail, uFoliage0, uFoliage1, uFoliage2, uRockPattern, uGrassClumpTex, uWaterPlant, uFernTex, uGrassTuftTex;
+uniform sampler2DArray uAlbArr, uMatArr, uTreeArr;
 uniform sampler2D uHeightTex;
 uniform float uTexOn, uSwamp, uSize;
 uniform vec3 uSkyAmb, uGroundAmb, uTreeCol, uRockCol, uGrassCol, uSnowCol;
@@ -887,14 +1013,24 @@ vec3 lumMatch(vec3 proc, vec3 realA) {
   float lr = max(dot(realA, vec3(0.2126, 0.7152, 0.0722)), 0.004);
   return realA * (lp / lr);
 }
+${GLSL_TREE_CUT}
+// Half-width of a crown at a given height, by species; keeps far-card shading in step with the near model.
+float crownRadius(float species, float y) {
+  if (species < 0.5) return mix(2.55, 0.25, clamp((y - 1.0) / 8.6, 0.0, 1.0));
+  if (species > 2.5) return 1.0;
+  float t = clamp((y - 4.7) / 2.5, -1.0, 1.0);
+  return 2.5 * sqrt(max(1.0 - t * t, 0.04));
+}
 void main(){
+  if (treeDithered(int(vMat + 0.5))) discard;
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vPos);
   if (!gl_FrontFacing) N = -N;
   int m = int(vMat + 0.5);
   // Slightly desaturated, natural forest green derived from the preset palette.
   float treeLum = dot(uTreeCol, vec3(0.299, 0.587, 0.114));
-  vec3 treeNat = mix(uTreeCol, vec3(treeLum) * vec3(0.94, 1.04, 0.84), 0.36) * 0.92;
+  vec3 treeNat = mix(uTreeCol, vec3(treeLum) * vec3(0.94, 1.04, 0.84), 0.50) * 0.90;
+  if (uStyle > 0.5) treeNat = vec3(0.118, 0.124, 0.072);
   if (uSwamp > 0.5) treeNat = mix(treeNat, vec3(treeLum) * vec3(0.98, 1.02, 0.70), 0.46) * 0.90;
   vec3 albedo = vec3(0.5);
   float rough = 0.85;
@@ -902,7 +1038,9 @@ void main(){
   float npcRim = 0.0;
   float heightM = 0.0;
   bool bumpy = false;
-  bool foliage = (m == 1 || m == 2 || m == 15 || m == 16 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30 || m == 31);
+  vec3 leafN = vLeafN, baked = vec3(0.0);
+  float species = -1.0, leafLum = 0.0, bark = 0.0;
+  bool foliage = (m == 1 || m == 2 || m == 15 || m == 17 || m == 19 || m == 21 || m == 23 || m == 30 || m == 31);
   vec3 bp = vPos;
   vec2 gMatUv = vec2(0.0);
   float gMatLayer = 0.0, gMatK = 0.0;
@@ -918,7 +1056,7 @@ void main(){
     float g1 = vnoise(vec2(bkUv.x * 8.0, bkUv.y * 3.2) + vVar * 4.0);
     float g2 = vnoise(vec2(bkUv.x * 22.0, bkUv.y * 9.5 + vVar));
     float furrow = 0.58 + 0.42 * sin(bkUv.x * 28.0 + g1 * 8.0);
-    albedo = mix(vec3(0.058, 0.044, 0.030), vec3(0.185, 0.135, 0.085), g1 * 0.62 + g2 * 0.38) * furrow * (0.80 + 0.38 * vVar);
+    albedo = mix(vec3(0.088, 0.068, 0.049), vec3(0.262, 0.205, 0.145), g1 * 0.62 + g2 * 0.38) * furrow * (0.80 + 0.38 * vVar);
     albedo = mix(albedo, vec3(0.15, 0.20, 0.10), smoothstep(0.7, 0.95, g2) * 0.20 * (1.0 - smoothstep(0.5, 3.0, vLocalY)));
     vec3 bkA = texAlb(11.0, bkUv);
     albedo = mix(albedo, mix(lumMatch(albedo, bkA), bkA, 0.20), uTexOn * 0.82);
@@ -928,9 +1066,11 @@ void main(){
     bumpy = true;
   } else if (m == 1) { // conifer bough card (needle sprays with baked light/shade)
     vec4 tx = texture(uFoliage0, vUv);
-    if (tx.a < 0.38) discard;
+    // Settled snow bridges the gaps between needles.
+    if (tx.a < needleCut(N.y)) discard;
     float tl = clamp(dot(tx.rgb, vec3(0.30, 0.56, 0.14)) * 1.42, 0.0, 1.35);
-    float shade = mix(0.58, 1.05, smoothstep(0.8, 8.0, vLocalY));
+    leafLum = tl;
+    float shade = mix(0.72, 1.06, smoothstep(0.8, 8.0, vLocalY)) * mix(1.0, 0.46, smoothstep(7.4, 9.8, vLocalY));
     vec3 tint = mix(vec3(0.90, 0.98, 0.90), vec3(1.08, 1.00, 0.80), smoothstep(0.72, 0.97, vVar) * 0.45);
     albedo = treeNat * tint * tl * (0.76 + 0.42 * vVar) * shade;
     rough = 0.90;
@@ -938,26 +1078,33 @@ void main(){
     vec4 tx = texture(uFoliage1, vUv);
     if (tx.a < 0.36) discard;
     float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 0.0, 1.35);
-    float shade = mix(0.62, 1.06, smoothstep(2.0, 7.2, vLocalY));
-    float autumn = smoothstep(0.70, 0.95, vVar);
-    vec3 tint = mix(vec3(1.02, 1.04, 0.92), vec3(1.34, 1.10, 0.60), autumn);
+    leafLum = tl;
+    float shade = vAux > 14.5 && vAux < 15.5 ? 0.86 : mix(0.66, 1.06, smoothstep(2.0, 7.2, vLocalY));
+    vec3 tint = vAux > 21.5 ? mix(vec3(0.78, 0.92, 0.72), vec3(1.04, 0.94, 0.56), smoothstep(0.66, 0.96, vVar))
+      : mix(vec3(1.02, 1.04, 0.92), vec3(1.34, 1.10, 0.60), smoothstep(0.70, 0.95, vVar));
     albedo = treeNat * tint * tl * (0.80 + 0.36 * vVar) * shade;
     rough = 0.88;
-  } else if (m == 15) { // conifer far silhouette
-    vec4 tx = texture(uTreeTex0, vUv);
+  } else if (m == 15) { // far tree, baked from the near model: r light, g upward-facing, b distance from trunk
+    vec4 tx = texture(uTreeArr, vec3(vUv, vAux));
     if (tx.a < 0.42) discard;
-    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.56, 0.14)) * 1.38, 0.0, 1.3);
-    albedo = treeNat * vec3(0.92, 1.0, 0.90) * tl * (0.72 + 0.38 * vVar);
-    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.22) * 0.76;
+    species = floor(vAux / 4.0);
+    baked = tx.rgb;
+    leafLum = tx.r * 1.5;
+    vec3 tint = species < 0.5 ? mix(vec3(0.90, 0.98, 0.90), vec3(1.08, 1.00, 0.80), smoothstep(0.72, 0.97, vVar) * 0.45)
+      : (species > 1.5 && species < 2.5) ? mix(vec3(0.78, 0.92, 0.72), vec3(1.04, 0.94, 0.56), smoothstep(0.66, 0.96, vVar))
+      : mix(vec3(1.02, 1.04, 0.92), vec3(1.34, 1.10, 0.60), smoothstep(0.70, 0.95, vVar));
+    albedo = treeNat * tint * tx.r * 1.5 * (0.78 + 0.39 * vVar);
+    if (species < 0.5) albedo *= mix(1.0, 0.46, smoothstep(7.4, 9.8, vLocalY));
+    float bare = species < 0.5 ? 1.0 : (species < 1.5 ? 2.9 : (species < 2.5 ? 2.2 : 0.0));
+    bark = (1.0 - smoothstep(bare - 0.35, bare + 0.15, vLocalY)) * (1.0 - smoothstep(0.30, 0.62, abs(vLocal.x)));
+    albedo = mix(albedo, vec3(0.135, 0.105, 0.075) * (0.80 + 0.38 * vVar), bark);
+    float cr = crownRadius(species, vLocalY);
+    float side = clamp(vLocal.x, -cr, cr);
+    float fwdZ = sqrt(max(cr * cr - side * side, 0.0));
+    vec3 face = normalize(vNormal);
+    vec3 rad = vec3(face.z, 0.0, -face.x) * side + face * fwdZ * 0.55;
+    leafN = normalize(vec3(rad.x, 0.66 + max(vLocalY - 1.8, 0.0) * 0.11, rad.z));
     rough = 0.90;
-  } else if (m == 16) { // broadleaf far silhouette
-    vec4 tx = texture(uTreeTex1, vUv);
-    if (tx.a < 0.42) discard;
-    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 0.0, 1.3);
-    vec3 tintF = mix(vec3(1.00, 1.02, 0.90), vec3(1.32, 1.08, 0.58), smoothstep(0.70, 0.95, vVar));
-    albedo = treeNat * tintF * tl * (0.76 + 0.36 * vVar);
-    albedo = mix(albedo, vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722))), 0.22) * 0.78;
-    rough = 0.88;
   } else if (m == 17) { // lush grass tuft card (3-variant atlas, palette-matched)
     vec4 tx = texture(uGrassClumpTex, vUv);
     if (tx.a < 0.34) discard;
@@ -968,17 +1115,25 @@ void main(){
     albedo = tint * (0.17 + 1.12 * lr) * mix(vec3(1.0), tx.rgb / lr, 0.18) * (0.82 + 0.34 * vVar) * mix(0.66, 1.04, smoothstep(0.0, 0.58, hgt));
     if (uSwamp > 0.5) albedo *= vec3(0.74, 0.84, 0.66);
     rough = 0.92;
-  } else if (m == 3) { // rock
-    vec4 rp = texture(uRockPattern, bp.xz * 0.28 + bp.y * 0.17);
-    vec4 rp2 = texture(uRockPattern, bp.xz * 0.72 + bp.y * 0.41);
-    float strata = 0.50 + 0.60 * vnoise(bp.xz * 0.9 + bp.y * 0.4) + 0.20 * sin(bp.y * 1.6 + vVar * 9.0);
-    albedo = mix(uRockCol * 0.70, uRockCol * vec3(0.98, 0.92, 0.82), vVar) * (0.42 + 1.05 * rp.r) * (0.82 + 0.34 * rp2.r) * strata;
-    albedo *= 0.74 + 0.42 * rp.a;
-    N = normalize(N + vec3(rp.gb * 2.0 - 1.0, 0.0).xzy * 0.95 + vec3(rp2.gb * 2.0 - 1.0, 0.0).xzy * 0.45);
-    vec2 rkUv = bp.xz * 0.24 + vec2(bp.y * 0.08);
-    albedo = mix(albedo, lumMatch(albedo, texAlb(1.0, rkUv)), uTexOn * 0.60);
-    gMatUv = rkUv; gMatLayer = 1.0; gMatK = 0.46;
-    rough = 0.80;
+  } else if (m == 3) { // rock: scanned stone on three planes, moss on damp tops, dust and shade at the base
+    vec3 tw = pow(abs(N), vec3(4.0));
+    tw /= tw.x + tw.y + tw.z;
+    vec3 rp3 = bp * 0.42;
+    vec4 rp = texture(uRockPattern, rp3.zy) * tw.x + texture(uRockPattern, rp3.xz) * tw.y + texture(uRockPattern, rp3.xy) * tw.z;
+    vec3 scan = texAlb(1.0, rp3.zy) * tw.x + texAlb(1.0, rp3.xz) * tw.y + texAlb(1.0, rp3.xy) * tw.z;
+    float broad = vnoise(bp.xz * 0.55 + bp.y * 0.4 + vVar * 11.0);
+    float rockL = dot(uRockCol, vec3(0.2126, 0.7152, 0.0722));
+    vec3 stone = mix(uRockCol, vec3(rockL) * vec3(1.02, 1.0, 0.96), 0.55) * mix(0.82, 1.16, vVar);
+    albedo = stone * (0.52 + 0.80 * rp.r) * mix(0.84, 1.10, broad) * (0.70 + 0.36 * rp.a);
+    vec3 vein = scan / vec3(0.232, 0.146, 0.084);
+    float veinL = dot(vein, vec3(0.2126, 0.7152, 0.0722));
+    albedo = mix(albedo, stone * mix(0.84, 1.10, broad) * clamp(mix(vec3(veinL), vein, 0.25), 0.25, 2.2), uTexOn * 0.80);
+    N = normalize(N + (tw.x * vec3(0.0, rp.g - 0.5, rp.b - 0.5) + tw.y * vec3(rp.g - 0.5, 0.0, rp.b - 0.5) + tw.z * vec3(rp.g - 0.5, rp.b - 0.5, 0.0)) * 0.95);
+    float damp = 1.0 - uStyle;
+    float moss = smoothstep(0.42, 0.86, normalize(vNormal).y * 0.72 + broad * 0.42 + (rp.a - 0.5) * 0.35) * damp * (uSwamp > 0.5 ? 0.85 : 0.52);
+    albedo = mix(albedo, mix(uGrassCol * 0.52, treeNat * 0.80, 0.5) * (0.62 + 0.62 * rp.r), moss);
+    albedo *= mix(0.52, 1.0, smoothstep(0.02, 0.62, vLocalY));
+    rough = mix(0.80, 0.95, moss);
   } else if (m == 4) { // plaster wall: physical-scale limewash + scanned rough plaster PBR
     vec2 wuv = projUV(vLocal, vLocalN, 0.62);
     float g1 = vnoise(wuv * 2.2 + vVar * 3.0);
@@ -1162,11 +1317,12 @@ void main(){
     albedo = treeNat * vec3(0.86, 1.08, 0.80) * tl * (0.80 + 0.40 * vVar) * mix(0.62, 1.04, smoothstep(0.05, 0.95, vLocalY));
     rough = 0.90;
   } else if (m == 23) { // swamp willow / cypress canopy (olive green, mossy)
-    vec4 tx = texture(uFoliage1, vUv);
+    vec4 tx = texture(uFoliage2, vUv);
     if (tx.a < 0.36) discard;
-    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.30, 0.0, 1.35);
+    float tl = clamp(dot(tx.rgb, vec3(0.30, 0.58, 0.12)) * 1.42, 0.0, 1.35);
+    leafLum = tl;
     vec3 tintS = mix(vec3(0.78, 0.92, 0.72), vec3(1.04, 0.94, 0.56), smoothstep(0.66, 0.96, vVar));
-    albedo = treeNat * tintS * tl * (0.80 + 0.36 * vVar) * mix(0.56, 1.06, smoothstep(1.5, 6.2, vLocalY));
+    albedo = treeNat * tintS * tl * (0.80 + 0.36 * vVar) * mix(0.66, 1.06, smoothstep(1.2, 6.0, vLocalY));
     rough = 0.90;
   } else if (m == 30) { // world-fixed lush grass tussock (3-variant atlas)
     vec4 tx = texture(uGrassTuftTex, vUv);
@@ -1306,10 +1462,11 @@ void main(){
   } else if (m == 35) { // ground stain (kind 33): wet dark crimson pool with noisy spokes
     vec2 c = vUv - 0.5;
     float rr = clamp(length(c) * 2.0, 0.0, 1.0);
-    float spokes = vnoise(vec2(atan(c.y, c.x) * 3.4, rr * 2.6) + vVar * 9.0);
+    float spokes = vnoise(c * 11.0 + vVar * 9.0);
+    if (rr > 0.52 + 0.46 * vnoise(c * 7.0 + vVar * 23.0) + 0.12 * vnoise(c * 24.0)) discard;
     albedo = mix(vec3(0.075, 0.004, 0.007), vec3(0.022, 0.003, 0.005), smoothstep(0.15, 0.85, rr));
     albedo *= 0.72 + 0.55 * spokes;
-    rough = 0.24;
+    rough = 0.58;
   } else {
     albedo = uGrassCol * (0.6 + 0.4 * vVar); rough = 0.95;
   }
@@ -1322,12 +1479,21 @@ void main(){
   }
 
   // Winter: snow settles on roofs, stone caps and upward-facing surfaces; foliage gets a dusting.
-  float snowTop = smoothstep(0.22, 0.68, N.y);
+  // It follows the shape underneath, not the fine relief, so tile joints do not show through as dark specks.
+  vec3 faceN = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+  float snowTop = smoothstep(0.22, 0.68, mix(faceN.y, N.y, 0.15));
   float snowAlt = smoothstep(uSnowLine - 6.0, uSnowLine + 3.0, vPos.y);
   float snowW = max(uSnowCover, snowAlt) * snowTop;
   if (foliage) {
     snowW = max(uSnowCover * 0.42 * smoothstep(1.0, 6.5, vLocalY), snowAlt * (0.25 + 0.35 * N.y));
-    if (m == 15 || m == 16) snowW = uSnowCover * 0.45 * smoothstep(0.35, 0.95, vUv.y);
+    if (m == 1 || m == 2 || m == 15 || m == 23) {
+      // Snow lies along the lit tops of boughs and in clumps over a leafy crown, never as a solid sheet.
+      bool needle = m == 1 || (m == 15 && species < 0.5);
+      float lay = needle ? (m == 15 ? baked.g : smoothstep(0.10, 0.60, N.y)) : smoothstep(0.30, 0.85, leafN.y);
+      if (needle) lay = max(lay * 0.95, smoothstep(8.6, 10.2, vLocalY) * 0.7);
+      float clump = vnoise(vPos.xz * 1.7 + vPos.y * 1.3) * 0.75 + vnoise(vPos.zy * 5.3) * 0.25;
+      snowW = max(uSnowCover, snowAlt) * lay * (1.0 - bark) * smoothstep(0.30, 0.62, clump * 0.62 + (needle ? 0.18 + leafLum * 0.16 : leafLum * 0.62));
+    }
   }
   if (m == 9 || m == 12) snowW *= 0.12;
   if (m == 19 || m == 20) snowW *= 0.22;
@@ -1336,30 +1502,37 @@ void main(){
   if (m >= 33) snowW = 0.0;
   albedo = mix(albedo, uSnowCol * 0.94, snowW * 0.86);
   rough = mix(rough, 0.55, snowW * 0.78);
+  if (!foliage) N = normalize(mix(N, faceN, clamp(snowW, 0.0, 1.0) * 0.85));
 
   float sh = shadowFactor(vShadow, N, uSunDir) * cloudShadow(vPos) * terrainHorizon(vPos + N * 0.25, 46.0);
   vec3 col;
   if (foliage) {
     // Leaf cards: wrap-lit canopy with bent normals, upward sky fill, height AO and backlit translucency.
-    vec3 Nf = normalize(vLeafN + vec3(0.0, 0.18, 0.0));
+    vec3 Nf = normalize(leafN + vec3(0.0, 0.18, 0.0));
     float ndl = clamp(dot(Nf, uSunDir) * 0.70 + 0.30, 0.0, 1.0);
     float sunUp = 0.58 + 0.42 * clamp(uSunDir.y + 0.28, 0.0, 1.0);
-    float rCan = length(vLocal.xz);
-    float outer = smoothstep(0.18, 2.30, rCan);
+    // How close this leaf is to the outside of its crown: 0 at the trunk, 1 at the silhouette.
+    float outer = smoothstep(0.18, 2.30, length(vLocal.xz));
+    if (m == 1) outer = smoothstep(0.15, 0.95, length(vLocal.xz) / crownRadius(0.0, vLocalY));
+    else if (m == 2 && vAux < 14.5) outer = smoothstep(0.30, 1.05, length((vLocal - vec3(0.0, 4.6, 0.0)) * vec3(0.40, 0.46, 0.40)));
+    else if (m == 15) outer = baked.b;
     float heightT = smoothstep(0.4, 7.0, vLocalY);
     float aoF;
     if (m == 17 || m == 19 || m == 30 || m == 31) aoF = mix(0.78, 1.04, smoothstep(0.0, 1.4, vLocalY));
     else if (m == 21) aoF = mix(0.68, 1.02, smoothstep(0.05, 0.95, vLocalY));
-    else if (m == 15 || m == 16) aoF = 0.82;
     else aoF = mix(0.52, 1.0, outer) * mix(0.70, 1.0, heightT);
-    col = albedo * (uSunColor * ndl * sh * sunUp * 0.90 + uSkyAmb * (0.42 + 0.20 * Nf.y) + uGroundAmb * 0.34) * aoF;
+    // Sunlight passing through leaves turns warmer; needles and willow less so than broad leaves.
+    bool willow = m == 23 || species == 2.0 || (m == 2 && vAux > 21.5);
+    vec3 glowTint = m == 1 || species == 0.0 ? vec3(1.10, 1.0, 0.70) : (willow ? vec3(1.06, 0.92, 0.66) : mix(vec3(1.16, 1.02, 0.64), vec3(1.05, 1.0, 0.82), uStyle));
+    vec3 lit = albedo * mix(glowTint, vec3(1.0), max(snowW, bark));
+    col = lit * uSunColor * ndl * sh * sunUp * 0.90 + albedo * vec3(1.04, 1.0, 0.80) * (uSkyAmb * (0.42 + 0.20 * Nf.y) + uGroundAmb * 0.34) * aoF;
     // Proximity scattering: shaded inner leaves bounce warm sky light between neighbours, while outer
     // leaves and tips carry the bright backlit silhouette.
-    float inner = (m == 17 || m == 19 || m == 21 || m >= 15) ? 0.0 : (1.0 - outer) * (1.0 - heightT * 0.35);
+    float inner = (m > 15) ? 0.0 : (1.0 - outer) * (1.0 - heightT * 0.35);
     col += albedo * uSkyAmb * inner * 0.17 + albedo * uGroundAmb * (1.0 - heightT) * 0.12;
     float back = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.3);
     float rimV = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.0);
-    col += albedo * uSunColor * (back * (0.28 + 0.42 * outer) + rimV * (0.08 + 0.08 * outer)) * sh * mix(0.48, 1.0, max(heightT, outer));
+    col += lit * uSunColor * (back * (0.28 + 0.42 * outer) + rimV * (0.08 + 0.08 * outer)) * sh * mix(0.48, 1.0, max(heightT, outer));
     col += lampLight(albedo, N, vPos);
   } else {
     col = pbrLight(albedo, rough, N, V, uSunDir, uSunColor, sh, uSkyAmb, uGroundAmb);
@@ -1445,6 +1618,9 @@ vec3 bumpNormalUV(vec3 N, vec3 p, vec2 uv, vec2 nxy, float strength) {
   return normalize(N + (T * nxy.x + B * nxy.y) * strength);
 }
 void main(){
+  // Bodies pressed against the lens thin out so a crowd never blinds the player.
+  float lens = distance(uCamPos, vPos);
+  if (lens < 1.5 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) > smoothstep(0.65, 1.5, lens)) discard;
   vec3 albedo = texture(uAlbedo, vUv).rgb * uFactor;
   vec4 orm = texture(uOrm, vUv);
   float rough = clamp(orm.g * uRoughness, 0.06, 1.0);
@@ -1462,7 +1638,9 @@ void main(){
   col += (uSkyAmb * 0.5 + uSunColor * max(dot(Nm, uSunDir), 0.0) * 0.18) * fres * 0.30;
   col *= mix(1.0, orm.r, 0.35);
   if (metal > 0.5) col = mix(col, albedo * (uSunColor * 0.3 + uSkyAmb * 0.7), 0.35);
-  col = mix(col, vec3(1.0, 0.20, 0.14) * (0.55 + 0.45 * max(dot(Nm, V), 0.0)), clamp(uHurt, 0.0, 1.0) * 0.55);
+  // A struck body flushes along its outline and keeps its own cloth and skin readable.
+  float struck = clamp(uHurt, 0.0, 1.0);
+  col = mix(col, col * vec3(1.55, 0.62, 0.55), struck * 0.45) + vec3(0.80, 0.07, 0.04) * pow(1.0 - max(dot(Nm, V), 0.0), 3.0) * struck * 0.55;
   float dist = length(vPos - uCamPos);
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
@@ -1622,6 +1800,75 @@ void main(){
   o = vec4(vec3(1.0, 0.62, 0.28) * 1.15 * g * k, 1.0);
 }`;
 
+// Short-lived combat particles from Blood: sparks stretch along their flight, dust faces the camera.
+const VS_SPRITE = `#version 300 es
+layout(location=0) in vec2 aCorner;
+layout(location=1) in vec4 iPosSize;
+layout(location=2) in vec4 iVelFade;
+layout(location=3) in vec2 iKindSeed; // 0 spark, 1 dust
+uniform mat4 uViewProj;
+uniform vec3 uCamPos, uCamRight, uCamUp;
+out vec2 vUv;
+out vec3 vMisc;
+void main(){
+  vec3 at = iPosSize.xyz, world;
+  if (iKindSeed.x < 0.5) {
+    float speed = length(iVelFade.xyz);
+    vec3 along = iVelFade.xyz / max(speed, 0.001);
+    vec3 across = normalize(cross(along, at - uCamPos) + vec3(1e-5));
+    world = at + along * aCorner.y * (iPosSize.w + speed * 0.016) + across * aCorner.x * iPosSize.w;
+  } else {
+    float a = iKindSeed.y * 6.2831, c = cos(a), s = sin(a);
+    vec2 q = mat2(c, s, -s, c) * aCorner * iPosSize.w;
+    world = at + uCamRight * q.x + uCamUp * q.y;
+  }
+  vUv = aCorner * 0.5 + 0.5;
+  vMisc = vec3(iKindSeed, iVelFade.w);
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const FS_SPRITE = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in vec3 vMisc;
+out vec4 o;
+uniform sampler2D uPuff;
+uniform vec3 uDust, uSunColor, uSkyAmb;
+void main(){
+  if (vMisc.x < 0.5) {
+    vec2 c = vUv * 2.0 - 1.0;
+    float core = max(1.0 - abs(c.x), 0.0) * max(1.0 - c.y * c.y, 0.0);
+    vec3 heat = mix(vec3(1.0, 0.26, 0.05), vec3(1.0, 0.80, 0.46), vMisc.z * core);
+    o = vec4(heat * core * core * vMisc.z * 5.5, 0.0);
+    return;
+  }
+  float a = texture(uPuff, vUv).a * vMisc.z * 0.42;
+  if (a < 0.006) discard;
+  vec3 lit = uDust * (uSunColor * 0.30 + uSkyAmb * 0.75);
+  o = vec4(lit * a, a);
+}`;
+
+// Ribbon swept by a blade: aEdge.x = age 0..1, aEdge.y = 0 at the guard, 1 at the tip.
+const VS_TRAIL = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aEdge;
+uniform mat4 uViewProj;
+out vec3 vEdge;
+void main(){ vEdge = aEdge; gl_Position = uViewProj * vec4(aPos, 1.0); }`;
+
+const FS_TRAIL = `#version 300 es
+precision highp float;
+in vec3 vEdge;
+out vec4 o;
+uniform vec3 uTint;
+void main(){
+  float tail = (1.0 - vEdge.x) * (1.0 - vEdge.x);
+  float body = smoothstep(0.10, 0.92, vEdge.y) * (1.0 - smoothstep(0.985, 1.0, vEdge.y));
+  float lip = smoothstep(0.86, 0.96, vEdge.y);
+  float k = tail * vEdge.z * (body * 0.16 + lip * 0.42);
+  o = vec4(uTint * k, k * 0.25);
+}`;
+
 const VS_CONTACT = `#version 300 es
 layout(location=0) in vec2 aCorner;
 layout(location=1) in vec4 iPosSize; // x, y, z, radius
@@ -1728,7 +1975,7 @@ void main(){
   if (part == 0) {
     albedo = sleeveC * (0.80 + 0.30 * weave) * (0.90 + 0.18 * grain); rough = 0.86;
   } else if (part == 1) {
-    albedo = gloveC * (0.82 + 0.28 * grain); rough = 0.54;
+    albedo = gloveC * 0.40 * (0.62 + 0.34 * grain + 0.30 * weave); rough = 0.74;
   } else if (part == 2) {
     albedo = bladeC * (0.86 + 0.20 * grain);
     rough = 0.20;
@@ -1739,18 +1986,29 @@ void main(){
     albedo = mix(glowC, vec3(1.0), 0.30);
     emit = glowC * glow * (0.58 + 0.34 * smoothstep(0.10, 0.78, vLocalY)) * (0.88 + 0.12 * sin(uTime * 3.2 + vLocalY * 9.0));
     rough = 0.30;
+  } else if (part == 5) {
+    albedo = trimC * 0.42 * (0.80 + 0.32 * weave); rough = 0.74;
   } else {
-    albedo = trimC * (0.84 + 0.26 * weave); rough = 0.74;
+    albedo = gloveC * 0.30 * (0.80 + 0.34 * grain); rough = 0.70;
   }
-  vec3 N = normalize(vNormal);
   vec3 V = normalize(-vViewPos);
+  vec3 N = normalize(vNormal);
+  if (dot(N, V) < 0.0) N = -N;
   float ndl = max(dot(N, uSunView), 0.0);
   vec3 H = normalize(uSunView + V);
   float spec = pow(max(dot(N, H), 0.0), mix(10.0, 96.0, 1.0 - rough)) * (0.25 + 0.75 * (1.0 - rough));
   vec3 amb = mix(uGroundAmb, uSkyAmb, 0.55 + 0.45 * N.y);
   vec3 col = albedo * (uSunColor * (ndl * 0.32 + 0.04) + amb * 0.80) + uSunColor * spec * (part == 2 ? 0.16 : 0.22) + emit;
   // A soft camera-side fill keeps the hand readable in shade and at dusk.
-  col += albedo * vec3(0.15, 0.16, 0.18) * (0.65 + 0.35 * max(N.y, 0.0));
+  col += albedo * vec3(0.15, 0.16, 0.18) * (0.55 + 0.45 * max(N.y, 0.0)) * (0.45 + 0.55 * max(dot(N, V), 0.0));
+  if (part == 2 || part == 3) {
+    // Polished metal mirrors a bright sky, a dark horizon line and the ground.
+    vec3 R = reflect(-V, N);
+    float h = R.y + (grain - 0.5) * 0.10;
+    vec3 env = mix(uGroundAmb * 0.8, uSkyAmb * 1.7 + uSunColor * 0.10, smoothstep(-0.10, 0.45, h)) * (0.45 + 0.55 * smoothstep(0.0, 0.22, abs(h)));
+    float fres = 0.55 + 0.45 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    col = mix(col * 0.55, env * albedo * 1.7, fres * 0.62) + uSunColor * spec * 0.30 + emit;
+  }
   // Darkened steel reads as metal rather than clipping to white in direct sun.
   if (part == 2) col *= 0.64;
   else if (part == 3) col *= 0.86;
@@ -1834,7 +2092,7 @@ void main(){
 
   vec3 shallow = uWaterCol * 1.15 + vec3(0.012, 0.045, 0.045);
   vec3 deep = uWaterCol * 0.35 + vec3(0.008, 0.028, 0.038);
-  vec3 body = mix(shallow, deep, smoothstep(0.0, 4.0, depth));
+  vec3 body = mix(shallow, deep, 1.0 - exp(-depth * 0.62));
   body += vec3(0.018, 0.050, 0.044) * (1.0 - smoothstep(0.0, 1.8, depth)) * (0.45 + 0.55 * vnoise(vPos.xz * 2.4 + uTime * 0.7));
   body *= mix(0.5, 1.0, max(uSunDir.y, 0.0)) * (uSunColor * 0.42 + uSkyAmb * 0.55);
   body = mix(body, (body * vec3(0.62, 0.76, 0.46) + vec3(0.010, 0.018, 0.005)) * 0.88, uSwamp * 0.78);
@@ -1845,21 +2103,22 @@ void main(){
   float glint = pow(max(0.0, spN - 0.58) * 2.4, 4.0) * pow(max(ndh, 0.0), 90.0);
   spec += glint * 17.0;
   vec3 col = mix(body, refl, fres) + uSunColor * spec * smoothstep(0.0, 0.15, uSunDir.y) * clamp(0.25 + 2.2 * fres, 0.25, 1.0);
-  // Layered shoreline foam: animated lace bands rolling toward the beach.
-  float shore = 1.0 - smoothstep(0.0, 0.34, depth);
-  float fnoise = vnoise(vPos.xz * 2.1 + vec2(uTime * 0.4, -uTime * 0.35));
-  float bands = 0.5 + 0.5 * sin(depth * 27.0 - uTime * 2.7 + fnoise * 5.5);
-  float foam = shore * smoothstep(0.52, 0.92, fnoise * 0.72 + bands * 0.36) * 0.34;
-  foam += (1.0 - smoothstep(0.0, 0.75, depth)) * smoothstep(0.80, 0.98, fnoise) * 0.10;
-  foam *= (1.0 - uSwamp * 0.70);
-  col = mix(col, vec3(0.82, 0.87, 0.89) * (uSunColor * 0.35 + 0.45), clamp(foam, 0.0, 0.42));
+  // Shoreline foam: a thin wet lip at the waterline and two broken swash lines that drift in and thin out.
+  float lace = vnoise(vPos.xz * 1.7 + vec2(uTime * 0.22, -uTime * 0.18)) * 0.62 + vnoise(vPos.xz * 5.3 - uTime * 0.16) * 0.38;
+  float swash = fract(depth * 1.9 + uTime * 0.16 + (lace - 0.5) * 0.55);
+  float line = smoothstep(0.62, 0.90, swash) * (1.0 - smoothstep(0.90, 1.0, swash));
+  float foam = line * (1.0 - smoothstep(0.10, 0.95, depth)) * smoothstep(0.34, 0.66, lace) * 0.42;
+  foam += (1.0 - smoothstep(0.02, 0.16, depth)) * smoothstep(0.30, 0.62, lace) * 0.36;
+  foam *= (1.0 - uSwamp * 0.80) * inside * (1.0 - smoothstep(120.0, 420.0, dcam) * 0.6);
+  col = mix(col, vec3(0.84, 0.88, 0.89) * (uSunColor * 0.30 + uSkyAmb * 0.62), clamp(foam, 0.0, 0.55));
 
   float dist = dcam;
   float hf = exp(-max(vPos.y - uWaterLevel, 0.0) / uFogHeight);
   float fog = 1.0 - exp(-dist * uFogDensity * (0.45 + 0.85 * hf));
   vec3 vdir = normalize(vPos - uCamPos);
   vec3 fogCol = skyFog(vdir);
-  col = mix(col, fogCol, clamp(fog, 0.0, 0.96));
+  fog = max(clamp(fog, 0.0, 0.96), smoothstep(uSize * 0.9, uSize * 5.5, dist));
+  col = mix(col, fogCol, fog);
   // Depth-based clarity: clear shallows over the sand, fully opaque once deeper than ~0.85 m.
   // Deep water never reveals the submerged terrain mesh, so its square rim cannot show through.
   float alpha = mix(0.52, 1.0, smoothstep(0.0, 0.85, depth));
@@ -1872,6 +2131,7 @@ in vec2 vUv; out vec4 o;
 uniform sampler2D uDepth;
 uniform mat4 uInvViewProj, uViewProj;
 uniform vec3 uCamPos;
+uniform vec2 uDepthAB; // projection terms that turn stored depth back into metres in front of the eye
 float h21(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 vec3 wpos(vec2 uv){
   vec4 p = uInvViewProj * vec4(uv * 2.0 - 1.0, texture(uDepth, uv).r * 2.0 - 1.0, 1.0);
@@ -1881,6 +2141,9 @@ void main(){
   // Sky pixels (cleared depth) have no occlusion; skip the hemisphere taps and blur input.
   if (texture(uDepth, vUv).r >= 0.99999) { o = vec4(1.0); return; }
   vec3 P = wpos(vUv);
+  // Past this range the sample radius is under a pixel and depth precision only adds dark noise.
+  float reach = 1.0 - smoothstep(140.0, 240.0, distance(P, uCamPos));
+  if (reach <= 0.0) { o = vec4(1.0); return; }
   vec3 Pr = wpos(vUv + vec2(0.0025, 0.0));
   vec3 Pu = wpos(vUv + vec2(0.0, 0.0025));
   vec3 N = normalize(cross(Pu - P, Pr - P));
@@ -1891,23 +2154,22 @@ void main(){
   vec3 up = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up, N));
   vec3 B = cross(N, T);
+  // Taps are offsets from P, so project the frame once instead of every tap.
+  vec4 Pc = uViewProj * vec4(P, 1.0);
+  vec4 Tc = uViewProj * vec4(T, 0.0), Bc = uViewProj * vec4(B, 0.0), Nc = uViewProj * vec4(N, 0.0);
   for (int i = 0; i < 8; i++) {
     float fi = float(i);
     float a = ang + fi * 2.399963;
     float r = sqrt((fi + 0.5) / 8.0);
     float z = sqrt(max(0.0, 1.0 - r * r));
-    vec3 dir = T * cos(a) * r + B * sin(a) * r + N * z;
-    vec3 S = P + dir * radius * (0.35 + 0.65 * r);
-    vec4 clip = uViewProj * vec4(S, 1.0);
+    vec4 clip = Pc + (Tc * cos(a) * r + Bc * sin(a) * r + Nc * z) * radius * (0.35 + 0.65 * r);
     vec2 suv = clip.xy / clip.w * 0.5 + 0.5;
     if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
-    vec3 SP = wpos(suv);
-    float sampleDist = distance(SP, uCamPos);
-    float pointDist = distance(S, uCamPos);
-    float range = smoothstep(0.0, 1.0, radius / max(abs(sampleDist - pointDist), 0.001));
-    occ += sampleDist < pointDist - 0.12 ? range : 0.0;
+    float seen = uDepthAB.y / (textureLod(uDepth, suv, 0.0).r * 2.0 - 1.0 + uDepthAB.x);
+    float ahead = clip.w - seen;
+    occ += ahead > 0.12 ? smoothstep(0.0, 1.0, radius / ahead) : 0.0;
   }
-  float ao = 1.0 - clamp(occ / 8.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground);
+  float ao = 1.0 - clamp(occ / 8.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground) * reach;
   o = vec4(ao, ao, ao, 1.0);
 }`;
 
@@ -2005,7 +2267,9 @@ void main(){
     }
     float T = exp(-optical);
     // Height fog dims contrast with distance; in-scatter is kept gentle so low sun never washes the frame white.
-    col = col * mix(1.0, T, 0.45) + scatterColor * (1.0 - T) * 0.055;
+    // Far surfaces have already dissolved into the sky colour, so the effect fades out before the horizon.
+    float nearAir = 1.0 - smoothstep(260.0, 1300.0, dist);
+    col = mix(col, col * mix(1.0, T, 0.45) + scatterColor * (1.0 - T) * 0.055, nearAir);
   }
 
   col *= mix(0.48, 1.0, texture(uAO, vUv).r);
@@ -2092,11 +2356,14 @@ const progSky = program(VS_FULL, FS_SKY);
 const progTerrain = program(VS_TERRAIN, FS_TERRAIN);
 const progDepthTerrain = program(VS_DEPTH_TERRAIN, FS_DEPTH);
 const progProps = program(VS_PROPS, FS_PROPS);
+const progTreeDepth = program(VS_PROPS, FS_TREE_DEPTH);
 const progCharacter = program(VS_CHARACTER, FS_CHARACTER);
 const progDepthProps = program(VS_PROPS_DEPTH, FS_DEPTH_ALPHA);
 const progBirds = program(VS_BIRDS, FS_BIRDS);
 const progSmoke = program(VS_FX, FS_SMOKE);
 const progGlow = program(VS_FX, FS_GLOW);
+const progSprite = program(VS_SPRITE, FS_SPRITE);
+const progTrail = program(VS_TRAIL, FS_TRAIL);
 const progWater = program(VS_WATER, FS_WATER);
 const progAO = program(VS_FULL, FS_AO);
 const progBright = program(VS_FULL, FS_BRIGHT);
@@ -2129,88 +2396,188 @@ const contactBuf = gl.createBuffer();
 const PRESET_NAMES = ['ALPINE DAWN', 'DUNE SEA', 'COASTAL ISLES', 'SNOW BASIN', 'MISTY MIRE'];
 
 // Procedural foliage cards (conifer needles, broadleaf cluster) drawn once on a canvas.
-let foliageTex = [null, null];
+let foliageTex = [null, null, null]; // conifer boughs, broadleaf spray, willow strands
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
+// Uploads an alpha-cut texture with hand-built mips. Colour is averaged by coverage and bled outward, so
+// cut edges carry no dark halo, and each level keeps the share of solid pixels, so leaves do not thin out
+// with distance. `layers` images are stacked in `data`; more than one makes a texture array.
+const CUTOUT = 0.40;
+function cutoutTexture(data, w, h, layers = 1, target = gl.TEXTURE_2D) {
+  const tex = gl.createTexture();
+  gl.bindTexture(target, tex);
+  const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+  if (layers > 1) gl.texStorage3D(target, levels, gl.RGBA8, w, h, layers);
+  else gl.texStorage2D(target, levels, gl.RGBA8, w, h);
+  const size = w * h * 4;
+  for (let layer = 0; layer < layers; layer++) {
+    const src = data.subarray(layer * size, (layer + 1) * size);
+    let solid = 0;
+    const base = new Float32Array(size);
+    for (let i = 0; i < size; i += 4) {
+      const a = src[i + 3] / 255;
+      base[i] = src[i] * a; base[i + 1] = src[i + 1] * a; base[i + 2] = src[i + 2] * a; base[i + 3] = a;
+      if (a >= CUTOUT) solid++;
+    }
+    const share = solid / (w * h);
+    const chain = [{ w, h, px: base }];
+    while (chain.length < levels) {
+      const s = chain[chain.length - 1];
+      const nw = Math.max(1, s.w >> 1), nh = Math.max(1, s.h >> 1);
+      const px = new Float32Array(nw * nh * 4);
+      const sx = s.w > 1 ? 4 : 0, sy = s.h > 1 ? s.w * 4 : 0;
+      for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+        const a = (Math.min(y * 2, s.h - 1) * s.w + Math.min(x * 2, s.w - 1)) * 4, o = (y * nw + x) * 4;
+        for (let c = 0; c < 4; c++) px[o + c] = (s.px[a + c] + s.px[a + sx + c] + s.px[a + sy + c] + s.px[a + sx + sy + c]) * 0.25;
+      }
+      chain.push({ w: nw, h: nh, px });
+    }
+    let coarse = null;
+    for (let l = levels - 1; l >= 0; l--) {
+      const { w: lw, h: lh, px } = chain[l];
+      const n = lw * lh;
+      let gain = 1;
+      if (l > 0) {
+        const bins = new Uint32Array(256);
+        for (let i = 3; i < px.length; i += 4) bins[Math.min(255, px[i] * 255) | 0]++;
+        let seen = 0, t = 255;
+        while (t > 1 && seen + bins[t] < share * n) seen += bins[t--];
+        gain = Math.min(4, Math.max(1, CUTOUT / (t / 255)));
+      }
+      const out = new Uint8Array(n * 4);
+      for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
+        const o = (y * lw + x) * 4, a = px[o + 3];
+        const k = coarse ? (Math.min(y >> 1, coarse.h - 1) * coarse.w + Math.min(x >> 1, coarse.w - 1)) * 4 : -1;
+        const keep = k < 0 ? 1 : Math.min(1, a * 4);
+        for (let c = 0; c < 3; c++) {
+          const own = a > 0.002 ? px[o + c] / a : 0;
+          out[o + c] = k < 0 ? own : own * keep + coarse.px[k + c] * (1 - keep);
+        }
+        out[o + 3] = Math.min(255, a * gain * 255);
+      }
+      if (layers > 1) gl.texSubImage3D(target, l, 0, 0, layer, lw, lh, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      else gl.texSubImage2D(target, l, 0, 0, lw, lh, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      coarse = { w: lw, h: lh, px: out };
+    }
+  }
+  gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+function cutoutFromCanvas(cv) {
+  const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+  return cutoutTexture(new Uint8Array(px.buffer), cv.width, cv.height);
+}
+
 function makeFoliageTexture(kind) {
   const size = 1024;
   const cv = document.createElement('canvas'); cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, size, size);
-  let seed = kind === 0 ? 987654321 : 123456789;
+  let seed = [987654321, 123456789, 55667788][kind];
   const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
   if (kind === 0) {
-    // Conifer bough spray: drooping woody stems with dense, individually lit 1K needles.
-    const boughs = 12;
-    for (let b = 0; b < boughs; b++) {
-      const y0 = 0.035 + b * 0.078;
-      const dir = b % 2 === 0 ? 1 : -1;
-      const reach = 0.30 + b * 0.015;
-      // soft shadow pass under each bough for depth
-      for (let i = 0; i < 420; i++) {
-        const t = Math.pow(rnd(), 0.72);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.055;
-        const py = y0 + 0.065 * t + 0.026 + (rnd() - 0.5) * 0.045;
-        ctx.strokeStyle = `rgba(14,34,18,${0.26 + rnd() * 0.26})`;
-        ctx.lineWidth = 3.0 + rnd() * 3.2;
-        ctx.beginPath(); ctx.moveTo(px * size, py * size);
-        ctx.lineTo((px + dir * (0.028 + rnd() * 0.045)) * size, (py + (rnd() - 0.3) * 0.045) * size);
-        ctx.stroke();
+    // Three strips, stem running left to right: two flat spruce boughs, then the upright leader.
+    const needles = (x0, y0, x1, y1, len, spread, lit0, lit1, width) => {
+      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy), ang = Math.atan2(dy, dx);
+      const n = Math.max(3, Math.floor(L / 2.6));
+      for (let i = 0; i < n; i++) {
+        const t = i / n, side = i % 2 ? 1 : -1;
+        const a = ang + side * (spread + (rnd() - 0.5) * 0.5);
+        const l = len * (0.72 + rnd() * 0.5) * (1 - 0.35 * t);
+        const lit = (lit0 + (lit1 - lit0) * t) * (0.74 + rnd() * 0.46);
+        const v = Math.floor(Math.min(1, lit) * 214 + 16);
+        ctx.strokeStyle = `rgb(${Math.floor(v * 0.84)},${Math.min(255, v + 8)},${Math.floor(v * 0.70)})`;
+        ctx.lineWidth = width * (0.8 + rnd() * 0.5);
+        const px = x0 + dx * t, py = y0 + dy * t;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); ctx.stroke();
       }
-      ctx.strokeStyle = 'rgba(98,78,56,0.96)'; ctx.lineWidth = 5.2; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(size * 0.5, y0 * size);
-      ctx.quadraticCurveTo(size * (0.5 + dir * reach * 0.55), y0 * size + 16, size * (0.5 + dir * reach), (y0 + 0.066) * size);
-      ctx.stroke();
-      for (let w = 0; w < 8; w++) {
-        const t = 0.16 + w * 0.11;
-        const sx0 = size * (0.5 + dir * reach * t), sy0 = y0 * size + 0.066 * t * size;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sx0 + dir * 24 + (rnd() - 0.5) * 18, sy0 + 30 + rnd() * 20); ctx.stroke();
+    };
+    ctx.lineCap = 'round';
+    const bough = (yc, half) => {
+      const twigs = 17, x0 = 6, reach = size * 0.955;
+      for (const pass of [0, 1]) {
+        for (let k = 0; k < twigs; k++) {
+          const t = 0.03 + (k / twigs) * 0.92;
+          const wide = Math.min(1, 0.50 + t * 1.9) * Math.pow(1 - t, 0.62);
+          for (const side of [-1, 1]) {
+            const a = side * (0.98 - 0.34 * t + (rnd() - 0.5) * 0.16);
+            const L = half * 1.02 * wide / Math.sin(Math.abs(a)) * (0.80 + rnd() * 0.22);
+            const bx = x0 + reach * (t + (side > 0 ? 0.022 : 0)), ex = bx + Math.cos(a) * L, ey = yc + Math.sin(a) * L;
+            if (pass === 0) {
+              ctx.strokeStyle = 'rgb(58,48,36)'; ctx.lineWidth = 4;
+              ctx.beginPath(); ctx.moveTo(bx, yc); ctx.lineTo(ex, ey); ctx.stroke();
+              needles(bx, yc, ex, ey, 24, 0.95, 0.10, 0.26, 4.6);
+            } else {
+              for (const [f, sd] of [[0.42, 1], [0.60, -1]]) {
+                const mx = bx + (ex - bx) * f, my = yc + (ey - yc) * f;
+                needles(mx, my, mx + Math.cos(a + sd * 0.62) * L * 0.32, my + Math.sin(a + sd * 0.62) * L * 0.32, 14, 0.72, 0.30, 0.74, 3.0);
+              }
+              needles(bx, yc, ex, ey, 17, 0.70, 0.24, 0.92, 3.0);
+            }
+          }
+        }
       }
-      for (let i = 0; i < 1050; i++) {
-        const t = Math.pow(rnd(), 0.68);
-        const px = 0.5 + dir * reach * t + (rnd() - 0.5) * 0.060;
-        const py = y0 + 0.066 * t + 0.024 * Math.sin(t * 6.0) + (rnd() - 0.5) * 0.044;
-        const ang = Math.PI * 0.5 + dir * (0.18 + rnd() * 1.08);
-        const len = 0.017 + rnd() * 0.040;
-        const lit = (0.32 + 0.68 * Math.min(1, t * 1.18)) * (0.60 + rnd() * 0.55);
-        const gg = Math.floor(70 + lit * 116);
-        ctx.strokeStyle = `rgba(${Math.floor(gg * 0.82)},${gg + 6},${Math.floor(gg * 0.70)},${0.74 + rnd() * 0.26})`;
-        ctx.lineWidth = 1.7 + rnd() * 2.5;
-        ctx.beginPath(); ctx.moveTo(px * size, py * size);
-        ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size);
+      ctx.strokeStyle = 'rgb(84,68,50)'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(0, yc); ctx.lineTo(x0 + reach * 0.9, yc); ctx.stroke();
+      needles(x0 + reach * 0.1, yc, x0 + reach, yc, 18, 0.62, 0.30, 0.90, 3.2);
+    };
+    bough(size * 0.18, size * 0.165);
+    bough(size * 0.54, size * 0.165);
+    const yl = size * 0.87;
+    for (let k = 0; k < 9; k++) {
+      const x = size * (0.03 + k * 0.095), L = size * 0.105 * Math.pow(1 - k / 9.6, 0.8);
+      for (const side of [-1, 1]) {
+        needles(x, yl, x + L * 0.62, yl + side * L, 17, 0.75, 0.16, 0.40, 4.4);
+        needles(x, yl, x + L * 0.66, yl + side * L, 14, 0.70, 0.34, 0.94, 3.0);
+      }
+    }
+    needles(size * 0.02, yl, size * 0.955, yl, 18, 0.55, 0.40, 0.95, 3.4);
+  } else if (kind === 2) {
+    // Willow curtain: long hanging strands with narrow alternating leaves, dense at the top.
+    ctx.lineCap = 'round';
+    for (const back of [true, false]) {
+      const strands = back ? 30 : 24;
+      for (let k = 0; k < strands; k++) {
+        const x0 = size * (0.05 + 0.90 * (k + rnd() * 0.8) / strands);
+        const len = size * (0.52 + rnd() * 0.44), drift = (rnd() - 0.5) * 60, phase = rnd() * 6.28;
+        const at = (t) => [x0 + drift * t * t + Math.sin(t * 5 + phase) * 7, 4 + len * t];
+        ctx.strokeStyle = back ? 'rgb(52,58,34)' : 'rgb(96,92,54)'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(...at(0));
+        for (let t = 0.1; t <= 1.001; t += 0.1) ctx.lineTo(...at(t));
         ctx.stroke();
-        if (rnd() > 0.66) {
-          ctx.strokeStyle = `rgba(${Math.floor(gg * 1.06)},${gg + 38},${Math.floor(gg * 0.78)},0.80)`;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo((px + Math.cos(ang) * len * 0.50) * size, (py + Math.sin(ang) * len * 0.50) * size);
-          ctx.lineTo((px + Math.cos(ang) * len) * size, (py + Math.sin(ang) * len) * size); ctx.stroke();
+        const leaves = Math.floor(len / 9);
+        for (let i = 0; i < leaves; i++) {
+          const t = i / leaves, [x, y] = at(t), side = i % 2 ? 1 : -1;
+          const L = (22 + rnd() * 14) * (1 - 0.45 * t), a = Math.PI / 2 - side * (0.42 + rnd() * 0.34);
+          const v = Math.floor((back ? 52 : 108) + (back ? 40 : 92) * (0.35 + 0.65 * t) * (0.6 + rnd() * 0.6));
+          ctx.fillStyle = `rgb(${Math.floor(v * 0.86)},${Math.min(255, v + 10)},${Math.floor(v * 0.56)})`;
+          ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(L * 0.4, 4.6, L, 0); ctx.quadraticCurveTo(L * 0.4, -4.6, 0, 0); ctx.fill();
+          ctx.restore();
         }
       }
     }
   } else {
-    // Broadleaf spray: arching branchlets carrying distinct pointed leaves (halves, midribs, soft outlines).
+    // Broadleaf spray: arching branchlets carrying distinct pointed leaves (two-tone halves, midrib and veins).
     const leaf = (x, y, L, W, ang, lit, warm) => {
       const r0 = Math.floor(30 + lit * 58 + warm * 30), g0 = Math.floor(72 + lit * 84), b0 = Math.floor(24 + lit * 36);
       L *= size; W *= size;
       ctx.save(); ctx.translate(x * size, y * size); ctx.rotate(ang);
-      // lower (shaded) half
-      ctx.fillStyle = `rgba(${r0},${g0},${b0},${0.93 + rnd() * 0.07})`;
-      ctx.beginPath(); ctx.moveTo(-L, 0);
-      ctx.quadraticCurveTo(-L * 0.10, W, L, 0); ctx.quadraticCurveTo(-L * 0.15, W * 0.62, -L, 0); ctx.fill();
-      // upper half catches the light
-      ctx.fillStyle = `rgba(${Math.min(255, r0 + 28)},${Math.min(255, g0 + 26)},${b0 + 12},${0.94 + rnd() * 0.06})`;
-      ctx.beginPath(); ctx.moveTo(-L, 0);
-      ctx.quadraticCurveTo(-L * 0.12, -W, L, 0); ctx.quadraticCurveTo(-L * 0.15, -W * 0.62, -L, 0); ctx.fill();
-      // sunlit rim along the top edge
-      ctx.strokeStyle = `rgba(${Math.min(255, r0 + 56)},${Math.min(255, g0 + 46)},${b0 + 22},${0.35 + lit * 0.30})`;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath(); ctx.moveTo(-L * 0.94, 0); ctx.quadraticCurveTo(-L * 0.12, -W, L * 0.96, 0); ctx.stroke();
-      // soft dark outline + midrib
-      ctx.strokeStyle = `rgba(${Math.floor(r0 * 0.52)},${Math.floor(g0 * 0.58)},${Math.floor(b0 * 0.50)},0.46)`; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(-L, 0);
-      ctx.quadraticCurveTo(-L * 0.10, W, L, 0); ctx.quadraticCurveTo(-L * 0.12, -W, -L, 0); ctx.stroke();
-      ctx.strokeStyle = `rgba(${r0 + 52},${g0 + 46},${b0 + 20},0.55)`; ctx.lineWidth = 1.7;
-      ctx.beginPath(); ctx.moveTo(-L * 0.94, 0); ctx.lineTo(L * 0.90, 0); ctx.stroke();
+      const half = (side, r, g, b) => {
+        ctx.fillStyle = `rgb(${Math.min(255, r)},${Math.min(255, g)},${b})`;
+        ctx.beginPath(); ctx.moveTo(-L, 0);
+        ctx.bezierCurveTo(-L * 0.55, side * W * 1.05, L * 0.25, side * W * 0.95, L, 0); ctx.closePath(); ctx.fill();
+      };
+      half(1, r0, g0, b0);
+      half(-1, r0 + 20, g0 + 20, b0 + 8);
+      ctx.strokeStyle = `rgba(${r0 + 46},${g0 + 40},${b0 + 18},0.60)`; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(-L * 0.94, 0); ctx.lineTo(L * 0.86, 0);
+      for (let v = -0.5; v < 0.6; v += 0.34) for (const side of [-1, 1]) {
+        ctx.moveTo(L * v, 0); ctx.lineTo(L * (v + 0.26), side * W * 0.46);
+      }
+      ctx.stroke();
       ctx.restore();
     };
     // woody twigs radiating from the spray centre
@@ -2242,22 +2609,18 @@ function makeFoliageTexture(kind) {
       // terminal leaf at each twig tip
       leaf(x2, y2, 0.034 + rnd() * 0.024, 0.015 + rnd() * 0.011, a + (rnd() - 0.5) * 0.5, 0.68 + rnd() * 0.32, rnd() > 0.86 ? 1 : 0);
     }
+    // inner leaves cover the point where the twigs meet
+    for (let i = 0; i < 90; i++) {
+      const a = rnd() * Math.PI * 2, r = 0.15 * Math.sqrt(rnd());
+      leaf(0.5 + Math.cos(a) * r, 0.5 + Math.sin(a) * r, 0.032 + rnd() * 0.024, 0.015 + rnd() * 0.010, a + (rnd() - 0.5) * 1.6, 0.30 + rnd() * 0.45, 0);
+    }
     // crisp stray leaves break up the outer silhouette
     for (let i = 0; i < 68; i++) {
       const a = rnd() * Math.PI * 2, r = 0.265 + rnd() * 0.125;
       leaf(0.5 + Math.cos(a) * r, 0.5 + Math.sin(a) * r, 0.034 + rnd() * 0.026, 0.015 + rnd() * 0.011, a + (rnd() - 0.5) * 0.9, 0.58 + rnd() * 0.42, rnd() > 0.86 ? 1 : 0);
     }
   }
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
 // Woodland fern clump (512²): arching fronds with paired leaflets, used by forest understory cards.
@@ -2301,90 +2664,108 @@ function makeFernTexture() {
       }
     }
   }
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
-// Distant tree silhouettes (128×256): alpha-cut conifer / broadleaf impostors for far LOD cards.
-let treeTex = [null, null];
-function makeTreeImpostorTexture(kind) {
-  const W = 256, H = 512;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-  let seed = kind === 0 ? 4242421 : 9876543;
-  const rnd = () => { seed = (Math.imul(seed, 16807)) % 2147483647; return (seed & 0x7fffffff) / 2147483647; };
-  if (kind === 0) {
-    // Conifer: full triangular crown of drooping boughs, shaded core with lit tips.
-    ctx.fillStyle = 'rgb(72,64,54)';
-    ctx.fillRect(W * 0.455, H * 0.52, W * 0.09, H * 0.48);
-    const tiers = 30;
-    for (let t = 0; t < tiers; t++) {
-      const f = t / (tiers - 1);
-      const y = H * (0.04 + f * 0.88);
-      const half = W * (0.045 + f * 0.455) * (0.88 + 0.22 * Math.sin(t * 1.7));
-      const n = 10;
-      for (let b = 0; b < n; b++) {
-        const side = b % 2 === 0 ? 1 : -1;
-        const reach = half * (0.45 + rnd() * 0.55);
-        const droop = H * (0.034 + rnd() * 0.036);
-        const x0 = W * 0.5, x1 = W * 0.5 + side * reach, y1 = y + droop;
-        const g = 88 + Math.floor(rnd() * 88);
-        ctx.strokeStyle = `rgba(${g},${g + 10},${g - 2},0.94)`;
-        ctx.lineWidth = 4.0 + rnd() * 4.0;
-        ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y1); ctx.stroke();
-        for (let k = 0; k < 42; k++) {
-          const u = 0.12 + rnd() * 0.88;
-          const nx = x0 + (x1 - x0) * u, ny = y + (y1 - y) * u + (rnd() - 0.5) * 16;
-          const lit = 0.35 + 0.65 * u;
-          const gg = 82 + Math.floor(lit * 135 * (0.65 + rnd() * 0.5));
-          ctx.fillStyle = `rgba(${gg},${gg + 12},${gg - 4},0.96)`;
-          ctx.beginPath();
-          ctx.ellipse(nx + (rnd() - 0.5) * 12, ny + (rnd() - 0.5) * 16, 3.5 + rnd() * 7, 2.2 + rnd() * 4.5, rnd() * 3.14, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-  } else {
-    // Broadleaf: trunk, forks and a rounded crown with shaded core and lit edge.
-    ctx.fillStyle = 'rgb(78,66,54)';
-    ctx.fillRect(W * 0.44, H * 0.42, W * 0.12, H * 0.58);
-    ctx.strokeStyle = 'rgb(78,66,54)';
-    for (let b = 0; b < 6; b++) {
-      ctx.lineWidth = 5.0;
-      const side = b % 2 === 0 ? 1 : -1;
-      ctx.beginPath(); ctx.moveTo(W * 0.5, H * 0.64); ctx.lineTo(W * 0.5 + side * W * (0.10 + rnd() * 0.16), H * (0.34 + rnd() * 0.14)); ctx.stroke();
-    }
-    for (let c = 0; c < 70; c++) {
-      const a = rnd() * Math.PI * 2, r = Math.pow(rnd(), 0.55) * 0.42;
-      const cx = W * 0.5 + Math.cos(a) * r * W, cy = H * 0.33 + Math.sin(a) * r * H * 0.78;
-      const lit = 0.35 + 0.65 * Math.min(1, (r / 0.42) * 1.15) * (0.7 + 0.3 * Math.cos(a + 2.4));
-      for (let i = 0; i < 34; i++) {
-        const la = rnd() * Math.PI * 2, lr = Math.sqrt(rnd()) * 30;
-        const g = Math.floor(78 + lit * 150 * (0.68 + rnd() * 0.5));
-        ctx.fillStyle = `rgba(${g},${g + 11},${g - 6},0.95)`;
-        ctx.beginPath();
-        ctx.ellipse(cx + Math.cos(la) * lr, cy + Math.sin(la) * lr * 0.8, 4 + rnd() * 7, 2.2 + rnd() * 3.8, rnd() * 3.14, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+// Far trees are photographs of the near models: each species is rendered from four sides at startup, so
+// shape, light and snow line up when a tree changes over. r = leaf light, g = upward-facing, b = outer crown.
+const TREE_W = 256, TREE_H = 512, TREE_VIEWS = 4;
+const TREE_SPECIES = [0, 1, 22, 15];
+const TREE_FAR_GEO = { 0: 5, 1: 6, 22: 23, 15: 16 };
+let treeTex = null;
+const VS_TREE_BAKE = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in float aMat;
+layout(location=5) in vec2 aUv;
+uniform vec4 uFrame; // half width, base y, top y, view angle
+out vec3 vLocal, vN;
+out vec2 vUv;
+out float vMat;
+void main(){
+  float c = cos(uFrame.w), s = sin(uFrame.w);
+  vec3 p = vec3(aPos.x * c - aPos.z * s, aPos.y, aPos.x * s + aPos.z * c);
+  vN = vec3(aNormal.x * c - aNormal.z * s, aNormal.y, aNormal.x * s + aNormal.z * c);
+  vLocal = aPos; vUv = aUv; vMat = aMat;
+  float y = p.y - p.z * 0.16;
+  gl_Position = vec4(p.x / uFrame.x, (y - uFrame.y) / (uFrame.z - uFrame.y) * -2.0 + 1.0, -p.z / 12.0, 1.0);
+}`;
+const FS_TREE_BAKE = `#version 300 es
+precision highp float;
+in vec3 vLocal, vN;
+in vec2 vUv;
+in float vMat;
+uniform sampler2D uFoliage0, uFoliage1, uFoliage2;
+uniform float uSpecies;
+out vec4 o;
+void main(){
+  int m = int(vMat + 0.5);
+  float light = 0.42, outer = 0.25;
+  vec3 n = normalize(vN);
+  if (n.z < 0.0) n = -n;
+  if (m == 1) {
+    vec4 t = texture(uFoliage0, vUv); if (t.a < 0.38) discard;
+    light = min(dot(t.rgb, vec3(0.30, 0.56, 0.14)) * 1.42, 1.35) * mix(0.72, 1.06, smoothstep(0.8, 8.0, vLocal.y));
+    outer = smoothstep(0.15, 0.95, length(vLocal.xz) / mix(2.55, 0.25, clamp((vLocal.y - 1.0) / 8.6, 0.0, 1.0)));
+  } else if (m == 2) {
+    vec4 t = texture(uFoliage1, vUv); if (t.a < 0.36) discard;
+    light = min(dot(t.rgb, vec3(0.30, 0.58, 0.12)) * 1.34, 1.35) * (uSpecies > 2.5 ? 0.86 : mix(0.66, 1.06, smoothstep(2.0, 7.2, vLocal.y)));
+    outer = uSpecies > 2.5 ? smoothstep(0.18, 2.30, length(vLocal.xz))
+      : smoothstep(0.30, 1.05, length((vLocal - vec3(0.0, 4.6, 0.0)) * vec3(0.40, 0.46, 0.40)));
+  } else if (m == 23) {
+    vec4 t = texture(uFoliage2, vUv); if (t.a < 0.36) discard;
+    light = min(dot(t.rgb, vec3(0.30, 0.58, 0.12)) * 1.42, 1.35) * mix(0.66, 1.06, smoothstep(1.2, 6.0, vLocal.y));
+    outer = smoothstep(0.18, 2.30, length(vLocal.xz));
   }
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  o = vec4(light / 1.5, smoothstep(0.05, 0.55, n.y), outer, 1.0);
+}`;
+function treeFrame(geo) {
+  let r = 0, top = 0;
+  for (let i = 0; i < geo.length; i += 9) {
+    r = Math.max(r, Math.hypot(geo[i], geo[i + 2]));
+    top = Math.max(top, geo[i + 1]);
+  }
+  return { half: r * 1.03, base: -0.35, top: top + 0.55 };
+}
+function bakeTreeTexture() {
+  const prog = program(VS_TREE_BAKE, FS_TREE_BAKE);
+  const color = texture2D(TREE_W, TREE_H, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  const depth = texture2D(TREE_W, TREE_H, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.NEAREST);
+  const fbo = framebuffer(color, depth);
+  const data = new Uint8Array(TREE_W * TREE_H * 4 * TREE_VIEWS * TREE_SPECIES.length);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, TREE_W, TREE_H);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+  gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+  gl.clearColor(0, 0, 0, 0);
+  gl.useProgram(prog.p);
+  for (let i = 0; i < 3; i++) {
+    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, foliageTex[i]);
+    gl.uniform1i(prog.u[`uFoliage${i}`], i);
+  }
+  const drop = [color, depth];
+  TREE_SPECIES.forEach((kind, sp) => {
+    const geo = propGeos[kind], frame = treeFrame(geo);
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = buffer(geo);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 36, 24);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 36, 28);
+    gl.uniform1f(prog.u.uSpecies, sp);
+    for (let v = 0; v < TREE_VIEWS; v++) {
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniform4f(prog.u.uFrame, frame.half, frame.base, frame.top, (v / TREE_VIEWS) * Math.PI * 2 + 0.4);
+      gl.drawArrays(gl.TRIANGLES, 0, geo.length / 9);
+      gl.readPixels(0, 0, TREE_W, TREE_H, gl.RGBA, gl.UNSIGNED_BYTE, data, (sp * TREE_VIEWS + v) * TREE_W * TREE_H * 4);
+    }
+    gl.bindVertexArray(null);
+    gl.deleteVertexArray(vao); gl.deleteBuffer(vbo);
+  });
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(fbo); drop.forEach((t) => gl.deleteTexture(t)); gl.deleteProgram(prog.p);
+  return cutoutTexture(data, TREE_W, TREE_H, TREE_VIEWS * TREE_SPECIES.length, gl.TEXTURE_2D_ARRAY);
 }
 
 // Tileable cloud density texture (256²): R = low, G = mid detail, B = high detail.
@@ -2710,9 +3091,34 @@ function buildRoads(sites, info) {
     data[k * 4] = Math.round(r * 255);
     data[k * 4 + 1] = Math.round(g * 255);
     data[k * 4 + 2] = Math.round(Math.max(r, g) * 255);
-    data[k * 4 + 3] = 255;
   }
   return { data };
+}
+
+// Radius in metres of the shaded, litter-covered earth beneath each kind of object.
+const GROUND_STAIN = { 0: [2.9, 0.80], 1: [3.2, 0.72], 22: [3.6, 0.75], 15: [1.9, 0.60], 2: [1.7, 0.62], 3: [2.7, 0.85], 20: [1.7, 0.55], 27: [1.8, 0.50],
+  7: [5.0, 0.95], 8: [6.4, 0.95], 9: [3.7, 0.95], 14: [3.8, 0.95], 10: [2.1, 0.70], 13: [1.7, 0.65] };
+// Writes object contact into the free alpha channel of the road mask, one texel per metre.
+function stainGround(data, instances, count, size) {
+  const N = GRID;
+  for (let i = 0; i < count; i++) {
+    const o = i * 8, kind = Math.round(instances[o + 5]);
+    const stain = GROUND_STAIN[kind];
+    if (!stain) continue;
+    const x = instances[o], z = instances[o + 2];
+    if (VEG_KINDS.has(kind) && roadWeightAt(data, x, z, size) > 0.32) continue;
+    const r = Math.max(1.5, stain[0] * instances[o + 3]);
+    const cx = (x / size + 0.5) * (N - 1), cz = (z / size + 0.5) * (N - 1);
+    for (let gz = Math.max(0, Math.ceil(cz - r)); gz <= Math.min(N - 1, cz + r); gz++) {
+      for (let gx = Math.max(0, Math.ceil(cx - r)); gx <= Math.min(N - 1, cx + r); gx++) {
+        const d = Math.hypot(gx - cx, gz - cz) / r;
+        if (d >= 1) continue;
+        const t = 1 - d, k = (gz * N + gx) * 4 + 3;
+        // Overlapping crowns deepen the shade without ever saturating into a hard blot.
+        data[k] += Math.round((255 - data[k]) * stain[1] * t * t * (3 - 2 * t));
+      }
+    }
+  }
 }
 function roadWeightAt(mask, x, z, size) {
   const N = GRID;
@@ -2929,7 +3335,7 @@ function branchGeo(out, p0, p1, r0, r1, segs, mat) {
     pushQuad(out, V3.add(p0, off(a0, r0)), V3.add(p0, off(a1, r0)), V3.add(p1, off(a1, r1)), V3.add(p1, off(a0, r1)), mat);
   }
 }
-// Smooth-shaded, noise-displaced icosphere rock (organic boulders instead of faceted polyhedra).
+// Smooth-shaded, noise-displaced icosphere (organic boulders instead of faceted polyhedra).
 function icosphereSmoothGeo(out, radius, mat, detail = 1, amp = 0.3, seed = 1.0) {
   const t = (1 + Math.sqrt(5)) / 2;
   let verts = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
@@ -2963,6 +3369,47 @@ function icosphereSmoothGeo(out, radius, mat, detail = 1, amp = 0.3, seed = 1.0)
   }
   for (let i = 0; i < nrm.length; i++) nrm[i] = V3.norm(nrm[i]);
   for (const [a, b, c] of faces) pushTriN(out, pos[a], pos[b], pos[c], nrm[a], nrm[b], nrm[c], mat);
+}
+
+// Broken stone: a sphere cut by random planes, lightly roughened, with softened edges between the faces.
+function rockGeo(out, radius, mat, detail, cuts, seed) {
+  let r = seed;
+  const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647; };
+  for (let i = 0; i < 8; i++) rnd();
+  const t = (1 + Math.sqrt(5)) / 2;
+  const verts = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]].map((v) => V3.norm(v));
+  let faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  for (let d = 0; d < detail; d++) {
+    const cache = new Map(), next = [];
+    const mid = (a, b) => {
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (!cache.has(key)) cache.set(key, verts.push(V3.norm(V3.add(verts[a], verts[b]))) - 1);
+      return cache.get(key);
+    };
+    for (const [a, b, c] of faces) {
+      const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = next;
+  }
+  const planes = [];
+  for (let i = 0; i < cuts; i++) {
+    const y = 1 - 2 * (i + 0.5) / cuts, q = Math.sqrt(1 - y * y), a = i * 2.39996 + rnd() * 0.9;
+    planes.push({ n: V3.norm([Math.cos(a) * q, y + (rnd() - 0.5) * 0.4, Math.sin(a) * q]), d: 0.66 + rnd() * 0.24 });
+  }
+  const pos = verts.map((v) => {
+    let k = 1;
+    for (const { n, d } of planes) { const along = V3.dot(v, n); if (along > 0.05) k = Math.min(k, d / along); }
+    k *= 1 + 0.030 * Math.sin(v[0] * 9.1 + seed) * Math.sin(v[1] * 11.3 + v[2] * 7.7);
+    return [v[0] * radius * k * 1.12, (v[1] * 0.80 + 0.32) * radius * k, v[2] * radius * k];
+  });
+  const flat = faces.map(([a, b, c]) => V3.norm(V3.cross(V3.sub(pos[b], pos[a]), V3.sub(pos[c], pos[a]))));
+  const smooth = pos.map(() => [0, 0, 0]);
+  faces.forEach((f, i) => { for (const v of f) smooth[v] = V3.add(smooth[v], flat[i]); });
+  faces.forEach((f, i) => {
+    const n = f.map((v) => { const m = V3.norm(smooth[v]); return V3.norm([0, 1, 2].map((c) => m[c] * 0.45 + flat[i][c] * 0.55)); });
+    pushTriN(out, pos[f[0]], pos[f[1]], pos[f[2]], n[0], n[1], n[2], mat);
+  });
 }
 
 function coneGeo(out, yBase, radius, height, segs, mat) {
@@ -3131,55 +3578,77 @@ function pushDwellingFar(out, w, d, baseH, wallH, rise, roofMat, bmat) {
 // 15 conifer silhouette, 16 broadleaf silhouette.
 function buildPropGeos() {
   const geos = {};
-  // --- Conifer (near): bark trunk + 7 tiers of crossed needle-bough cards (60 tris) ---
   let g = [];
-  cylinderGeo(g, 0, 0.8, 0.34, 0.21, 7, 0);
-  cylinderGeo(g, 0.8, 3.4, 0.21, 0.06, 7, 0);
-  const cTiers = 10;
-  for (let t = 0; t < cTiers; t++) {
-    const frac = t / (cTiers - 1);
-    const cy = 1.45 + frac * 7.05;
-    const halfW = (2.45 - frac * 1.86) * (1.0 + 0.07 * Math.sin(t * 2.1));
-    const halfH = 1.00 - frac * 0.42;
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * Math.PI + t * 0.55;
-      const tx = Math.cos(a), tz = Math.sin(a);
-      pushQuad(g, [-tx * halfW, cy - halfH, -tz * halfW], [tx * halfW, cy - halfH, tz * halfW],
-        [tx * halfW, cy + halfH, tz * halfW], [-tx * halfW, cy + halfH, -tz * halfW], 1, [0, 1], [1, 1], [1, 0], [0, 0]);
+  let prand = 20011;
+  const rnd = () => { prand = (prand * 16807) % 2147483647; return prand / 2147483647; };
+  // --- Conifer: tapering trunk with whorls of drooping, folded boughs up to a single leader ---
+  cylinderGeo(g, -0.4, 0.7, 0.34, 0.22, 7, 0);
+  cylinderGeo(g, 0.7, 9.2, 0.22, 0.03, 6, 0);
+  const whorls = 16;
+  for (let t = 0; t < whorls; t++) {
+    const f = t / (whorls - 1);
+    const y = 1.15 + 7.9 * Math.pow(f, 0.94);
+    const n = f < 0.35 ? 6 : 5;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + t * 1.13 + (rnd() - 0.5) * 0.42;
+      const L = (2.55 - 1.92 * Math.pow(f, 0.92)) * (0.80 + rnd() * 0.32);
+      const rise = 0.02 + 0.30 * f + (rnd() - 0.5) * 0.14, droop = 0.50;
+      const y0 = y + (rnd() - 0.5) * 0.30, half = L * (0.36 + 0.20 * f);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const band = rnd() < 0.5 ? 0.18 : 0.54;
+      const st = [0, 0.52, 1].map((u) => {
+        const r = 0.04 + L * u, h = y0 + L * (rise * u - droop * u * u);
+        const fold = half * 0.46;
+        return { u, c: [ca * r, h, sa * r], l: [ca * r - sa * half, h - fold, sa * r + ca * half], r: [ca * r + sa * half, h - fold, sa * r - ca * half] };
+      });
+      for (let q = 0; q < 2; q++) {
+        const A = st[q], B = st[q + 1];
+        pushQuad(g, A.c, B.c, B.l, A.l, 1, [A.u, band], [B.u, band], [B.u, band - 0.172], [A.u, band - 0.172]);
+        pushQuad(g, A.c, A.r, B.r, B.c, 1, [A.u, band], [A.u, band + 0.172], [B.u, band + 0.172], [B.u, band]);
+      }
     }
+  }
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI, tx = Math.cos(a) * 0.34, tz = Math.sin(a) * 0.34;
+    pushQuad(g, [-tx, 8.55, -tz], [tx, 8.55, tz], [tx, 10.45, tz], [-tx, 10.45, -tz], 1, [0, 0.755], [0, 0.985], [1, 0.985], [1, 0.755]);
   }
   geos[0] = makeGeo(g);
-  // --- Broadleaf (near): sturdy trunk with root flare, radial boughs and a full rounded leaf crown ---
-  g = [];
-  cylinderGeo(g, 0, 1.0, 0.42, 0.27, 8, 0);
-  cylinderGeo(g, 1.0, 3.6, 0.27, 0.12, 7, 0);
-  for (const [rx, rz] of [[0.56, 0.15], [-0.48, 0.34], [-0.14, -0.56], [0.34, -0.42]]) {
-    branchGeo(g, [rx * 0.45, 0.58, rz * 0.45], [rx, 0.02, rz], 0.13, 0.06, 5, 0);
-  }
-  branchGeo(g, [0, 2.85, 0], [1.55, 4.25, 0.50], 0.14, 0.05, 5, 0);
-  branchGeo(g, [0, 2.95, 0], [-1.50, 4.30, -0.45], 0.14, 0.05, 5, 0);
-  branchGeo(g, [0, 2.75, 0], [0.30, 4.05, -1.45], 0.13, 0.05, 5, 0);
-  branchGeo(g, [0, 2.80, 0], [-0.30, 4.25, 1.42], 0.13, 0.045, 5, 0);
-  branchGeo(g, [0.03, 3.35, 0], [0.15, 5.70, -0.10], 0.12, 0.05, 5, 0);
-  branchGeo(g, [0.02, 3.10, 0], [1.15, 5.35, 0.28], 0.09, 0.035, 5, 0);
-  branchGeo(g, [0.0, 3.15, 0], [-1.15, 5.30, -0.25], 0.09, 0.035, 5, 0);
-  const bClusters = [[0.10, 5.55, -0.05, 1.72], [1.55, 4.42, 0.52, 1.58], [-1.50, 4.48, -0.46, 1.58], [0.30, 4.20, -1.42, 1.50],
-    [-0.32, 4.38, 1.40, 1.50], [1.25, 5.38, 0.34, 1.42], [-1.22, 5.32, -0.32, 1.42], [0.92, 3.62, 0.95, 1.30],
-    [-0.98, 3.66, -0.98, 1.30], [1.78, 3.70, -0.28, 1.22], [-1.72, 3.74, 0.25, 1.22], [0.30, 6.42, -0.25, 1.25],
-    [-0.42, 5.95, 0.52, 1.22]];
-  for (let c = 0; c < bClusters.length; c++) {
-    const [cx, cy, cz, rr] = bClusters[c];
-    for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI / 3 + c * 0.81;
-      const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
-      const tilt = Math.sin(c * 1.7) * 0.16;
-      pushQuad(g, [cx - dx, cy - rr + tilt * 0.2, cz - dz], [cx + dx, cy - rr + tilt * 0.2, cz + dz], [cx + dx, cy + rr + tilt, cz + dz], [cx - dx, cy + rr + tilt, cz - dz], 2, [0, 1], [1, 1], [1, 0], [0, 0]);
+
+  // Leaf cards scattered over a crown at mixed angles: full from every side, including above.
+  const leafCrown = (clusters, cards, mat) => {
+    for (const [cx, cy, cz, rr] of clusters) {
+      for (let k = 0; k < cards; k++) {
+        const az = (k / cards) * Math.PI + rnd() * 0.9, tilt = (rnd() - 0.5) * 1.5, roll = rnd() * Math.PI;
+        const ux = [Math.cos(az), 0, Math.sin(az)];
+        const uy = [-Math.sin(az) * Math.sin(tilt), Math.cos(tilt), Math.cos(az) * Math.sin(tilt)];
+        const c = Math.cos(roll) * rr, sn = Math.sin(roll) * rr;
+        const e = [0, 1, 2].map((i) => ux[i] * c + uy[i] * sn), f = [0, 1, 2].map((i) => uy[i] * c - ux[i] * sn);
+        const o = [cx + (rnd() - 0.5) * 0.4, cy + (rnd() - 0.5) * 0.4, cz + (rnd() - 0.5) * 0.4];
+        const at = (a, b) => [o[0] + e[0] * a + f[0] * b, o[1] + e[1] * a + f[1] * b, o[2] + e[2] * a + f[2] * b];
+        pushQuad(g, at(-1, -1), at(1, -1), at(1, 1), at(-1, 1), mat, [0, 1], [1, 1], [1, 0], [0, 0]);
+      }
     }
+  };
+  // --- Broadleaf: root flare, forked limbs and an uneven crown carried on them ---
+  g = [];
+  cylinderGeo(g, -0.4, 0.9, 0.42, 0.28, 8, 0);
+  cylinderGeo(g, 0.9, 3.5, 0.28, 0.14, 7, 0);
+  for (const [rx, rz] of [[0.62, 0.15], [-0.52, 0.38], [-0.14, -0.62], [0.36, -0.46]]) {
+    branchGeo(g, [rx * 0.18, 0.95, rz * 0.18], [rx * 0.62, 0.20, rz * 0.62], 0.16, 0.13, 6, 0);
+    branchGeo(g, [rx * 0.58, 0.25, rz * 0.58], [rx * 1.25, -0.22, rz * 1.25], 0.13, 0.05, 6, 0);
   }
+  const bClusters = [[0.15, 6.35, -0.10, 1.28], [1.55, 4.55, 0.55, 1.34], [-1.62, 4.85, -0.50, 1.30], [0.35, 4.35, -1.65, 1.28],
+    [-0.40, 4.60, 1.62, 1.30], [1.20, 5.75, -0.55, 1.22], [-0.95, 5.95, 0.45, 1.24], [0.10, 5.05, 0.05, 1.45], [1.95, 3.75, -0.55, 1.02],
+    [-1.75, 3.85, 0.75, 1.04], [0.95, 3.70, 1.35, 1.02]];
+  for (const [cx, cy, cz] of bClusters) {
+    const fork = 2.3 + (cy - 3.7) * 0.36;
+    branchGeo(g, [cx * 0.04, fork, cz * 0.04], [cx * 0.86, cy - 0.15, cz * 0.86], 0.10, 0.03, 4, 0);
+  }
+  leafCrown(bClusters, 4, 2);
   geos[1] = makeGeo(g);
   // Rocks.
-  g = []; icosphereSmoothGeo(g, 1.02, 3, 1, 0.26, 1.3); geos[2] = makeGeo(g);
-  g = []; icosphereSmoothGeo(g, 1.0, 3, 2, 0.33, 4.7); geos[3] = makeGeo(g);
+  g = []; rockGeo(g, 1.02, 3, 2, 9, 11); geos[2] = makeGeo(g);
+  g = []; rockGeo(g, 1.06, 3, 3, 14, 47); geos[3] = makeGeo(g);
   // Hillside grass clump: two crossed alpha cards.
   g = [];
   for (let k = 0; k < 2; k++) {
@@ -3187,19 +3656,6 @@ function buildPropGeos() {
     pushQuad(g, [-tx * 0.26, 0.0, -tz * 0.26], [tx * 0.26, 0.0, tz * 0.26], [tx * 0.48, 1.02, tz * 0.48], [-tx * 0.48, 1.02, -tz * 0.48], 17, [0, 1], [1, 1], [1, 0], [0, 0]);
   }
   geos[4] = makeGeo(g);
-  // Far LOD trees: three crossed silhouette cards (6 tris).
-  g = [];
-  for (let k = 0; k < 3; k++) {
-    const a = (k / 3) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
-    pushQuad(g, [-tx * 3.1, 0.15, -tz * 3.1], [tx * 3.1, 0.15, tz * 3.1], [tx * 3.1, 10.3, tz * 3.1], [-tx * 3.1, 10.3, -tz * 3.1], 15, [0, 1], [1, 1], [1, 0], [0, 0]);
-  }
-  geos[5] = makeGeo(g);
-  g = [];
-  for (let k = 0; k < 3; k++) {
-    const a = (k / 3) * Math.PI; const tx = Math.cos(a), tz = Math.sin(a);
-    pushQuad(g, [-tx * 3.3, 0.3, -tz * 3.3], [tx * 3.3, 0.3, tz * 3.3], [tx * 3.3, 7.1, tz * 3.3], [-tx * 3.3, 7.1, -tz * 3.3], 16, [0, 1], [1, 1], [1, 0], [0, 0]);
-  }
-  geos[6] = makeGeo(g);
   // --- Village: timber-frame cottage and thatched longhouse ---
   g = []; pushDwelling(g, 4.6, 4.0, 0.55, 2.05, 1.95, 0.45, 7); geos[7] = makeGeo(g);
   g = []; pushDwelling(g, 7.2, 5.0, 0.85, 2.25, 2.55, 0.62, 8, { hall: true }); geos[8] = makeGeo(g);
@@ -3229,8 +3685,7 @@ function buildPropGeos() {
   pushBox(g, 0.86, 1.95, 0, 0.15, 1.9, 0.15, 6);
   pushBox(g, 0, 2.82, 0, 2.0, 0.13, 0.13, 6);
   pushBox(g, 0, 1.92, 0, 1.85, 0.09, 0.09, 6);
-  pushQuad(g, [-1.15, 2.95, -0.62], [-1.15, 2.95, 0.62], [0, 3.55, 0.62], [0, 3.55, -0.62], 7, [0, 0], [1, 0], [1, 1], [0, 1]);
-  pushQuad(g, [1.15, 2.95, 0.62], [1.15, 2.95, -0.62], [0, 3.55, -0.62], [0, 3.55, 0.62], 7, [0, 0], [1, 0], [1, 1], [0, 1]);
+  pushGable(g, 3.02, 1.9, 0.9, 0.53, 7, 6, 6, 0.2);
   pushBox(g, 0, 1.72, 0, 0.3, 0.34, 0.3, 13);
   geos[10] = makeGeo(g);
   // Fence segment along local X.
@@ -3285,12 +3740,6 @@ function buildPropGeos() {
     }
   }
   geos[15] = makeGeo(g);
-  g = [];
-  for (let k = 0; k < 2; k++) {
-    const a = k * Math.PI * 0.5; const tx = Math.cos(a), tz = Math.sin(a);
-    pushQuad(g, [-tx * 1.25, 0.0, -tz * 1.25], [tx * 1.25, 0.0, tz * 1.25], [tx * 1.25, 2.5, tz * 1.25], [-tx * 1.25, 2.5, -tz * 1.25], 16, [0, 1], [1, 1], [1, 0], [0, 0]);
-  }
-  geos[16] = makeGeo(g);
   // Far LOD buildings.
   g = []; pushDwellingFar(g, 4.6, 4.0, 0.55, 2.05, 1.95, 7, 4); geos[17] = makeGeo(g);
   g = []; pushDwellingFar(g, 7.2, 5.0, 0.85, 2.25, 2.55, 8, 4); geos[18] = makeGeo(g);
@@ -3324,20 +3773,24 @@ function buildPropGeos() {
   cylinderGeo(g, 0, 0.85, 0.56, 0.36, 8, 0);
   cylinderGeo(g, 0.85, 4.8, 0.36, 0.14, 7, 0);
   for (const [rx, rz] of [[0.78, 0.18], [-0.62, 0.44], [-0.18, -0.74], [0.38, -0.60]]) {
-    branchGeo(g, [rx * 0.42, 0.62, rz * 0.42], [rx, 0.02, rz], 0.17, 0.075, 5, 0);
+    branchGeo(g, [rx * 0.20, 1.05, rz * 0.20], [rx * 0.66, 0.26, rz * 0.66], 0.19, 0.15, 6, 0);
+    branchGeo(g, [rx * 0.62, 0.32, rz * 0.62], [rx * 1.30, -0.22, rz * 1.30], 0.15, 0.06, 6, 0);
   }
   branchGeo(g, [0.05, 2.9, 0], [1.55, 4.5, 0.45], 0.14, 0.05, 5, 0);
   branchGeo(g, [0.02, 3.1, 0], [-1.45, 4.55, -0.40], 0.14, 0.05, 5, 0);
   branchGeo(g, [0.06, 3.6, 0], [0.30, 6.0, -0.35], 0.12, 0.045, 5, 0);
-  const sClusters = [[0, 5.15, 0, 1.72], [1.58, 4.18, 0.42, 1.50], [-1.48, 4.25, -0.42, 1.50], [0.25, 6.08, -0.34, 1.46], [-0.32, 3.55, 1.50, 1.34],
-    [1.12, 5.24, -1.10, 1.34], [-1.20, 5.28, 1.02, 1.32], [1.90, 3.35, -0.20, 1.24], [-1.82, 3.42, 0.22, 1.24], [0.16, 3.80, -1.60, 1.26],
-    [0.88, 5.98, 0.62, 1.20], [-0.82, 5.88, -0.86, 1.18], [-1.97, 4.55, 0.55, 1.14]];
-  for (let c = 0; c < sClusters.length; c++) {
-    const [cx, cy, cz, rr] = sClusters[c];
-    for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI / 3 + c * 0.77;
-      const dx = Math.cos(a) * rr, dz = Math.sin(a) * rr;
-      pushQuad(g, [cx - dx, cy - rr * 1.22, cz - dz], [cx + dx, cy - rr * 1.22, cz + dz], [cx + dx, cy + rr * 0.88, cz + dz], [cx - dx, cy + rr * 0.88, cz - dz], 23, [0, 1], [1, 1], [1, 0], [0, 0]);
+  leafCrown([[0.05, 6.15, -0.05, 1.35], [1.25, 5.55, 0.40, 1.30], [-1.20, 5.60, -0.45, 1.30], [0.20, 5.45, -1.30, 1.25], [-0.30, 5.50, 1.28, 1.25]], 3, 2);
+  // Hanging strands: two rings of curved curtains falling from the crown.
+  for (const [count, r0, r1, top, fall, off] of [[9, 1.55, 2.35, 5.95, 3.55, 0.0], [7, 0.75, 1.45, 6.10, 3.30, 0.4]]) {
+    for (let k = 0; k < count; k++) {
+      const a = (k / count) * Math.PI * 2 + off + (rnd() - 0.5) * 0.3, w = 0.95 + rnd() * 0.30;
+      const len = fall * (0.78 + rnd() * 0.36), ca = Math.cos(a), sa = Math.sin(a);
+      const row = [[r0, top, 0], [r1, top - len * 0.34, 0.34], [r1 + 0.10, top - len, 1]].map(([r, y, v]) => (
+        { v, l: [ca * r - sa * w, y, sa * r + ca * w], r: [ca * r + sa * w, y, sa * r - ca * w] }));
+      for (let q = 0; q < 2; q++) {
+        const A = row[q], B = row[q + 1];
+        pushQuad(g, A.l, A.r, B.r, B.l, 23, [0, A.v], [1, A.v], [1, B.v], [0, B.v]);
+      }
     }
   }
   geos[22] = makeGeo(g);
@@ -3652,14 +4105,14 @@ function buildPropGeos() {
 
   // --- Ichor droplet (kind 32, material 34): small faceted bead, elongated along Y. ---
   g = [];
-  icosphereGeo(g, 0.12, 34, 1, 0.16);
+  icosphereGeo(g, 0.12, 34, 1, 0.05);
   for (let i = 0; i < g.length; i += 9) g[i + 1] *= 1.22;
   geos[32] = makeGeo(g);
 
-  // --- Ground stain (kind 33, material 35): irregular 14-gon puddle slightly above the turf. ---
+  // --- Ground stain (kind 33, material 35): irregular 24-gon puddle slightly above the turf. ---
   g = [];
   {
-    const segs = 14, c = [0, 0.015, 0];
+    const segs = 24, c = [0, 0.015, 0];
     const rim = (a) => {
       const r = 1.0 + 0.17 * Math.sin(a * 2.7 + 0.5) + 0.09 * Math.sin(a * 5.3 + 1.1);
       return [Math.cos(a) * r, 0.015, Math.sin(a) * r];
@@ -3671,24 +4124,72 @@ function buildPropGeos() {
     }
   }
   geos[33] = makeGeo(g);
+  for (const [kind, far] of Object.entries(TREE_FAR_GEO)) {
+    const { half, base, top } = treeFrame(geos[kind]);
+    g = [];
+    pushQuad(g, [-half, base, 0], [half, base, 0], [half, top, 0], [-half, top, 0], 15, [0, 1], [1, 1], [1, 0], [0, 0]);
+    geos[far] = makeGeo(g);
+  }
   return geos;
 }
 
 // First-person hand + blade: one static merged VAO (no per-frame uploads, no instancing needed).
-// parts: 0 sleeve, 1 glove, 2 blade, 3 guard/pommel/bracer metal, 4 rune/emissive edge, 5 cuff/trim.
+// parts: 0 sleeve, 1 glove, 2 blade, 3 guard/pommel/bracer metal, 4 rune/emissive edge, 5 cuff/trim, 6 grip wrap.
 let viewmodelMesh = null;
 function buildViewmodelMesh() {
   const g = [];
-  const vmSphere = (cx, cy, cz, rx, ry, rz, mat, segs = 10, rings = 6) => {
-    const pt = (lat, lon) => [cx + Math.cos(lat) * Math.cos(lon) * rx, cy + Math.sin(lat) * ry, cz + Math.cos(lat) * Math.sin(lon) * rz];
+  // Smooth tube through [x, y, z, rx, ry] rings; rounded ends close onto the first and last centres.
+  const loft = (rings, mat, segs = 14, squash = 0) => {
+    const rows = [];
+    let u = null;
+    for (let i = 0; i < rings.length; i++) {
+      const c = rings[i], a = rings[Math.max(0, i - 1)], b = rings[Math.min(rings.length - 1, i + 1)];
+      const axis = V3.norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+      if (!u) u = Math.abs(axis[0]) > 0.8 ? [0, 0, 1] : [1, 0, 0];
+      const d = V3.dot(u, axis);
+      u = V3.norm([u[0] - axis[0] * d, u[1] - axis[1] * d, u[2] - axis[2] * d]);
+      const v = V3.cross(axis, u), row = [];
+      for (let k = 0; k <= segs; k++) {
+        const t = k / segs * Math.PI * 2, fold = 1 + squash * Math.sin(t * 3 + i * 1.9);
+        const x = Math.cos(t) * c[3] * fold, y = Math.sin(t) * c[4] * fold;
+        row.push([0, 1, 2].map(q => c[q] + u[q] * x + v[q] * y));
+      }
+      rows.push(row);
+    }
+    const normal = (i, k) => {
+      const kp = k === segs ? 1 : k + 1, km = k === 0 ? segs - 1 : k - 1;
+      const du = V3.sub(rows[i][kp], rows[i][km]);
+      const dv = V3.sub(rows[Math.min(rows.length - 1, i + 1)][k], rows[Math.max(0, i - 1)][k]);
+      return V3.norm(V3.cross(du, dv));
+    };
+    for (let i = 0; i < rows.length - 1; i++) {
+      for (let k = 0; k < segs; k++) {
+        const a = rows[i][k], b = rows[i][k + 1], c = rows[i + 1][k + 1], d = rows[i + 1][k];
+        const na = normal(i, k), nb = normal(i, k + 1), nc = normal(i + 1, k + 1), nd = normal(i + 1, k);
+        pushTriN(g, a, b, c, na, nb, nc, mat);
+        pushTriN(g, a, c, d, na, nc, nd, mat);
+      }
+    }
+  };
+  // Rounded capsule along a path: the radius eases in and out so knuckles and fingertips close softly.
+  const finger = (path, r, mat = 1) => {
+    const first = path[0], last = path[path.length - 1], n = path.length;
+    const dir = (a, b) => V3.norm(V3.sub(a, b));
+    const d0 = dir(first, path[1]), d1 = dir(last, path[n - 2]);
+    const at = (p, d, k, w) => [p[0] + d[0] * r * k, p[1] + d[1] * r * k, p[2] + d[2] * r * k, r * w, r * w];
+    loft([at(first, d0, 0.96, 0.10), at(first, d0, 0.62, 0.74), ...path.map((p, i) => [...p, r * (i % 2 ? 1.0 : 1.06), r * (i % 2 ? 1.0 : 1.06)]), at(last, d1, 0.62, 0.74), at(last, d1, 0.96, 0.10)], mat, 10);
+  };
+  const vmSphere = (cx, cy, cz, rx, ry, rz, mat, segs = 14, rings = 9) => {
+    const pt = (j, i) => {
+      const lat = -Math.PI * 0.5 + Math.PI * j / rings, lon = Math.PI * 2 * i / segs;
+      const n = [Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon)];
+      return [[cx + n[0] * rx, cy + n[1] * ry, cz + n[2] * rz], V3.norm([n[0] / rx, n[1] / ry, n[2] / rz])];
+    };
     for (let j = 0; j < rings; j++) {
-      const lat0 = -Math.PI * 0.5 + Math.PI * j / rings, lat1 = -Math.PI * 0.5 + Math.PI * (j + 1) / rings;
       for (let i = 0; i < segs; i++) {
-        const lon0 = Math.PI * 2 * i / segs, lon1 = Math.PI * 2 * (i + 1) / segs;
-        const a = pt(lat0, lon0), b = pt(lat1, lon0), c = pt(lat1, lon1), d = pt(lat0, lon1);
-        if (j === 0) pushTri(g, a, b, c, mat);
-        else if (j === rings - 1) pushTri(g, a, b, d, mat);
-        else pushQuad(g, a, b, c, d, mat);
+        const a = pt(j, i), b = pt(j + 1, i), c = pt(j + 1, i + 1), d = pt(j, i + 1);
+        if (j > 0) pushTriN(g, a[0], b[0], d[0], a[1], b[1], d[1], mat);
+        if (j < rings - 1) pushTriN(g, b[0], c[0], d[0], b[1], c[1], d[1], mat);
       }
     }
   };
@@ -3721,25 +4222,41 @@ function buildViewmodelMesh() {
       pushQuad(g, rA, lA, lB, rB, 4);
     }
   }
-  // Crossguard, grip, pommel and glove.
-  pushBox(g, 0, 0.086, 0.0, 0.24, 0.038, 0.065, 3);
-  vmSphere(-0.125, 0.086, 0.0, 0.035, 0.035, 0.035, 3, 8, 5);
-  vmSphere(0.125, 0.086, 0.0, 0.035, 0.035, 0.035, 3, 8, 5);
-  branchGeo(g, [0, -0.145, 0.014], [0, 0.068, 0.0], 0.028, 0.031, 8, 1);
-  branchGeo(g, [0, -0.10, 0.010], [0, -0.07, 0.007], 0.032, 0.032, 8, 3);
-  branchGeo(g, [0, -0.035, 0.004], [0, -0.005, 0.001], 0.033, 0.033, 8, 3);
-  vmSphere(0, -0.165, 0.016, 0.044, 0.044, 0.044, 3, 10, 5);
-  vmSphere(-0.012, -0.012, 0.004, 0.062, 0.070, 0.064, 1, 10, 6);
-  // Four finger ridges wrapped around the grip carry the glove silhouette.
-  for (let k = 0; k < 4; k++) vmSphere(-0.008, -0.052 + k * 0.030, 0.058, 0.047, 0.016, 0.030, 1, 8, 4);
-  vmSphere(-0.066, 0.014, 0.050, 0.026, 0.046, 0.030, 1, 8, 5);
-  pushBox(g, -0.014, 0.050, 0.050, 0.098, 0.024, 0.075, 3);
-  // Forearm sleeve enters from the lower-right corner with cuff and bracer.
-  branchGeo(g, [0.004, -0.058, 0.036], [0.075, -0.142, 0.11], 0.074, 0.084, 9, 0);
-  branchGeo(g, [0.072, -0.138, 0.106], [0.098, -0.176, 0.142], 0.086, 0.090, 9, 5);
-  branchGeo(g, [0.098, -0.176, 0.142], [0.21, -0.325, 0.275], 0.090, 0.104, 9, 0);
-  branchGeo(g, [0.145, -0.24, 0.21], [0.186, -0.295, 0.262], 0.098, 0.102, 9, 3);
-  branchGeo(g, [0.21, -0.325, 0.275], [0.30, -0.44, 0.37], 0.104, 0.115, 9, 0);
+  // Crossguard with flared quillons, leather-wrapped grip and a faceted pommel.
+  loft([[-0.150, 0.098, 0, 0.004, 0.004], [-0.146, 0.097, 0, 0.022, 0.020], [-0.128, 0.093, 0, 0.024, 0.021], [-0.108, 0.089, 0, 0.014, 0.014],
+    [-0.045, 0.086, 0, 0.017, 0.019], [0, 0.085, 0, 0.030, 0.026], [0.045, 0.086, 0, 0.017, 0.019], [0.108, 0.089, 0, 0.014, 0.014],
+    [0.128, 0.093, 0, 0.024, 0.021], [0.146, 0.097, 0, 0.022, 0.020], [0.150, 0.098, 0, 0.004, 0.004]], 3, 12);
+  const wrap = [];
+  for (let i = 0; i <= 16; i++) {
+    const t = i / 16, r = 0.026 + (i % 2 ? 0.003 : 0) + 0.003 * Math.sin(t * Math.PI);
+    wrap.push([0, -0.145 + t * 0.215, 0.012 * (1 - t), r, r]);
+  }
+  loft(wrap, 6, 12);
+  vmSphere(0, -0.166, 0.014, 0.040, 0.034, 0.040, 3, 8, 6);
+  // Back of the hand and heel, lying along the outer side of the grip.
+  loft([[0.030, 0.052, 0.018, 0.006, 0.006], [0.032, 0.044, 0.018, 0.026, 0.024], [0.036, 0.015, 0.020, 0.033, 0.034], [0.040, -0.030, 0.026, 0.036, 0.040],
+    [0.046, -0.070, 0.038, 0.037, 0.041], [0.058, -0.104, 0.060, 0.036, 0.038], [0.074, -0.134, 0.088, 0.038, 0.038]], 1, 16);
+  // Four fingers close around the grip from the knuckles, each a little lower and shorter than the last.
+  for (let k = 0; k < 4; k++) {
+    const y = 0.040 - k * 0.0305, r = 0.0172 - (k === 3 ? 0.0022 : 0), out = 0.050 - k * 0.002;
+    finger([[0.040, y + 0.004, 0.034], [0.022, y + 0.002, out], [-0.012, y - 0.002, out + 0.002], [-0.038, y - 0.005, 0.028], [-0.040, y - 0.007, 0.000], [-0.022, y - 0.008, -0.024]], r);
+    vmSphere(0.043, y + 0.005, 0.041, 0.017, 0.0145, 0.014, 5, 10, 6);
+  }
+  finger([[0.030, -0.020, -0.016], [0.010, 0.010, -0.038], [-0.018, 0.034, -0.036], [-0.040, 0.046, -0.014]], 0.0185);
+  // Gauntlet cuff, strapped bracer and a folded wool sleeve running back out of frame.
+  loft([[0.066, -0.120, 0.074, 0.040, 0.040], [0.071, -0.129, 0.083, 0.052, 0.050], [0.082, -0.147, 0.101, 0.056, 0.054], [0.100, -0.176, 0.128, 0.061, 0.058], [0.104, -0.182, 0.134, 0.054, 0.052]], 1, 18);
+  loft([[0.069, -0.126, 0.080, 0.050, 0.048], [0.071, -0.129, 0.083, 0.056, 0.054], [0.075, -0.136, 0.090, 0.057, 0.055], [0.077, -0.139, 0.093, 0.051, 0.049]], 5, 18);
+  loft([[0.098, -0.172, 0.125, 0.052, 0.050], [0.100, -0.176, 0.129, 0.066, 0.062], [0.150, -0.252, 0.196, 0.074, 0.069], [0.176, -0.290, 0.230, 0.076, 0.071], [0.178, -0.293, 0.233, 0.064, 0.060]], 3, 18);
+  for (const t of [0.22, 0.74]) {
+    const at = (k, r) => [0.100 + 0.076 * k, -0.176 - 0.114 * k, 0.129 + 0.101 * k, r, r * 0.94];
+    loft([at(t - 0.07, 0.066 + 0.010 * t), at(t - 0.05, 0.073 + 0.010 * t), at(t + 0.05, 0.074 + 0.010 * t), at(t + 0.07, 0.066 + 0.010 * t)], 1, 18);
+  }
+  const sleeve = [];
+  for (let i = 0; i <= 14; i++) {
+    const t = i / 14, r = 0.073 + 0.036 * t + 0.0045 * Math.sin(i * 1.7);
+    sleeve.push([0.168 + 0.200 * t, -0.278 - 0.270 * t, 0.220 + 0.220 * t, r, r * 0.95]);
+  }
+  loft(sleeve, 0, 20, 0.035);
   const data = makeGeo(g);
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -3799,16 +4316,7 @@ function makeBirdAtlasTexture() {
   ctx.beginPath(); ctx.moveTo(14, 34); ctx.quadraticCurveTo(90, 8, 178, 28);
   ctx.quadraticCurveTo(130, 62, 46, 72); ctx.quadraticCurveTo(24, 58, 14, 34); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = 'rgba(60,62,68,0.30)'; ctx.lineWidth = 2; ctx.stroke();
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
 function buildBirdMesh() {
@@ -3885,15 +4393,7 @@ function makeGrassClumpTexture() {
       ctx.restore();
     }
   }
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
 function makeGrassTuftTexture() {
@@ -3967,15 +4467,7 @@ function makeGrassTuftTexture() {
       }
     }
   }
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
 // Wetland atlas (1024×512): left half = cattails/reeds, right half = lily pads with a water-lily flower.
@@ -4046,16 +4538,7 @@ function makeWaterPlantTexture() {
     }
   }
   ctx.fillStyle = 'rgba(242,196,64,0.98)'; ctx.beginPath(); ctx.arc(fx, fy, 10, 0, Math.PI * 2); ctx.fill();
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return tex;
+  return cutoutFromCanvas(cv);
 }
 
 // Soft smoke puff (RGB = density, A = alpha) and radial additive glow sprite.
@@ -4134,14 +4617,30 @@ function dynamicInstBuffer(n) {
   return b;
 }
 
+// Keeps a nearest-first index for a tree bucket; re-sorted only once the eye has moved far enough to matter.
+function sortNearFirst(bucket, eye) {
+  const at = bucket.sortedAt;
+  if (at && Math.abs(at[0] - eye[0]) + Math.abs(at[1] - eye[2]) < 3) return;
+  const { inst, n } = bucket;
+  if (!bucket.order) { bucket.order = Uint32Array.from({ length: n }, (_, i) => i); bucket.dist = new Float32Array(n); }
+  const dist = bucket.dist;
+  for (let i = 0; i < n; i++) {
+    const dx = inst[i * 7] - eye[0], dz = inst[i * 7 + 2] - eye[2];
+    dist[i] = dx * dx + dz * dz;
+  }
+  bucket.order.sort((a, b) => dist[a] - dist[b]);
+  bucket.sortedAt = [eye[0], eye[2]];
+}
+
+const LOD_FADE = 7; // metres either side of the switch over which near and far trees dither
 // Per-kind culling / LOD metadata shared by every pass.
 const PROP_META = {
-  0: { low: 5, lowDist: 125, cy: 4.4, r: 5.8, top: 10.0, shadow: true },
-  1: { low: 6, lowDist: 110, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
+  0: { fade: true, low: 5, lowDist: 125, cy: 4.4, r: 5.8, top: 10.0, shadow: true },
+  1: { fade: true, low: 6, lowDist: 110, cy: 3.6, r: 4.8, top: 7.2, shadow: true },
   2: { low: 0, lowDist: 0, cy: 0.8, r: 2.4, top: 2.4, shadow: true },
   3: { low: 0, lowDist: 0, cy: 1.4, r: 3.8, top: 3.8, shadow: true },
   4: { low: 0, lowDist: 0, cy: 0.48, r: 0.58, top: 1.08, shadow: false, maxDist: 125 },
-  15: { low: 16, lowDist: 85, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
+  15: { fade: true, low: 16, lowDist: 85, cy: 1.0, r: 2.0, top: 2.5, shadow: false },
   7: { low: 17, lowDist: 135, cy: 3.1, r: 4.9, top: 5.9, shadow: true, maxDist: 420 },
   8: { low: 18, lowDist: 145, cy: 3.5, r: 6.1, top: 7.0, shadow: true, maxDist: 460 },
   9: { low: 19, lowDist: 220, cy: 4.8, r: 3.6, top: 9.2, shadow: true },
@@ -4151,7 +4650,7 @@ const PROP_META = {
   12: { low: 0, lowDist: 0, cy: 1.8, r: 1.0, top: 3.1, shadow: false, maxDist: 165 },
   13: { low: 0, lowDist: 0, cy: 0.8, r: 1.4, top: 1.6, shadow: true, maxDist: 115 },
   20: { low: 0, lowDist: 0, cy: 3.2, r: 3.0, top: 6.5, shadow: true, maxDist: 150 },
-  22: { low: 6, lowDist: 90, cy: 4.2, r: 6.2, top: 8.8, shadow: true, maxDist: 360 },
+  22: { fade: true, low: 23, lowDist: 90, cy: 4.2, r: 6.2, top: 8.8, shadow: true, maxDist: 360 },
   24: { low: 0, lowDist: 0, cy: 0.76, r: 1.0, top: 1.58, shadow: false, maxDist: 125 },
   25: { low: 0, lowDist: 0, cy: 0.06, r: 0.95, top: 0.16, shadow: false, maxDist: 78 },
   26: { low: 0, lowDist: 0, cy: 0.52, r: 1.1, top: 1.15, shadow: false, maxDist: 95 },
@@ -4353,6 +4852,9 @@ function updateAtmosphere() {
   let dayZen = [0.04, 0.135, 0.40], dayHor = [0.58, 0.70, 0.86];
   let setZen = [0.14, 0.18, 0.40], setHor = [1.02, 0.50, 0.24];
   if (preset === 4) { dayZen = [0.075, 0.15, 0.25]; dayHor = [0.52, 0.64, 0.73]; setZen = [0.15, 0.18, 0.27]; setHor = [0.86, 0.58, 0.38]; }
+  if (preset === 1) { dayZen = [0.055, 0.150, 0.37]; dayHor = [0.82, 0.74, 0.62]; setHor = [1.06, 0.52, 0.25]; }
+  if (preset === 2) { dayZen = [0.030, 0.150, 0.42]; dayHor = [0.54, 0.74, 0.86]; }
+  if (preset === 3) { dayZen = [0.070, 0.165, 0.38]; dayHor = [0.70, 0.78, 0.88]; setHor = [0.96, 0.56, 0.42]; }
   zenith = lerp3(setZen, dayZen, day);
   horizon = lerp3(setHor, dayHor, day);
   if (night > 0) {
@@ -4362,8 +4864,8 @@ function updateAtmosphere() {
   // Sun colour warms as it lowers.
   const warm = 1 - smoothstep(0.05, 0.34, ev);
   const baseSun = [info[7], info[8], info[9]];
-  sunColor = V3.scale(lerp3(lerp3(baseSun, [1.0, 0.5, 0.26], warm * 0.6), [1.0, 0.96, 0.9], smoothstep(0.3, 0.7, ev) * 0.4), info[6] * (0.4 + 0.75 * smoothstep(0.0, 0.45, ev)));
-  skyAmb = V3.add(V3.add(V3.scale(zenith, 1.0), V3.scale(horizon, 0.55)), V3.scale(sunColor, 0.07));
+  sunColor = V3.scale(lerp3(lerp3(baseSun, [1.0, 0.5, 0.26], warm * 0.6), [1.0, 0.93, 0.82], smoothstep(0.3, 0.7, ev) * 0.4), info[6] * (0.4 + 0.84 * smoothstep(0.0, 0.45, ev)));
+  skyAmb = V3.add(V3.add(V3.scale(zenith, 1.0), V3.scale(horizon, 0.42)), V3.scale(sunColor, 0.06));
   groundAmb = V3.scale(V3.add(V3.scale(info.slice(13, 16), 0.8), [0.05, 0.05, 0.05]), 0.8);
   exposure = 1.02 + night * 0.30;
   nightFactor = night;
@@ -4397,9 +4899,19 @@ let crouch = false;
 let aimTouch = false, aimMouse = false;
 let fireHeld = false;
 let jumpPulse = 0;
+let coyoteTimer = 0;
 let playerGrounded = true, playerMoving = false, playerSprinting = false;
 let crouchBlend = 0, guardBlend = 0, landDip = 0, hurtShake = 0, attackKick = 0;
 let playerSpeed = 0, playerAnimPhase = 0;
+let playerFacingYaw = null;
+// Sword swing animation clock: each Blood swing serial starts the full clip, timed to its combo cooldown.
+const PLAYER_SWING_CLIPS = [
+  { clip: 'Sword_Regular_A', dur: 0.43333334, speed: 1.03 },
+  { clip: 'Sword_Regular_B', dur: 0.53333336, speed: 1.13 },
+  { clip: 'Sword_Regular_C', dur: 2.0, speed: 2.86 },
+];
+const playerSwing = { clip: '', speed: 1, remaining: 0 };
+let playerSwingSerial = 0;
 const moveJoy = { active: false, id: null, x: 0, y: 0, mag: 0 };
 const lookPointers = new Map();
 
@@ -4437,32 +4949,22 @@ function syncAimUI() {
   if (el) { el.classList.toggle('on', aimTouch); el.setAttribute('aria-pressed', aimTouch ? 'true' : 'false'); el.setAttribute('aria-label', 'Guard'); }
   document.body.classList.toggle('aiming', on);
   const gt = document.getElementById('guardTag');
-  if (gt) gt.textContent = on ? 'Guarding' : 'Guard';
+  if (gt) gt.textContent = on ? 'Guarding' : 'Longsword';
 }
 function syncViewUI() {
   const eff = effectiveView();
   document.body.dataset.view = eff;
-  const cur = eff === 'tpp' ? '3P' : '1P';
-  const vb = document.getElementById('viewBtn');
-  if (vb) {
-    vb.textContent = 'View ' + cur;
-    vb.setAttribute('aria-pressed', eff === 'tpp' ? 'true' : 'false');
+  const label = eff === 'tpp' ? 'Camera: over the shoulder' : 'Camera: first person';
+  for (const id of ['viewBtn', 'pauseViewBtn']) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = label;
   }
   const tv = document.getElementById('btnView');
-  if (tv) {
-    // Action label: shows the view the tap switches TO (3P default → button reads 1P).
-    const target = eff === 'tpp' ? '1P' : '3P';
-    tv.textContent = target;
-    tv.setAttribute('aria-label', eff === 'tpp' ? 'Switch to first person view' : 'Switch to third person view');
-    tv.title = eff === 'tpp' ? 'Switch to first person' : 'Switch to third person';
-    tv.classList.toggle('alt', eff === 'fpp');
-  }
-  const pv = document.getElementById('pauseViewBtn');
-  if (pv) pv.textContent = 'View · ' + cur;
+  if (tv) tv.setAttribute('aria-label', eff === 'tpp' ? 'Switch to first person' : 'Switch to over the shoulder');
 }
 function toggleView() {
   if (!charPack && document.body.dataset.models === 'off') {
-    showToast('Third-person view needs the character pack', 'gold');
+    showToast('Only first person is available right now');
     return;
   }
   const next = viewMode === 'tpp' ? 'fpp' : 'tpp';
@@ -4487,10 +4989,9 @@ function resetInputState() {
 function updateHintText() {
   const hintEl = document.getElementById('hint');
   if (!hintEl) return;
-  if (cam.mode === 'cine') hintEl.textContent = 'Cinematic camera · switch to Walk or Fly to explore';
-  else if (cam.mode === 'walk') {
-    hintEl.textContent = IS_TOUCH ? '' : `${pointerLocked ? 'Mouse look active' : 'Click or drag to look'} · WASD move · LMB fire · RMB aim · V view · Esc release`;
-  } else hintEl.textContent = 'Click to capture mouse · WASD fly · Space / Ctrl up-down · Shift fast · Esc release';
+  if (IS_TOUCH || cam.mode === 'walk') hintEl.textContent = '';
+  else if (cam.mode === 'cine') hintEl.textContent = 'Choose Walk or Fly to look around yourself';
+  else hintEl.textContent = 'Click the view, then fly with W A S D. Space goes up, Ctrl goes down, Esc frees the mouse';
 }
 // First-open scenic landing (Alpine Dawn main village at late morning). Ends on any mode/preset/reseed interaction.
 let landing = true;
@@ -4504,13 +5005,13 @@ let pauseOpenedAt = 0;
 let panelClosedAt = 0;
 const TUTORIAL_KEY = 'vespera.tutorial.v1';
 const TUTORIAL_STEPS = [
-  { key: 'move', title: 'Move', touch: 'Push the left joystick to walk', desktop: 'W A S D or the arrow keys' },
-  { key: 'look', title: 'Look around', touch: 'Drag the world to turn the camera', desktop: 'Move the mouse — click the world to capture it' },
-  { key: 'sprint', title: 'Sprint', touch: 'Push the joystick all the way to the edge', desktop: 'Hold Shift while moving' },
-  { key: 'jump', title: 'Jump', touch: 'Tap Jump', desktop: 'Press Space' },
-  { key: 'fire', title: 'Strike', touch: 'Tap Fire — chain three swings into a combo', desktop: 'Left click — chain three swings into a combo' },
-  { key: 'guard', title: 'Guard', touch: 'Tap Guard to block strikes from the front', desktop: 'Hold right click to guard against frontal strikes' },
-  { key: 'slay', title: 'Slay a raider', touch: 'Hunt down a raider and finish them with Fire', desktop: 'Hunt down a raider and finish them with left click' },
+  { key: 'move', cap: 'W A S D', touch: 'Push the left stick to walk', desktop: 'Walk' },
+  { key: 'look', cap: 'Mouse', touch: 'Drag the view to look around', desktop: 'Look around' },
+  { key: 'sprint', cap: 'Shift', touch: 'Push the stick to its edge to sprint', desktop: 'Hold while walking to sprint' },
+  { key: 'jump', cap: 'Space', touch: 'Tap Jump', desktop: 'Jump' },
+  { key: 'fire', cap: 'Left mouse', touch: 'Tap Strike three times for a combo', desktop: 'Strike three times for a combo' },
+  { key: 'guard', cap: 'Right mouse', touch: 'Tap Guard to block from the front', desktop: 'Hold to block from the front' },
+  { key: 'slay', cap: 'Left mouse', touch: 'Follow the red arrow and bring down a raider', desktop: 'Follow the red arrow and bring down a raider' },
 ];
 const TUTORIAL_FLAGS = { move: false, look: false, sprint: false, jump: false, fire: false, guard: false, slay: false };
 let tutorialDone = false;
@@ -4524,7 +5025,8 @@ function terrainAt(x, z) {
 
 function groundAt(x, z) {
   const h = terrainAt(x, z);
-  return Math.max(h, world.info[1] - 0.35);
+  // Wading floor sits 0.4 m below the water surface; Blood player_step uses the same floor.
+  return Math.max(h, world.info[1] - 0.40);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4851,7 +5353,7 @@ function tppCameraBlocked(p, r) {
   const half = world.info[0] * 0.5 - 1;
   if (Math.abs(p[0]) > half || Math.abs(p[2]) > half) return true;
   if (!scene || !scene.colliders) return false;
-  for (const c of scene.colliders) {
+  for (const c of collidersNear(p[0], p[2])) {
     if (p[1] >= (c.top || 4.0) + r) continue;
     const dx = p[0] - c.x, dz = p[2] - c.z;
     if (c.t === 0) {
@@ -4867,6 +5369,19 @@ function tppCameraBlocked(p, r) {
   }
   return false;
 }
+// Walls, rocks and terrain between the camera and a point hide the labels anchored there.
+function sightBlocked(from, x, y, z) {
+  const dx = x - from[0], dy = y - from[1], dz = z - from[2];
+  const len = Math.hypot(dx, dy, dz);
+  const p = [0, 0, 0];
+  for (let d = 0.5; d < len - 0.6; d += 0.4) {
+    const t = d / len;
+    p[0] = from[0] + dx * t; p[1] = from[1] + dy * t; p[2] = from[2] + dz * t;
+    if (p[1] < groundAt(p[0], p[2]) || tppCameraBlocked(p, 0.05)) return true;
+  }
+  return false;
+}
+
 function resolveTppCamera(pivot, desired) {
   let best = desired;
   for (let i = 0; i <= 16; i++) {
@@ -4881,8 +5396,17 @@ function resolveTppCamera(pivot, desired) {
   }
   const floor = Math.max(groundAt(best[0], best[2]), world.info[1] + 0.05) + 0.36;
   if (best[1] < floor) best[1] = floor;
+  // Backed against a wall: rise over the shoulder, and drop the avatar once it would fill the view.
+  let gap = Math.hypot(best[0] - pivot[0], best[1] - pivot[1], best[2] - pivot[2]);
+  if (gap < 1.7) {
+    const lifted = [best[0], best[1] + Math.min(0.45, (1.7 - gap) * 0.45), best[2]];
+    if (!tppCameraBlocked(lifted, 0.2)) best = lifted;
+    gap = Math.hypot(best[0] - pivot[0], best[1] - pivot[1], best[2] - pivot[2]);
+  }
+  avatarHidden = gap < (avatarHidden ? 1.2 : 1.05);
   return best;
 }
+let avatarHidden = false;
 
 function updateCamera(dt) {
   const effView = effectiveView();
@@ -5212,6 +5736,17 @@ function render(time) {
     }
   };
 
+  const uploadInstances = (mesh, data, count) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, count * 7);
+  };
+  const drawInstances = (mesh, count, depthOnly) => {
+    gl.bindVertexArray(mesh.vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.verts, count);
+    statDraws++;
+    if (!depthOnly) statTris += (mesh.verts / 3) * count;
+  };
+
   const drawPropBuckets = (vp, eye, shadowPass, reflPass, maxDist, cullPlanes) => {
     const planes = cullPlanes || frustumPlanes(vp);
     const pxPerUnit = h / (2 * tanHalf);
@@ -5223,10 +5758,12 @@ function render(time) {
       gl.uniform1i(progDepthProps.u.uFoliage0, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, foliageTex[1]);
       gl.uniform1i(progDepthProps.u.uFoliage1, 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, treeTex[0]);
-      gl.uniform1i(progDepthProps.u.uTreeTex0, 2);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, treeTex[1]);
-      gl.uniform1i(progDepthProps.u.uTreeTex1, 3);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, foliageTex[2]);
+      gl.uniform1i(progDepthProps.u.uFoliage2, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, treeTex);
+      gl.uniform1i(progDepthProps.u.uTreeArr, 3);
+      const sunFlat = Math.hypot(sunDir[0], sunDir[2]) || 1;
+      gl.uniform2f(progDepthProps.u.uFacing, sunDir[0] / sunFlat, sunDir[2] / sunFlat);
     } else {
       gl.disable(gl.CULL_FACE);
       gl.useProgram(progProps.p);
@@ -5254,10 +5791,10 @@ function render(time) {
       gl.uniform1i(progProps.u.uRockPattern, 4);
       gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, cloudTex);
       gl.uniform1i(progProps.u.uCloudTex, 5);
-      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, treeTex[0]);
-      gl.uniform1i(progProps.u.uTreeTex0, 6);
-      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, treeTex[1]);
-      gl.uniform1i(progProps.u.uTreeTex1, 7);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D_ARRAY, treeTex);
+      gl.uniform1i(progProps.u.uTreeArr, 6);
+      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, foliageTex[2]);
+      gl.uniform1i(progProps.u.uFoliage2, 7);
       gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, grassClumpTex);
       gl.uniform1i(progProps.u.uGrassClumpTex, 8);
       gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D_ARRAY, activeTex().albedo);
@@ -5281,15 +5818,19 @@ function render(time) {
       gl.uniform1f(progProps.u.uStyle, duneOn);
     }
     const noGrass = location.search.includes('nograss');
+    const trees = [];
     for (const k of scene.props) {
       const meta = k.meta;
       if (noGrass && (k.kind === 4 || k.kind === 28)) continue;
+      if (!shadowPass && skipPass.has(k.kind)) continue;
       if (shadowPass && !meta.shadow) continue;
       let hc = 0, lc = 0;
       const hi = k.high.tmp, lo = k.low ? k.low.tmp : null;
       const inst = k.inst;
+      const tree = !shadowPass && meta.fade;
+      if (tree) sortNearFirst(k, eye);
       for (let i = 0; i < k.n; i++) {
-        const o = i * 7;
+        const o = (tree ? k.order[i] : i) * 7;
         const x = inst[o], y = inst[o + 1], z = inst[o + 2], sc = inst[o + 3];
         const cy = y + meta.cy * sc, r = meta.r * sc;
         let vis = true;
@@ -5307,26 +5848,45 @@ function render(time) {
         if (dCam > 1 && (r * pxPerUnit) / dCam < 0.35) continue;
         // Horizon occlusion: trees/rocks/buildings hidden behind nearer ridges are skipped.
         if (!shadowPass && !reflPass && occMain && occludedProp(x, y + meta.top * sc, z, r, eye)) { statCulled++; continue; }
-        if (lo && d > meta.lowDist * QCFG.lowDistMul) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
-        else { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
+        const past = lo ? d - meta.lowDist * QCFG.lowDistMul : -1;
+        const fading = lo && meta.fade && !shadowPass && Math.abs(past) < LOD_FADE;
+        if (past <= 0 || fading) { hi.set(inst.subarray(o, o + 7), hc * 7); hc++; }
+        if (past > 0 || fading) { lo.set(inst.subarray(o, o + 7), lc * 7); lc++; }
+        if (fading) {
+          // The fraction of the kind word carries the changeover: below 0.4 near, 0.5 and up far.
+          const t = (past + LOD_FADE) / (2 * LOD_FADE);
+          hi[hc * 7 - 2] += 0.4 * t;
+          lo[lc * 7 - 2] += 0.5 + 0.4 * (1 - t);
+        }
       }
-      if (hc > 0) {
-        gl.bindVertexArray(k.high.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, k.high.buf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, hi, 0, hc * 7);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, k.high.verts, hc);
-        statDraws++;
-        if (!shadowPass) statTris += (k.high.verts / 3) * hc;
+      if (hc > 0) uploadInstances(k.high, hi, hc);
+      if (lc > 0) uploadInstances(k.low, lo, lc);
+      if (tree) {
+        if (hc > 0) trees.push(k.high, hc);
+        if (lc > 0) trees.push(k.low, lc);
+        continue;
       }
-      if (lc > 0) {
-        gl.bindVertexArray(k.low.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, k.low.buf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lo, 0, lc * 7);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, k.low.verts, lc);
-        statDraws++;
-        if (!shadowPass) statTris += (k.low.verts / 3) * lc;
-      }
+      if (hc > 0) drawInstances(k.high, hc, shadowPass);
+      if (lc > 0) drawInstances(k.low, lc, shadowPass);
     }
+    if (trees.length === 0) return;
+    // Crowns are dozens of overlapping cards. Settling their depth with a cheap shader first means each
+    // pixel is lit once, by the leaf that is actually visible.
+    if (!skipPass.has('treedepth')) {
+      const du = progTreeDepth.u;
+      gl.useProgram(progTreeDepth.p);
+      gl.uniformMatrix4fv(du.uViewProj, false, vp);
+      gl.uniformMatrix4fv(du.uLightVP, false, shadowVP);
+      gl.uniform3fv(du.uCamPos, eye);
+      gl.uniform1f(du.uTime, shaderTime);
+      gl.uniform1f(du.uSnowCover, info[2] < 80 ? 1.0 : 0.0);
+      gl.uniform1i(du.uFoliage0, 2); gl.uniform1i(du.uFoliage1, 3); gl.uniform1i(du.uFoliage2, 7); gl.uniform1i(du.uTreeArr, 6);
+      gl.colorMask(false, false, false, false);
+      for (let i = 0; i < trees.length; i += 2) drawInstances(trees[i], trees[i + 1], true);
+      gl.colorMask(true, true, true, true);
+      gl.useProgram(progProps.p);
+    }
+    for (let i = 0; i < trees.length; i += 2) drawInstances(trees[i], trees[i + 1], false);
   };
 
   // ---- 1. Shadow depth pass -------------------------------------------------------------
@@ -5376,7 +5936,7 @@ function render(time) {
   // Water + planar reflection only when the water plane is actually inside the view frustum.
   const showWater = !location.search.includes('nowater') && waterVisible(viewProj, info[1], size);
   const reflUsed = showWater && !location.search.includes('noreflect') && QCFG.reflection;
-  if (reflUsed) drawReflection();
+  if (reflUsed && !skipPass.has('reflection')) drawReflection();
 
   // ---- 2. Scene pass --------------------------------------------------------------------
   gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.sceneFBO);
@@ -5386,12 +5946,12 @@ function render(time) {
 
   const mainPlanes = frustumPlanes(viewProj);
   drawSky(fwd, right, up, aspect, cam.pos);
-  drawTerrain(viewProj, cam.pos, false, false, mainPlanes);
-  drawPropBuckets(viewProj, cam.pos, false, false, 0, mainPlanes);
+  if (!skipPass.has('terrain')) drawTerrain(viewProj, cam.pos, false, false, mainPlanes);
+  if (!skipPass.has('props')) drawPropBuckets(viewProj, cam.pos, false, false, 0, mainPlanes);
 
   // Optional skinned character pack: near villagers are drawn from the CC0 Quaternius outfits with
   // CPU-sampled skeletal animation; distant ones stay on the instanced procedural proxy.
-  if (charVisible.length > 0 && charJointTex) {
+  if (charVisible.length > 0 && charJointTex && !skipPass.has('characters')) {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     gl.useProgram(progCharacter.p);
     const cu = progCharacter.u;
@@ -5546,7 +6106,7 @@ function render(time) {
   }
 
   // Water (transparent pass last)
-  if (showWater) {
+  if (showWater && !skipPass.has('water')) {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     // Water writes depth: AO, depth of field and volumetric fog then treat the water surface as the
@@ -5575,10 +6135,12 @@ function render(time) {
     gl.disable(gl.BLEND);
   }
 
+  drawCombatFx(viewProj, right, up, info);
+
   // ---- 2.5 SSAO pass + bilateral-ish blur at half res --------------------------------
   gl.disable(gl.DEPTH_TEST);
   gl.bindVertexArray(emptyVAO);
-  if (!location.search.includes('noao') && QCFG.ao) {
+  if (!location.search.includes('noao') && QCFG.ao && !skipPass.has('ao')) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.aoAFBO);
     gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
     gl.useProgram(progAO.p);
@@ -5587,6 +6149,7 @@ function render(time) {
     gl.uniformMatrix4fv(progAO.u.uInvViewProj, false, M4.invert(viewProj));
     gl.uniformMatrix4fv(progAO.u.uViewProj, false, viewProj);
     gl.uniform3fv(progAO.u.uCamPos, cam.pos);
+    gl.uniform2f(progAO.u.uDepthAB, proj[10], proj[14]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const blurAO = (src, fbo, dx, dy) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -5704,7 +6267,8 @@ function render(time) {
       const swT = gstVm[5];
       const swingP = swT > 0.0001 ? 1 - swT / 0.34 : 0;
       const vmProj = M4.perspective(cam.fov * 0.9, canvas.width / canvas.height, 0.05, 4.0);
-      gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+      gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
       gl.useProgram(progViewmodel.p);
       gl.uniformMatrix4fv(progViewmodel.u.uProj, false, vmProj);
       gl.uniform1f(progViewmodel.u.uTime, shaderTime);
@@ -5742,12 +6306,12 @@ let subtitleTimer = 0;
 let viewBob = 0, viewMove = 0;
 let nameplateEls = [], mobEls = [], floatEls = [], floatNext = 0, overlayLast = 0, killFlashTimer = 0;
 const projOut = { x: 0, y: 0, ok: false };
-const projCache = { yaw: NaN, pitch: NaN, w: 0, h: 0, cy: 1, sy: 0, cp: 1, sp: 0, tanHalf: 0.55, aspect: 1 };
+const projCache = { yaw: NaN, pitch: NaN, fov: NaN, w: 0, h: 0, cy: 1, sy: 0, cp: 1, sp: 0, tanHalf: 0.55, aspect: 1 };
 const SKINS = [
-  { id: 'wayfarer', outfit: 'Wayfarer', blade: 'Oak & steel', note: 'Forest wool · worn leather · cold rune steel' },
-  { id: 'ember', outfit: 'Ember Warden', blade: 'Cinder edge', note: 'Charcoal wool · oxblood leather · burning ember inlay' },
-  { id: 'frost', outfit: 'Frostwatch', blade: 'Rimeguard', note: 'Storm-blue wool · pale leather · frost-lit steel' },
-  { id: 'gilded', outfit: 'Gilded Hall', blade: 'Sunsteel', note: 'Burgundy wool · cream leather · gilded blade' },
+  { id: 'wayfarer', outfit: 'Wayfarer', blade: 'Oak & steel', note: 'Green wool and plain steel' },
+  { id: 'ember', outfit: 'Ember Warden', blade: 'Cinder edge', note: 'Charcoal wool, glowing blade' },
+  { id: 'frost', outfit: 'Frostwatch', blade: 'Rimeguard', note: 'Storm blue, frost-lit steel' },
+  { id: 'gilded', outfit: 'Gilded Hall', blade: 'Sunsteel', note: 'Burgundy wool, golden blade' },
 ];
 let selectedSkin = 0;
 try {
@@ -5764,8 +6328,6 @@ function setSkin(i, silent = false) {
     el.classList.toggle('on', on);
     el.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
-  const wn = document.getElementById('weaponNote');
-  if (wn) wn.textContent = `${SKINS[selectedSkin].outfit} · 3-hit combo`;
   if (!silent) audio?.ui('click');
 }
 
@@ -5791,12 +6353,20 @@ const CHAR_TEX_W = CHAR_JOINTS * 4;
 const CHAR_DIST = QCFG.npcDist;
 let charPack = null;
 let charJointTex = null;
+const WEAPON_JOINT = 34; // hand_r in the shared 65-joint Quaternius rig
+const WEAPON_GRIP = [-0.835, 1.39, -0.03];
 let weaponMesh = null, weaponAlbedoTex = null, weaponNormalTex = null, weaponOrmTex = null;
 const RAIDER_NAMES = ['Raider', 'Brute', 'Skirmisher'];
 const RAIDER_LOOKS = [
   { model: 'ranger_m', colorway: 1, scale: 1.02, hairTint: [0.13, 0.11, 0.11], skinTint: [0.88, 0.82, 0.76], outfitTint: [1.10, 0.78, 0.78] },
   { model: 'peasant_m', colorway: 1, scale: 1.12, hairTint: [0.20, 0.15, 0.12], skinTint: [0.84, 0.78, 0.72], outfitTint: [0.96, 0.68, 0.64] },
   { model: 'ranger_f', colorway: 1, scale: 0.94, hairTint: [0.42, 0.25, 0.16], skinTint: [0.92, 0.88, 0.84], outfitTint: [1.08, 0.72, 0.74] },
+];
+// Procedural stand-ins: role and variant pick the costume packed into the villager mesh (material 33).
+const RAIDER_FALLBACK = [
+  { role: 3, variant: 0, scale: 1.0 },
+  { role: 2, variant: 0, scale: 1.1 },
+  { role: 3, variant: 1, scale: 0.94 },
 ];
 function raiderLook(variant) { return RAIDER_LOOKS[((Math.round(variant) % 3) + 3) % 3]; }
 const charJointData = new Float32Array(CHAR_TEX_W * CHAR_MAX * 4);
@@ -5858,6 +6428,7 @@ function charModelMatrix(out, x, y, z, yaw, scale) {
 
 function updateCharacters(dt) {
   charVisible.length = 0;
+  trailVerts = 0;
   if (!charPack || !scene) return;
   const effView = effectiveView();
   const inWalk = cam.mode === 'walk';
@@ -5869,23 +6440,34 @@ function updateCharacters(dt) {
   const ry = playerPrev[1] + (playerCur[1] - playerPrev[1]) * a;
   const rz = playerPrev[2] + (playerCur[2] - playerPrev[2]) * a;
   // Third-person player avatar: Wardrobe skin → outfit + sword clips (combo, guard, locomotion).
-  if (inWalk && effView === 'tpp') {
+  if (inWalk && effView === 'tpp' && !avatarHidden) {
     const look = playerLook();
     if (!playerInst) playerInst = new CharacterInstance(charPack, look.model);
     else playerInst.setModel(look.model);
     playerInst.colorway = look.colorway;
+    // A new swing serial launches the whole clip; it plays through to its cooldown instead of being
+    // cut at the 0.34 s hit window (the old bug clipped Sword_Regular_C halfway through).
+    const swingId = Math.round(st[19]);
+    if (alive && swingId !== playerSwingSerial) {
+      playerSwingSerial = swingId;
+      if (st[5] > 0.001) {
+        const ci = ((Math.round(st[31]) % 3) + 3) % 3;
+        const def = PLAYER_SWING_CLIPS[ci];
+        playerSwing.clip = def.clip; playerSwing.speed = def.speed; playerSwing.remaining = def.dur / def.speed;
+        if (playerInst.clip === def.clip) { playerInst.time = 0; playerInst.prevClip = null; playerInst.fadeDur = 0; }
+      }
+    }
     let clip = 'Sword_Idle', fade = 0.18, loop = true, speed = 1, hint = 0;
     if (!alive) {
+      playerSwing.remaining = 0;
       clip = 'Death01'; fade = 0.07; loop = false; speed = 1.0; hint = 0;
-    } else if (st[5] > 0.001) {
-      const ci = Math.round(st[31]) % 3;
-      clip = ci === 0 ? 'Sword_Regular_A' : ci === 1 ? 'Sword_Regular_B' : 'Sword_Regular_C';
-      fade = 0.04; loop = false; speed = ci === 0 ? 1.03 : ci === 1 ? 1.12 : 2.75; hint = 0;
+    } else if (playerSwing.remaining > 0) {
+      clip = playerSwing.clip; fade = 0.05; loop = false; speed = playerSwing.speed; hint = 0;
+    } else if (!playerGrounded) {
+      clip = 'Jump_Loop'; fade = 0.10; loop = true; speed = 1.0; hint = 0;
     } else if (isGuarding()) {
       if (playerMoving) { clip = 'Jog_Fwd_Loop'; fade = 0.14; loop = true; speed = Math.max(0.35, Math.min(0.85, playerSpeed / 4.4)); hint = playerAnimPhase * 0.5; }
       else { clip = 'Sword_Block'; fade = 0.10; loop = true; speed = 1.0; hint = 0; }
-    } else if (!playerGrounded) {
-      clip = 'Jump_Loop'; fade = 0.10; loop = true; speed = 1.0; hint = 0;
     } else if (crouch) {
       clip = playerMoving ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop';
       speed = playerMoving ? Math.max(0.7, Math.min(1.4, playerSpeed / 1.7)) : 1.0;
@@ -5903,13 +6485,27 @@ function updateCharacters(dt) {
       clip = 'Sword_Idle'; hint = 0;
     }
     playerInst.update(dt, clip, { fade, loop, time: hint, speed });
+    if (playerSwing.remaining > 0) playerSwing.remaining = Math.max(0, playerSwing.remaining - dt);
     charJointData.set(playerInst.joints, row * CHAR_TEX_W * 4);
     if (!playerMat) playerMat = new Float32Array(16);
-    charModelMatrix(playerMat, rx, ry, rz, Math.PI - cam.yaw, 1.0);
+    // Face where the body travels while moving; guard/strike (and standing still) square up to the camera.
+    let targetYaw = Math.PI - cam.yaw;
+    if (alive && playerMoving && !isGuarding() && !(st[5] > 0.001) && !(playerSwing.remaining > 0)) {
+      const mv = readMoveInput();
+      const sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw);
+      const mx = -sy * mv.fwd + cy * mv.strafe, mz = -cy * mv.fwd - sy * mv.strafe;
+      if (Math.hypot(mx, mz) > 0.08) targetYaw = Math.atan2(-mx, mz);
+    }
+    if (playerFacingYaw == null) playerFacingYaw = targetYaw;
+    else {
+      const turn = Math.atan2(Math.sin(targetYaw - playerFacingYaw), Math.cos(targetYaw - playerFacingYaw));
+      playerFacingYaw += turn * Math.min(1, dt * 12);
+    }
+    charModelMatrix(playerMat, rx, ry, rz, playerFacingYaw, 1.0);
     charVisible.push({
       row, inst: playerInst, mat: playerMat, colorway: look.colorway,
       hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint, isPlayer: true,
-      weapon: true, hurt: alive && st[4] > 0 ? Math.min(1, st[4] / 0.38) : 0,
+      weapon: true, swinging: playerSwing.remaining > 0, hurt: alive && st[4] > 0 ? Math.min(1, st[4] / 0.38) : 0,
     });
     row++;
   }
@@ -5925,18 +6521,25 @@ function updateCharacters(dt) {
     slot.inst.colorway = look.colorway;
     let clip = 'Idle_Loop', fade = 0.18, loop = true, speed = 1, hint = 0;
     const eSpeed = [3.8, 3.0, 4.7][e.variant % 3];
+    const heavy = e.variant === 1;
+    const swingClip = heavy ? 'Sword_Regular_B' : 'Sword_Regular_A';
+    const swingSpeed = heavy ? 1.0 : 0.90;
     if (!e.alive) {
       // Death01 plays once and holds its final pose until the next wave resets the raider.
       clip = 'Death01'; fade = 0.08; loop = false; speed = 1.0; hint = 0;
-    } else if (e.ai === 4 || (e.hitKind === 1 && e.hitTimer > 0)) {
-      clip = 'Hit_Knockback'; fade = 0.05; loop = false; speed = 1.5; hint = 0;
-    } else if (e.hitTimer > 0) {
-      clip = 'Hit_Chest'; fade = 0.04; loop = false; speed = 1.0; hint = 0;
+    } else if (e.ai === 4) {
+      // Light hits snap through Hit_Chest (0.33 s ≈ 0.32 s stagger); finishers throw the raider back.
+      if (e.hitKind === 1) { clip = 'Hit_Knockback'; fade = 0.05; loop = false; speed = 1.30; hint = 0; }
+      else { clip = 'Hit_Chest'; fade = 0.04; loop = false; speed = 1.0; hint = 0; }
     } else if (e.ai === 2) {
-      clip = e.variant === 1 ? 'Sword_Regular_B' : 'Sword_Regular_A';
-      fade = 0.05; loop = false; speed = e.variant === 1 ? 1.0 : 0.86; hint = 0;
+      clip = swingClip; fade = 0.05; loop = false; speed = swingSpeed; hint = 0;
+    } else if (e.ai === 3 && e.stateTimer > 0.20) {
+      // Recovery opens with the tail of the same swing so the blade follows through before returning to idle.
+      clip = swingClip; fade = 0.10; loop = false; speed = swingSpeed; hint = 0;
     } else if (e.ai === 3) {
       clip = 'Sword_Idle'; fade = 0.14; loop = true; speed = 1.0; hint = 0;
+    } else if (e.hitTimer > 0) {
+      clip = 'Hit_Chest'; fade = 0.04; loop = false; speed = 1.0; hint = 0;
     } else if (e.moving) {
       if (e.ai === 1) {
         clip = e.variant === 2 ? 'Sprint_Loop' : 'Jog_Fwd_Loop';
@@ -5958,10 +6561,12 @@ function updateCharacters(dt) {
     charVisible.push({
       row, inst: slot.inst, mat: slot.mat, colorway: look.colorway,
       hairTint: look.hairTint, skinTint: look.skinTint, outfitTint: look.outfitTint,
-      weapon: true, hurt: e.alive ? Math.min(1, e.hitTimer / 0.28) : 0,
+      id: e.index,
+      weapon: true, swinging: e.alive && (e.ai === 2 || e.ai === 3), hurt: e.alive ? Math.min(1, e.hitTimer / 0.28) : 0,
     });
     row++;
   }
+  updateBladeTrails(dt);
   if (row > 0) {
     if (!charJointTex) {
       charJointTex = gl.createTexture();
@@ -5977,34 +6582,188 @@ function updateCharacters(dt) {
   }
 }
 
+// Combat particles and blade ribbons share one upload each per frame.
+const SPRITE_WORDS = 10;
+const spriteTmp = new Float32Array(GAME_FX_MAX * SPRITE_WORDS);
+let spriteVAO = null, spriteBuf = null, spriteCount = 0;
+const TRAIL_LIFE = 0.13, TRAIL_SAMPLES = 16, TRAIL_STEPS = 3, TRAIL_WORDS = 6;
+const TRAIL_MAX_VERTS = CHAR_MAX * TRAIL_SAMPLES * TRAIL_STEPS * 6;
+const trailTmp = new Float32Array(TRAIL_MAX_VERTS * TRAIL_WORDS);
+let trailVAO = null, trailBuf = null, trailVerts = 0;
+const TRAIL_TINTS = [[0.92, 0.95, 1.0], [1.25, 0.52, 0.22], [0.55, 0.86, 1.25], [1.20, 0.86, 0.38]];
+
+function ensureCombatFxBuffers() {
+  if (spriteVAO) return;
+  spriteVAO = gl.createVertexArray();
+  gl.bindVertexArray(spriteVAO);
+  buffer(new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]));
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+  spriteBuf = buffer(spriteTmp, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, SPRITE_WORDS * 4, 0); gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, SPRITE_WORDS * 4, 16); gl.vertexAttribDivisor(2, 1);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, SPRITE_WORDS * 4, 32); gl.vertexAttribDivisor(3, 1);
+  trailVAO = gl.createVertexArray();
+  gl.bindVertexArray(trailVAO);
+  trailBuf = buffer(trailTmp, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, TRAIL_WORDS * 4, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, TRAIL_WORDS * 4, 12);
+  gl.bindVertexArray(null);
+}
+
+// World position of a point `along` metres up the blade for a posed character.
+function bladePoint(inst, mat, along) {
+  const bx = WEAPON_GRIP[0], by = WEAPON_GRIP[1] + 0.12 * along, bz = WEAPON_GRIP[2] + 0.99 * along;
+  const j = inst.joints, k = WEAPON_JOINT * 16;
+  const x = j[k] * bx + j[k + 4] * by + j[k + 8] * bz + j[k + 12];
+  const y = j[k + 1] * bx + j[k + 5] * by + j[k + 9] * bz + j[k + 13];
+  const z = j[k + 2] * bx + j[k + 6] * by + j[k + 10] * bz + j[k + 14];
+  return [mat[0] * x + mat[4] * y + mat[8] * z + mat[12], mat[1] * x + mat[5] * y + mat[9] * z + mat[13], mat[2] * x + mat[6] * y + mat[10] * z + mat[14]];
+}
+
+function jointPoint(c, name) {
+  const w = c.inst.world, o = c.inst.model.jointByName.get(name) * 16 + 12, m = c.mat;
+  return [0, 1, 2].map((i) => m[i] * w[o] + m[4 + i] * w[o + 1] + m[8 + i] * w[o + 2] + m[12 + i]);
+}
+
+// Record where each swinging blade has been, then rebuild the ribbons through those points.
+function updateBladeTrails(dt) {
+  const spline = (a, b, c, d, t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
+  let v = 0;
+  const put = (p, age, edge, power) => {
+    trailTmp[v++] = p[0]; trailTmp[v++] = p[1]; trailTmp[v++] = p[2];
+    trailTmp[v++] = age; trailTmp[v++] = edge; trailTmp[v++] = power;
+  };
+  for (const c of charVisible) {
+    const path = c.inst.bladePath || (c.inst.bladePath = []);
+    if (dt > 0) {
+      for (const s of path) s.age += dt;
+      while (path.length && path[0].age > TRAIL_LIFE) path.shift();
+      if (c.swinging) {
+        const base = bladePoint(c.inst, c.mat, 0.30), tip = bladePoint(c.inst, c.mat, 0.86);
+        const last = path[path.length - 1];
+        const speed = last ? Math.hypot(tip[0] - last.tip[0], tip[1] - last.tip[1], tip[2] - last.tip[2]) / dt : 0;
+        path.push({ base, tip, age: 0, power: smoothstep(3.5, 11, speed) });
+        if (path.length > TRAIL_SAMPLES) path.shift();
+      }
+    }
+    for (let i = 0; i + 1 < path.length; i++) {
+      const s0 = path[Math.max(0, i - 1)], s1 = path[i], s2 = path[i + 1], s3 = path[Math.min(path.length - 1, i + 2)];
+      if (s1.power + s2.power < 0.02) continue;
+      let prev = null;
+      for (let k = 0; k <= TRAIL_STEPS; k++) {
+        const t = k / TRAIL_STEPS;
+        const at = (key) => [0, 1, 2].map((a) => spline(s0[key][a], s1[key][a], s2[key][a], s3[key][a], t));
+        const cur = { base: at('base'), tip: at('tip'), age: Math.min(1, (s1.age + (s2.age - s1.age) * t) / TRAIL_LIFE), power: s1.power + (s2.power - s1.power) * t };
+        if (prev && v + 6 * TRAIL_WORDS <= trailTmp.length) {
+          put(prev.base, prev.age, 0, prev.power); put(prev.tip, prev.age, 1, prev.power); put(cur.tip, cur.age, 1, cur.power);
+          put(prev.base, prev.age, 0, prev.power); put(cur.tip, cur.age, 1, cur.power); put(cur.base, cur.age, 0, cur.power);
+        }
+        prev = cur;
+      }
+    }
+  }
+  trailVerts = v / TRAIL_WORDS;
+}
+
+function drawCombatFx(viewProj, right, up, info) {
+  if (!spriteCount && !trailVerts) return;
+  ensureCombatFxBuffers();
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  if (spriteCount) {
+    gl.useProgram(progSprite.p);
+    gl.uniformMatrix4fv(progSprite.u.uViewProj, false, viewProj);
+    gl.uniform3fv(progSprite.u.uCamPos, cam.pos);
+    gl.uniform3fv(progSprite.u.uCamRight, right);
+    gl.uniform3fv(progSprite.u.uCamUp, up);
+    gl.uniform3fv(progSprite.u.uSunColor, sunColor);
+    gl.uniform3fv(progSprite.u.uSkyAmb, skyAmb);
+    gl.uniform3fv(progSprite.u.uDust, preset === 3 ? info.slice(22, 25) : V3.scale(info.slice(19, 22), 0.85));
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, puffTex);
+    gl.uniform1i(progSprite.u.uPuff, 0);
+    gl.bindVertexArray(spriteVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, spriteTmp, 0, spriteCount * SPRITE_WORDS);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, spriteCount);
+    statDraws++;
+  }
+  if (trailVerts) {
+    gl.useProgram(progTrail.p);
+    gl.uniformMatrix4fv(progTrail.u.uViewProj, false, viewProj);
+    const lum = 0.45 + 0.55 * smoothstep(0.02, 0.40, sunDir[1]);
+    gl.uniform3fv(progTrail.u.uTint, V3.scale(TRAIL_TINTS[selectedSkin] || TRAIL_TINTS[0], 1.7 * lum));
+    gl.bindVertexArray(trailVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, trailBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, trailTmp, 0, trailVerts * TRAIL_WORDS);
+    gl.drawArrays(gl.TRIANGLES, 0, trailVerts);
+    statDraws++;
+  }
+  gl.bindVertexArray(null);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+}
+
+const FX_BURST = { HIT: 0, KILL: 1, SPARKS: 2, DUST: 3 };
+function fxBurst(kind, x, y, z, dx, dz, power) {
+  wasm.vespera_fx_burst(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS, x, y, z, dx, dz, BigInt(kind), power);
+}
+
+// Steel on steel: throw sparks from the guard towards whoever struck it.
+function sparkGuard(px, py, pz) {
+  const en = gameEnemiesView();
+  let best = Infinity, dx = -Math.sin(cam.yaw), dz = -Math.cos(cam.yaw);
+  for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    const ex = en[o] - px, ez = en[o + 2] - pz, d = ex * ex + ez * ez;
+    if (d < best) { best = d; const l = Math.sqrt(d) || 1; dx = ex / l; dz = ez / l; }
+  }
+  fxBurst(FX_BURST.SPARKS, px + dx * 0.55, py + 1.15, pz + dz * 0.55, dx, dz, 1.3);
+}
+
 function syncGameplayProps() {
   if (!scene || !scene.gameplay || !wasm) return;
   const gp = scene.gameplay;
   const st = gameState();
   const en = f32view(gameEnemiesPtr, gp.enemyCount * GAME_ENEMY_WORDS);
   // Skinned raiders: build the near list (alive plus fresh corpses for the death pose).
+  // Everyone else (pack still loading, unavailable, or out of skinned range) uses the procedural body.
   charNear.length = 0;
   const useModels = !!charPack;
-  if (useModels) {
-    for (let i = 0; i < gp.enemyCount; i++) {
-      const o = i * GAME_ENEMY_WORDS;
-      const alive = en[o + 6] > 0.5;
-      if (!alive && en[o + 10] > 14) continue;
-      const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
-      if (dx * dx + dz * dz < (CHAR_DIST + 10) * (CHAR_DIST + 10)) {
-        charNear.push({
-          index: i, x: en[o], y: en[o + 1], z: en[o + 2], yaw: en[o + 3],
-          variant: Math.round(en[o + 11]), alive, ai: Math.round(en[o + 12]),
-          stateTimer: en[o + 13], hitTimer: en[o + 7], hitKind: Math.round(en[o + 18]),
-          clock: en[o + 9], moving: en[o + 19] > 0.5, deadTimer: en[o + 10],
-        });
-      }
+  const rb = gp.raiderBucket;
+  let rn = 0;
+  for (let i = 0; i < gp.enemyCount; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    const alive = en[o + 6] > 0.5;
+    if (!alive && en[o + 10] > 14) continue;
+    const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
+    if (useModels && dx * dx + dz * dz < (CHAR_DIST + 10) * (CHAR_DIST + 10)) {
+      charNear.push({
+        index: i, x: en[o], y: en[o + 1], z: en[o + 2], yaw: en[o + 3],
+        variant: Math.round(en[o + 11]), alive, ai: Math.round(en[o + 12]),
+        stateTimer: en[o + 13], hitTimer: en[o + 7], hitKind: Math.round(en[o + 18]),
+        clock: en[o + 9], moving: en[o + 19] > 0.5, deadTimer: en[o + 10],
+      });
+    } else if (alive) {
+      const look = RAIDER_FALLBACK[Math.round(en[o + 11]) % 3];
+      const ai = Math.round(en[o + 12]), moving = en[o + 19] > 0.5;
+      // A raised arm telegraphs the wind-up; 0.12 s eases it in and out.
+      const raise = ai === 2 ? Math.max(0, Math.min(1, en[o + 13] / 0.12, (0.6 - en[o + 13]) / 0.12)) : 0;
+      const b = rn * 7;
+      rb.inst[b] = en[o]; rb.inst[b + 1] = en[o + 1]; rb.inst[b + 2] = en[o + 2];
+      rb.inst[b + 3] = look.scale; rb.inst[b + 4] = en[o + 3];
+      rb.inst[b + 5] = en[o + 9] * (!moving ? 0.42 : ai === 1 ? 9.0 : 5.0) + i * 2.1;
+      rb.inst[b + 6] = look.role + 8 * look.variant + (ai === 2 ? 16 : 0) + (moving ? 64 : 0) + raise * 0.45;
+      rn++;
     }
   }
+  rb.n = rn;
   // Deterministic blood FX -> two dynamic buckets (droplets, ground stains).
   const fx = f32view(fxPtr, GAME_FX_MAX * GAME_FX_WORDS);
   const db = gp.dropBucket, stb = gp.stainBucket;
   let dn = 0, stn = 0;
+  spriteCount = 0;
   for (let s = 0; s < GAME_FX_MAX; s++) {
     const o = s * GAME_FX_WORDS;
     const life = fx[o + 7];
@@ -6013,9 +6772,16 @@ function syncGameplayProps() {
     if (kind < 0.5) {
       const b = dn * 7;
       db.inst[b] = fx[o]; db.inst[b + 1] = fx[o + 1]; db.inst[b + 2] = fx[o + 2];
-      db.inst[b + 3] = size * 7.0; db.inst[b + 4] = s * 1.7; db.inst[b + 5] = 0;
+      db.inst[b + 3] = size * (0.6 + (s % 5) * 0.18); db.inst[b + 4] = s * 1.7; db.inst[b + 5] = 0;
       db.inst[b + 6] = (s * 0.37) % 1;
       dn++;
+    } else if (kind > 1.5) {
+      const b = spriteCount * SPRITE_WORDS, dust = kind > 2.5;
+      spriteTmp[b] = fx[o]; spriteTmp[b + 1] = fx[o + 1]; spriteTmp[b + 2] = fx[o + 2]; spriteTmp[b + 3] = size;
+      spriteTmp[b + 4] = fx[o + 3]; spriteTmp[b + 5] = fx[o + 4]; spriteTmp[b + 6] = fx[o + 5];
+      spriteTmp[b + 7] = dust ? rem * Math.min(1, age * 14) : rem;
+      spriteTmp[b + 8] = dust ? 1 : 0; spriteTmp[b + 9] = (s * 0.37) % 1;
+      spriteCount++;
     } else {
       const fade = Math.min(1, rem * 8);
       const b = stn * 7;
@@ -6093,6 +6859,7 @@ function hideSubtitle() {
   document.getElementById('subtitle')?.classList.remove('show');
 }
 
+const DUSTY_GROUND = new Set([CUE.FOOT_SNOW, CUE.FOOT_SAND, CUE.FOOT_DIRT]);
 function surfaceCueAt(x, z, h) {
   if (preset === 3) return CUE.FOOT_SNOW;
   if (preset === 1) return CUE.FOOT_SAND;
@@ -6121,8 +6888,8 @@ function playFootstep(x, h, z, sprinting) {
 function projectPoint(wx, wy, wz) {
   // Cache the camera basis + viewport trig once per yaw/pitch/resize instead of per overlay point.
   const vw = window.innerWidth, vh = window.innerHeight;
-  if (projCache.yaw !== cam.yaw || projCache.pitch !== cam.pitch || projCache.w !== vw || projCache.h !== vh) {
-    projCache.yaw = cam.yaw; projCache.pitch = cam.pitch; projCache.w = vw; projCache.h = vh;
+  if (projCache.yaw !== cam.yaw || projCache.pitch !== cam.pitch || projCache.fov !== cam.fov || projCache.w !== vw || projCache.h !== vh) {
+    projCache.yaw = cam.yaw; projCache.pitch = cam.pitch; projCache.fov = cam.fov; projCache.w = vw; projCache.h = vh;
     projCache.cy = Math.cos(cam.yaw); projCache.sy = Math.sin(cam.yaw);
     projCache.cp = Math.cos(cam.pitch); projCache.sp = Math.sin(cam.pitch);
     projCache.tanHalf = Math.tan(cam.fov * 0.5);
@@ -6177,49 +6944,81 @@ function hideOverlays() {
   overlayLast = 0;
 }
 
-// Throttled world-space DOM overlays: raider name + health bars and floating combat text.
+const PLATE_HEIGHT = 2.0;
+function placePlate(r, x, y) {
+  if (Math.abs(x - r.x) < 0.25 && Math.abs(y - r.y) < 0.25) return;
+  r.el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
+  r.x = x; r.y = y;
+}
+
+// Shown plates follow their raider every frame; which plates show, and their bars, update at ~14 Hz.
+function trackPlates() {
+  const en = gameEnemiesView();
+  if (!en) return;
+  for (let i = 0; i < mobEls.length; i++) {
+    if (!mobEls[i].show) continue;
+    const o = i * GAME_ENEMY_WORDS;
+    const p = projectPoint(en[o], en[o + 1] + PLATE_HEIGHT, en[o + 2]);
+    if (p.ok) placePlate(mobEls[i], p.x, p.y);
+  }
+}
+
 function refreshOverlays() {
   if (!scene || !scene.gameplay) return;
   const now = performance.now();
-  if (now - overlayLast < 70) return;
+  if (now - overlayLast < 70) { trackPlates(); return; }
   overlayLast = now;
   const st = gameState();
   const active = cam.mode === 'walk';
   const vw = window.innerWidth;
   const en = gameEnemiesView();
+  const shown = [];
   for (let i = 0; i < mobEls.length; i++) {
     const r = mobEls[i];
-    let show = false, sx = 0, sy = 0, op = 0, hpFrac = 0, windup = false;
+    let show = false, sx = 0, sy = 0, op = 0, hpFrac = 0, windup = false, dist = 0;
     if (active && en) {
       const o = i * GAME_ENEMY_WORDS;
       if (en[o + 6] > 0.5) {
         const dx = en[o] - cam.pos[0], dz = en[o + 2] - cam.pos[2];
         const d2 = dx * dx + dz * dz;
         const hp = en[o + 4], maxHp = Math.max(1, en[o + 5]);
-        if (d2 < 576 && (d2 < 324 || hp < maxHp - 0.5 || st[6] < 0.5)) {
-          const p = projectPoint(en[o], en[o + 1] + 1.95, en[o + 2]);
-          if (p.ok && p.x > 40 && p.x < vw - 40 && p.y > 50) {
-            sx = p.x; sy = p.y; op = Math.max(0.3, Math.min(1, 1.3 - Math.sqrt(d2) / 24)); show = true;
+        const ai = Math.round(en[o + 12]);
+        const engaged = ai >= 1 && ai <= 4;
+        // Plates stay on raiders in the fight, hurt raiders, or close ones; idle patrols stay clean.
+        const wanted = engaged || hp < maxHp - 0.5 || d2 < 56 || st[6] < 0.5;
+        if (d2 < 576 && wanted) {
+          const p = projectPoint(en[o], en[o + 1] + PLATE_HEIGHT, en[o + 2]);
+          if (p.ok && p.x > 44 && p.x < vw - 44 && p.y > 54 && !sightBlocked(cam.pos, en[o], en[o + 1] + 1.7, en[o + 2])) {
+            sx = p.x; sy = p.y; dist = Math.sqrt(d2);
+            op = Math.max(0.3, Math.min(1, 1.35 - dist / 22)); show = true;
             hpFrac = Math.max(0, Math.min(1, hp / maxHp));
-            windup = Math.round(en[o + 12]) === 2;
+            windup = ai === 2;
           }
         }
       }
     }
     if (show) {
-      if (!r.show) { r.el.style.visibility = 'visible'; r.show = true; }
-      if (!(Math.abs(sx - r.x) < 0.5 && Math.abs(sy - r.y) < 0.5)) {
-        r.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0)`;
-        r.x = sx; r.y = sy;
-      }
+      if (!r.show) { r.el.style.visibility = 'visible'; r.show = true; r.clash = false; r.el.classList.remove('clash'); }
+      placePlate(r, sx, sy);
       if (Math.abs(op - r.op) > 0.04) { r.el.style.opacity = op.toFixed(2); r.op = op; }
       const wPct = Math.round(hpFrac * 100);
       if (wPct !== r.w) { r.fill.style.width = wPct + '%'; r.w = wPct; }
       if (windup !== r.windup) { r.el.classList.toggle('windup', windup); r.windup = windup; }
+      shown.push({ r, x: sx, y: sy, dist });
     } else if (r.show) {
       r.el.style.visibility = 'hidden'; r.show = false; r.x = NaN; r.y = NaN; r.op = -1;
       if (r.windup) { r.el.classList.remove('windup'); r.windup = false; }
+      if (r.clash) { r.el.classList.remove('clash'); r.clash = false; }
     }
+  }
+  // Declutter: when two plated raiders stand close on screen, keep only the nearest plate so
+  // labels and bars never merge into one unreadable strip.
+  shown.sort((a, b) => a.dist - b.dist);
+  const occupied = [];
+  for (const m of shown) {
+    const clash = occupied.some((q) => Math.abs(q.x - m.x) < 96 && Math.abs(q.y - m.y) < 26);
+    if (!clash) occupied.push({ x: m.x, y: m.y });
+    if (clash !== !!m.r.clash) { m.r.el.classList.toggle('clash', clash); m.r.clash = clash; }
   }
 }
 
@@ -6260,7 +7059,79 @@ function showToast(msg, cls = '') {
   el.textContent = msg;
   el.className = 'toast show' + (cls ? ' ' + cls : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast' + (cls ? ' ' + cls : ''); }, 2400);
+  toastTimer = setTimeout(() => { el.className = 'toast' + (cls ? ' ' + cls : ''); }, 2000 + msg.length * 35);
+}
+
+function bearingTo(dx, dz) {
+  const c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+  return Math.atan2(dx * c - dz * s, -dx * s - dz * c);
+}
+
+let hitDirTimer = 0, waveCallTimer = 0;
+// Points at an attacker the player cannot already see in front of them.
+function showHitDirection() {
+  const el = document.getElementById('hitDir');
+  const en = gameEnemiesView();
+  if (!el || !en) return;
+  let best = Infinity, bx = 0, bz = 0;
+  for (let i = 0; i < scene.gameplay.enemyCount; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    const dx = en[o] - playerCur[0], dz = en[o + 2] - playerCur[2];
+    const ai = Math.round(en[o + 12]);
+    const d = Math.hypot(dx, dz) + (ai === 2 || ai === 3 ? 0 : 6);
+    if (d < best) { best = d; bx = dx; bz = dz; }
+  }
+  const angle = bearingTo(bx, bz);
+  if (best === Infinity || Math.abs(angle) < 0.6) return;
+  el.style.transform = `rotate(${angle.toFixed(3)}rad)`;
+  el.classList.add('show');
+  clearTimeout(hitDirTimer);
+  hitDirTimer = setTimeout(() => el.classList.remove('show'), 700);
+}
+
+function hideWaveCall() {
+  clearTimeout(waveCallTimer);
+  document.getElementById('waveCall')?.classList.remove('show');
+}
+
+function callWave(title, text) {
+  const el = document.getElementById('waveCall');
+  if (!el) return;
+  document.getElementById('waveCallTitle').textContent = title;
+  document.getElementById('waveCallText').textContent = text;
+  el.classList.add('show');
+  clearTimeout(waveCallTimer);
+  waveCallTimer = setTimeout(hideWaveCall, 2600);
+  const flag = document.getElementById('pennant');
+  if (flag) { flag.classList.remove('drop'); void flag.offsetWidth; flag.classList.add('drop'); }
+}
+
+function raidersAlive() {
+  const en = gameEnemiesView();
+  let n = 0;
+  if (en) for (let i = 0; i < scene.gameplay.enemyCount; i++) if (en[i * GAME_ENEMY_WORDS + 6] >= 0.5) n++;
+  return n;
+}
+
+function raiderCount(n) { return n === 1 ? '1 raider' : n + ' raiders'; }
+
+let tallyKey = '';
+function drawTally(alive, size) {
+  const key = alive + '/' + size;
+  const el = document.getElementById('questTally');
+  if (!el || key === tallyKey) return;
+  tallyKey = key;
+  let marks = '';
+  for (let i = 0; i < size; i++) {
+    const x = 4 + i * 15, down = i >= alive;
+    marks += `<path${down ? ' class="down"' : ''} d="M${x + 3} 2 ${x} 24"/>`;
+    if (down) marks += `<path class="strike" d="M${x - 5} 18 ${x + 8} 8"/>`;
+  }
+  const w = size * 15 + 4;
+  el.setAttribute('viewBox', `0 0 ${w} 26`);
+  el.setAttribute('width', String(w));
+  el.innerHTML = marks;
 }
 
 function flashHit(kill) {
@@ -6328,10 +7199,9 @@ function tryAttack() {
   if (ev === 8) return;
   TUTORIAL_FLAGS.fire = true;
   attackKick = Math.min(1.2, attackKick + (Math.round(gameState()[31]) === 2 ? 0.85 : 0.5));
-  playSlash();
+  if (effectiveView() === 'fpp') playSlash();
   if (ev & 1) {
     const en = gameEnemiesView();
-    const hitNames = [];
     for (let i = 0; i < scene.gameplay.enemyCount; i++) {
       const b = i * 5;
       if (before[b] < 0.5) continue;
@@ -6342,15 +7212,16 @@ function tryAttack() {
       const dmg = Math.max(1, Math.round(before[b + 1] - en[o + 4]));
       const ex = before[b + 2], ey = before[b + 3], ez = before[b + 4];
       const kind = killed ? 1 : 0;
-      wasm.vespera_fx_burst(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS,
-        ex, ey + 0.75, ez, ex - playerCur[0], ez - playerCur[2], BigInt(kind), kind ? 1.6 : 1.0);
+      const hx = ex - playerCur[0], hz = ez - playerCur[2], hl = Math.hypot(hx, hz) || 1;
+      fxBurst(kind, ex, ey + 0.75, ez, hx, hz, kind ? 1.6 : 1.0);
+      fxBurst(FX_BURST.SPARKS, ex - hx / hl * 0.32, ey + 1.15, ez - hz / hl * 0.32, -hx, -hz, killed ? 1.0 : 0.7);
+      if (killed) fxBurst(FX_BURST.DUST, ex, ey, ez, hx, hz, 1.2);
       if (!combatPos) combatPos = [ex, ey + 0.85, ez];
-      spawnFloatWorld(killed ? 'SLAIN' : '-' + dmg, kind ? 'kill' : 'dmg', ex, ey + 1.85, ez);
-      if (killed) { triggerKillFlash(); hitNames.push(RAIDER_NAMES[Math.round(en[o + 11]) % 3]); }
+      spawnFloatWorld(killed ? 'Slain' : String(dmg), kind ? 'kill' : 'dmg', ex, ey + 1.85, ez);
+      if (killed) triggerKillFlash();
     }
     flashHit((ev & 2) !== 0);
     cam.pitch = Math.min(1.45, cam.pitch + 0.006);
-    if (ev & 2) showToast((hitNames[0] || 'Raider') + ' slain', 'good');
   }
   pumpGameEvents();
   refreshHud(true);
@@ -6367,70 +7238,47 @@ function refreshHud(force = false) {
   const bar = document.getElementById('hpBar');
   if (bar) {
     bar.style.width = (pct * 100).toFixed(1) + '%';
-    bar.classList.toggle('low', pct < 0.34);
-    bar.classList.toggle('hurt', st[4] > 0.02);
+    bar.classList.toggle('struck', st[4] > 0.02);
   }
-  const hpText = document.getElementById('hpText');
-  if (hpText) hpText.textContent = `${hp} / ${hpMax}`;
-  const slots = document.querySelectorAll('#slots .slot');
-  if (slots.length) {
-    const sel = Math.round(st[2]);
-    const counts = [Math.round(st[8]), Math.round(st[9]), Math.round(st[10])];
-    slots.forEach((el) => {
-      const i = Number(el.dataset.slot);
-      el.classList.toggle('on', i === sel);
-      el.classList.toggle('zero', counts[i] <= 0);
-      const ct = el.querySelector('.ct');
-      if (ct && ct.textContent !== String(counts[i])) ct.textContent = String(counts[i]);
-    });
-  }
+  const setText = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
+  const dead = st[6] < 0.5;
+  const low = !dead && pct < 0.34;
+  setText('hpText', String(hp));
+  document.getElementById('vitals')?.classList.toggle('low', low);
+  document.getElementById('lowEdge')?.classList.toggle('show', low);
   const wave = Math.round(st[11]) + 1;
   const alive = Math.round(st[12]);
   const waveSize = Math.max(1, Math.round(st[9]) || scene.gameplay?.enemyCount || 8);
-  const kills = Math.round(st[10]);
   const nextT = Math.max(0, st[13]);
-  let nearest = Infinity, nearestArrow = '';
+  let nearest = Infinity, bearing = 0;
   const en = gameEnemiesView();
   if (en && scene.gameplay) {
     for (let i = 0; i < scene.gameplay.enemyCount; i++) {
       const o = i * GAME_ENEMY_WORDS;
       if (en[o + 6] < 0.5) continue;
-      const dxE = en[o] - playerCur[0], dzE = en[o + 2] - playerCur[2];
-      const d = Math.hypot(dxE, dzE);
-      if (d < nearest) {
-        nearest = d;
-        const fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
-        const rx = Math.cos(cam.yaw), rz = -Math.sin(cam.yaw);
-        const ang = Math.atan2(dxE * rx + dzE * rz, dxE * fx + dzE * fz);
-        const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-        nearestArrow = arrows[((Math.round(ang / (Math.PI / 4)) % 8) + 8) % 8];
-      }
+      const dx = en[o] - playerCur[0], dz = en[o + 2] - playerCur[2];
+      const d = Math.hypot(dx, dz);
+      if (d < nearest) { nearest = d; bearing = bearingTo(dx, dz); }
     }
   }
-  const setText = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
-  setText('questKicker', `Raiders · Wave ${wave}`);
+  setText('questProgress', String(wave));
+  document.getElementById('pennant')?.classList.toggle('long', wave > 99);
+  drawTally(alive, waveSize);
+  const arrow = document.getElementById('nearArrow');
+  if (arrow) arrow.style.display = alive > 0 ? '' : 'none';
   if (alive > 0) {
-    setText('questTitle', 'Hunt the raiders');
-    setText('questProgress', `${alive} left`);
-    setText('questReward', `Nearest raider · ${Number.isFinite(nearest) ? Math.max(1, Math.round(nearest)) + ' m ' + nearestArrow : '—'} · Kills ${kills}`);
+    setText('questTitle', raiderCount(alive) + ' left');
+    setText('questReward', Number.isFinite(nearest) ? `Nearest ${Math.max(1, Math.round(nearest))} m` : 'Listen for them');
+    if (arrow) arrow.style.transform = `rotate(${bearing.toFixed(2)}rad)`;
   } else {
     setText('questTitle', 'Wave cleared');
-    setText('questProgress', `${nextT.toFixed(1)}s`);
-    setText('questReward', `Next raiders inbound · Kills ${kills}`);
-  }
-  const qb = document.getElementById('questBar');
-  if (qb) {
-    const frac = alive > 0 ? (waveSize - alive) / waveSize : 1;
-    qb.style.width = (Math.max(0, Math.min(1, frac)) * 100).toFixed(1) + '%';
+    setText('questReward', `Next wave in ${Math.ceil(nextT)} s`);
   }
   const hurtEl = document.getElementById('hurt');
-  if (hurtEl) hurtEl.style.opacity = String(Math.min(0.9, Math.max(0, st[4] / 0.36) * 0.78));
-  const dead = st[6] < 0.5;
-  const deathEl = document.getElementById('death');
-  if (deathEl) {
-    deathEl.classList.toggle('show', dead);
-    if (dead) setText('deathText', `Returning to the village in ${Math.max(0, st[7]).toFixed(1)}s…`);
-  }
+  if (hurtEl) hurtEl.style.opacity = dead ? '0' : Math.min(1, Math.max(0, st[4] / 0.36)).toFixed(2);
+  document.getElementById('gameHud')?.classList.toggle('dead', dead);
+  document.getElementById('death')?.classList.toggle('show', dead);
+  if (dead) { hideWaveCall(); setText('deathText', `Back in the village in ${Math.max(1, Math.ceil(st[7]))} s`); }
 }
 
 window.addEventListener('keydown', (e) => {
@@ -6481,6 +7329,8 @@ function rebuildScene(preset, seed) {
   releasePointerLock();
   resetInputState();
   crouchBlend = 0; playerGrounded = true; playerMoving = false; playerSprinting = false;
+  playerFacingYaw = null; playerSwing.remaining = 0; playerSwing.clip = ''; playerSwingSerial = 0;
+  syncWorldUrl();
   world = generateWorld(preset, seed);
   sunTime = landing ? LANDING_HOUR : 7.2;
   updateAtmosphere();
@@ -6535,6 +7385,7 @@ function rebuildScene(preset, seed) {
     props: buildInstanceVAOs(world.instances, world.count),
     fx: buildFxVAOs(world.instances, world.count),
     colliders,
+    colliderGrid: buildColliderGrid(colliders, world.info[0]),
     lamps,
   };
   shadowCached = false;
@@ -6552,6 +7403,7 @@ function rebuildScene(preset, seed) {
   }
   gl.bindTexture(gl.TEXTURE_2D, roadTex);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  stainGround(world.roads.data, world.instances, world.count, world.info[0]);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, GRID, GRID, 0, gl.RGBA, gl.UNSIGNED_BYTE, world.roads.data);
   gl.generateMipmap(gl.TEXTURE_2D);
   // Start above the terrain at the scenic centre.
@@ -6573,15 +7425,18 @@ function rebuildScene(preset, seed) {
   gameSeq = 0; footAccum = 0; combatPos = null; hideSubtitle();
   const dropBucket = makeGameplayBucket(32, GAME_FX_MAX);
   const stainBucket = makeGameplayBucket(33, GAME_FX_MAX);
-  scene.props.push(dropBucket, stainBucket);
-  scene.gameplay = { nodeCount: 0, enemyCount: gpEnemyN, npcCount: 0, dropBucket, stainBucket, interactables: [] };
+  const raiderBucket = makeGameplayBucket(31, GAME_MAX_ENEMIES);
+  scene.props.push(raiderBucket, dropBucket, stainBucket);
+  scene.gameplay = { nodeCount: 0, enemyCount: gpEnemyN, npcCount: 0, raiderBucket, dropBucket, stainBucket, interactables: [] };
+  enemyPreX.fill(0); enemyPreZ.fill(0);
+  settleEnemyBodies(spawn0[0], spawn0[1], false);
   gameTarget = null;
   buildOverlayElements();
   syncGameplayProps();
   refreshGameTarget();
   refreshHud(true);
   const worldNameEl = document.getElementById('worldName');
-  if (worldNameEl) worldNameEl.textContent = GAME_UI ? lobbyRealmName() : (PRESET_NAMES[preset] || 'REALM');
+  if (worldNameEl) worldNameEl.textContent = realmName();
   const timeEl = document.getElementById('time');
   if (timeEl) timeEl.value = String(sunTime);
   if (GAME_UI) updateLobbyUI();
@@ -6592,6 +7447,17 @@ function rebuildScene(preset, seed) {
     occlusion: (on) => { occEnabled = !!on; },
     freeze: (on) => { freezeAnim = !!on; freezeAnimSet = false; },
     stats: () => ({ culled: lastCulled, tris: lastTris, draws: lastDraws }),
+    // With ?gpu=1: median GPU milliseconds over n frames, optionally with passes left out.
+    gpu: async (skip = [], n = 40) => {
+      skipPass.clear(); for (const pass of skip) skipPass.add(pass);
+      await new Promise((done) => setTimeout(done, 250));
+      gpuSamples = [];
+      const limit = performance.now() + 6000;
+      while (gpuSamples.length < n && performance.now() < limit) await new Promise((done) => setTimeout(done, 50));
+      skipPass.clear();
+      const sorted = gpuSamples.slice().sort((x, y) => x - y);
+      return sorted.length ? Math.round(sorted[sorted.length >> 1] * 10) / 10 : null;
+    },
     quality: () => ({ tier: QUALITY, resScale, dprCap: QCFG.dprCap, shadow: SHADOW_SIZE, reflection: QCFG.reflection, ao: QCFG.ao, bloom2: QCFG.bloom2, hdr: HDR_OK, npcDist: QCFG.npcDist }),
     experience: GAME_UI ? 'game' : 'demo',
     lobby: () => ({ inLobby, paused, tutorialActive, tutorialIdx, tutorialDone, preset }),
@@ -6609,6 +7475,15 @@ function rebuildScene(preset, seed) {
       if (yaw !== undefined) cam.yaw = yaw;
     },
     boids: () => Array.from(f32view(boidsPtr, BOIDS_N * 8)),
+    // What the last frame actually drew: camera, bodies and feet, for judging motion frame by frame.
+    motion: () => ({
+      cam: [...cam.pos, cam.yaw, cam.pitch], res: resScale,
+      bodies: charVisible.map((c) => ({
+        id: c.isPlayer ? 'player' : c.id, clip: c.inst.clip, pos: [c.mat[12], c.mat[13], c.mat[14]],
+        yaw: Math.atan2(c.mat[2], c.mat[0]),
+        joints: ['foot_l', 'foot_r', 'ball_l', 'ball_r', 'hand_r', 'Head'].map((name) => jointPoint(c, name)),
+      })),
+    }),
     game: () => ({
       state: Array.from(f32view(gameStatePtr, GAME_STATE_WORDS)),
       enemies: Array.from(f32view(gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS)),
@@ -6650,8 +7525,52 @@ function setAniso(tex) {
   gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
 }
 
-let seed = DEFAULT_SEEDS[0];
-let preset = 0;
+const urlParams = new URLSearchParams(location.search);
+function parseSeedParam(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.floor(n) >>> 0;
+}
+const urlPreset = parseSeedParam(urlParams.get('preset'));
+const urlSeed = parseSeedParam(urlParams.get('seed'));
+let preset = (urlPreset != null && urlPreset >= 0 && urlPreset < DEFAULT_SEEDS.length) ? urlPreset : 0;
+let seed = urlSeed != null ? urlSeed : DEFAULT_SEEDS[preset];
+
+function syncWorldUrl() {
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('preset', String(preset));
+    u.searchParams.set('seed', String(seed >>> 0));
+    history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString());
+  } catch (_) { /* ignore */ }
+}
+
+async function copyWorldLink() {
+  syncWorldUrl();
+  const url = location.href;
+  if (IS_TOUCH && navigator.share) {
+    try {
+      await navigator.share({
+        title: 'Vespera Realms',
+        text: 'Fight the raiders in this ' + realmName() + ' world.',
+        url,
+      });
+      return;
+    } catch (_) { /* user cancelled or unsupported — fall back to copy */ }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Link copied', 'ok');
+  } catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); showToast('Link copied', 'ok'); }
+    catch { showToast('Could not copy. The link is in your address bar', 'bad'); }
+    ta.remove();
+  }
+}
 const forceFullRes = location.search.includes('res=1');
 let resScale = forceFullRes ? 1.0 : QCFG.resStart;
 let lastResChange = 0;
@@ -6661,7 +7580,7 @@ function layoutHud() {
   const bar = document.querySelector('.bar');
   if (!bar) return;
   const h = Math.ceil(bar.getBoundingClientRect().height);
-  if (h > 0) document.documentElement.style.setProperty('--bar-h', h + 'px');
+  document.documentElement.style.setProperty('--bar-h', h + 'px');
 }
 let walkHintShown = false;
 function setBarOpen(open) {
@@ -6669,7 +7588,7 @@ function setBarOpen(open) {
   const bt = document.getElementById('barToggle');
   if (bt) {
     bt.setAttribute('aria-expanded', open ? 'true' : 'false');
-    bt.textContent = open ? 'Done' : 'Menu';
+    bt.textContent = open ? 'Done' : 'Options';
   }
   layoutHud();
   requestAnimationFrame(layoutHud);
@@ -6700,7 +7619,7 @@ function setMode(m) {
     viewBob = 0; viewMove = 0;
     if (!walkHintShown && !GAME_UI) {
       walkHintShown = true;
-      showToast(IS_TOUCH ? 'Joystick moves · drag the world to look · Fire strikes' : 'WASD move · mouse look · LMB fire · RMB aim · V view', 'gold');
+      showToast(IS_TOUCH ? 'Left stick walks, drag the view to look' : 'W A S D to walk, left click to strike, right click to guard');
     }
     if (!IS_TOUCH) {
       try { const pl = canvas.requestPointerLock?.(); if (pl && pl.catch) pl.catch(() => {}); } catch (_) { /* drag look fallback */ }
@@ -6716,6 +7635,10 @@ function setMode(m) {
   refreshGameTarget();
   syncGameplayProps();
   refreshHud(true);
+  if (m === 'walk') {
+    const gs = gameState();
+    callWave(realmName(), `Wave ${Math.round(gs[11]) + 1}, ${raiderCount(raidersAlive())}`);
+  } else hideWaveCall();
   overlayLast = 0;
   refreshOverlays();
 }
@@ -6724,9 +7647,11 @@ function wireHud() {
   if (IS_TOUCH) setBarOpen(true);
   layoutHud();
   const presetsEl = document.getElementById('presets');
-  PRESET_NAMES.forEach((name, i) => {
+  PRESET_NAMES.forEach((_, i) => {
     const b = document.createElement('button');
-    b.textContent = name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+    b.type = 'button';
+    b.className = 'choice';
+    b.textContent = realmName(i);
     b.dataset.preset = String(i);
     if (i === preset) b.classList.add('on');
     b.addEventListener('click', () => {
@@ -6838,6 +7763,11 @@ function syncSettingsUI() {
   if (btn) { btn.textContent = st.muted ? 'Sound off' : 'Sound'; btn.setAttribute('aria-pressed', st.muted ? 'true' : 'false'); }
 }
 
+function focusPanelOpener(name, btn) {
+  const openers = [...document.querySelectorAll(`[data-open-panel="${name}"]`), btn];
+  openers.find((el) => el.offsetParent && getComputedStyle(el).visibility === 'visible')?.focus();
+}
+
 function closeSettings() {
   const p = document.getElementById('settingsPanel');
   const b = document.getElementById('settingsBtn');
@@ -6866,8 +7796,9 @@ function wireControls() {
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
     audio?.ui(panel.hidden ? 'back' : 'click');
+    if (!panel.hidden) panel.querySelector('header button')?.focus();
   });
-  document.getElementById('controlsClose')?.addEventListener('click', () => { audio?.ui('back'); closeControls(); btn.focus(); });
+  document.getElementById('controlsClose')?.addEventListener('click', () => { audio?.ui('back'); closeControls(); focusPanelOpener('controls', btn); });
   panel.addEventListener('pointerdown', (e) => e.stopPropagation());
   panel.addEventListener('click', (e) => e.stopPropagation());
 }
@@ -6882,8 +7813,9 @@ function wireWardrobe() {
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
     audio?.ui(panel.hidden ? 'back' : 'click');
+    if (!panel.hidden) panel.querySelector('header button')?.focus();
   });
-  document.getElementById('wardrobeClose')?.addEventListener('click', () => { audio?.ui('back'); closeWardrobe(); btn.focus(); });
+  document.getElementById('wardrobeClose')?.addEventListener('click', () => { audio?.ui('back'); closeWardrobe(); focusPanelOpener('wardrobe', btn); });
   panel.addEventListener('pointerdown', (e) => e.stopPropagation());
   panel.addEventListener('click', (e) => e.stopPropagation());
   panel.querySelectorAll('.skin-card').forEach((el) => el.addEventListener('click', () => setSkin(Number(el.dataset.skin))));
@@ -6899,9 +7831,10 @@ function wireSettings() {
     btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
     audio?.unlock();
     audio?.ui(panel.hidden ? 'back' : 'click');
+    if (!panel.hidden) panel.querySelector('header button')?.focus();
     if (!panel.hidden) syncSettingsUI();
   });
-  document.getElementById('settingsClose')?.addEventListener('click', () => { audio?.ui('back'); closeSettings(); btn.focus(); });
+  document.getElementById('settingsClose')?.addEventListener('click', () => { audio?.ui('back'); closeSettings(); focusPanelOpener('settings', btn); });
   panel.addEventListener('pointerdown', (e) => e.stopPropagation());
   panel.addEventListener('click', (e) => e.stopPropagation());
   const bind = (id, key) => {
@@ -6940,20 +7873,17 @@ function wireSettings() {
 // ---------------------------------------------------------------------------------------------
 // Actual game front end: lobby, pause menu, realm picker and guided first steps
 // ---------------------------------------------------------------------------------------------
-function lobbyRealmName() {
-  return (PRESET_NAMES[preset] || 'Realm').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+function realmName(i = preset) {
+  return (PRESET_NAMES[i] || 'Realm').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function updateLobbyUI() {
   if (!GAME_UI) return;
-  const name = lobbyRealmName();
+  const name = realmName();
   const set = (id, val) => { const el = document.getElementById(id); if (el && el.textContent !== val) el.textContent = val; };
   set('lobbyRealm', name);
   set('lobbyTag', PRESET_TAGS[preset] || '');
-  set('ghRealm', name);
-  set('ghPlace', PRESET_TAGS[preset] || '');
   set('pauseRealm', name);
-  set('lobbySeed', 'Seed ' + seed);
   document.querySelectorAll('[data-realm]').forEach((b) => {
     const on = Number(b.dataset.realm) === preset;
     b.classList.toggle('on', on);
@@ -6964,20 +7894,12 @@ function updateLobbyUI() {
 function tutorialSetUI() {
   const card = document.getElementById('stepsCard');
   if (!card) return;
-  if (!tutorialActive) { card.hidden = true; card.classList.remove('complete'); return; }
-  card.hidden = false;
+  card.hidden = !tutorialActive;
+  if (!tutorialActive) return;
   const step = TUTORIAL_STEPS[tutorialIdx];
-  const label = document.getElementById('stepsLabel');
-  if (label) label.textContent = `First steps · ${tutorialIdx + 1} / ${TUTORIAL_STEPS.length}`;
-  const title = document.getElementById('stepsTitle');
-  if (title) title.textContent = step.title;
-  const hint = document.getElementById('stepsHint');
-  if (hint) hint.textContent = IS_TOUCH ? step.touch : step.desktop;
-  const dots = document.getElementById('stepsDots');
-  if (dots) {
-    while (dots.children.length < TUTORIAL_STEPS.length) dots.appendChild(document.createElement('i'));
-    [...dots.children].forEach((d, i) => { d.className = i < tutorialIdx ? 'done' : (i === tutorialIdx ? 'now' : ''); });
-  }
+  document.getElementById('stepsKey').textContent = step.cap;
+  document.getElementById('stepsHint').textContent = IS_TOUCH ? step.touch : step.desktop;
+  document.getElementById('stepsLabel').textContent = `Step ${tutorialIdx + 1} of ${TUTORIAL_STEPS.length}: ${IS_TOUCH ? step.touch : step.cap + ', ' + step.desktop}`;
 }
 
 function startTutorial() {
@@ -7004,7 +7926,7 @@ function updateTutorial(now) {
     tutorialActive = false; tutorialDone = true;
     try { localStorage.setItem(TUTORIAL_KEY, 'done'); } catch (_) { /* ignore */ }
     tutorialSetUI();
-    showToast('First steps complete · explore the village', 'good');
+    showToast('That is everything. Drive the rest out', 'good');
     return;
   }
   if (advanced) tutorialSetUI();
@@ -7092,6 +8014,8 @@ function wireGameUI() {
   });
   document.getElementById('lobbyReseed')?.addEventListener('click', newSeedGo);
   document.getElementById('newSeedBtn')?.addEventListener('click', newSeedGo);
+  document.getElementById('lobbyShare')?.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); copyWorldLink(); });
+  document.getElementById('shareLinkBtn')?.addEventListener('click', () => { audio?.unlock(); audio?.ui('click'); copyWorldLink(); });
   document.getElementById('playBtn')?.addEventListener('click', enterGame);
   document.getElementById('pauseBtn')?.addEventListener('click', () => { audio?.unlock(); setPaused(true); });
   document.getElementById('toLobbyBtn')?.addEventListener('click', returnToLobby);
@@ -7192,42 +8116,186 @@ let simAcc = 0;
 let playerPrev = [0, 0, 0], playerCur = [0, 0, 0];
 function now_s() { return performance.now() / 1000; }
 
-// Push the walker out of oriented building boxes, fences, wells, rocks and tree trunks.
-// Runs inside the fixed 60 Hz step and writes back to the Blood player state so the next
-// tick starts from the resolved position (no camera-only drift or tunnelling).
+// Push a body circle out of oriented building boxes, fences, wells, rocks and tree trunks.
+// Returns the resolved position plus the summed push normal so callers can slide velocity
+// along the surface instead of sticking to it. Runs inside the fixed 60 Hz step.
 const WALK_RADIUS = 0.45;
-function resolveCollisions(px, pz) {
-  if (!scene || !scene.colliders) return [px, pz];
-  for (let iter = 0; iter < 3; iter++) {
+const ENEMY_RADII = [0.36, 0.46, 0.33];
+const enemyPreX = new Float32Array(GAME_MAX_ENEMIES);
+const enemyPreZ = new Float32Array(GAME_MAX_ENEMIES);
+const EMPTY_COLLIDERS = [];
+// Uniform grid over the 2.8k-prop world so per-body collision only tests nearby obstacles.
+function buildColliderGrid(colliders, worldSize) {
+  const cell = 8, pad = 0.62;
+  const halfW = worldSize * 0.5 + 12;
+  const n = Math.max(1, Math.ceil((halfW * 2) / cell));
+  const grid = new Array(n * n);
+  for (const c of colliders) {
+    let ex, ez;
+    if (c.t === 0) { ex = c.r + pad; ez = ex; }
+    else {
+      const co = Math.abs(Math.cos(c.rot)), si = Math.abs(Math.sin(c.rot));
+      ex = c.hx * co + c.hz * si + pad;
+      ez = c.hx * si + c.hz * co + pad;
+    }
+    const x0 = Math.max(0, Math.floor((c.x - ex + halfW) / cell));
+    const x1 = Math.min(n - 1, Math.floor((c.x + ex + halfW) / cell));
+    const z0 = Math.max(0, Math.floor((c.z - ez + halfW) / cell));
+    const z1 = Math.min(n - 1, Math.floor((c.z + ez + halfW) / cell));
+    for (let gz = z0; gz <= z1; gz++) for (let gx = x0; gx <= x1; gx++) {
+      const i = gz * n + gx;
+      (grid[i] || (grid[i] = [])).push(c);
+    }
+  }
+  return { cell, halfW, n, grid };
+}
+function collidersNear(x, z) {
+  const g = scene && scene.colliderGrid;
+  if (!g) return scene && scene.colliders ? scene.colliders : EMPTY_COLLIDERS;
+  const gx = Math.floor((x + g.halfW) / g.cell), gz = Math.floor((z + g.halfW) / g.cell);
+  if (gx < 0 || gz < 0 || gx >= g.n || gz >= g.n) return EMPTY_COLLIDERS;
+  return g.grid[gz * g.n + gx] || EMPTY_COLLIDERS;
+}
+function resolveCircleColliders(px, pz, radius) {
+  let nx = 0, nz = 0, hit = false;
+  if (!scene || !scene.colliders) return { x: px, z: pz, nx, nz, hit };
+  for (let iter = 0; iter < 4; iter++) {
     let moved = false;
-    for (const c of scene.colliders) {
-      let dx = px - c.x, dz = pz - c.z;
+    for (const c of collidersNear(px, pz)) {
+      const dx = px - c.x, dz = pz - c.z;
       if (c.t === 0) {
-        const rr = c.r + WALK_RADIUS, d2 = dx * dx + dz * dz;
-        if (d2 < rr * rr) {
-          const d = Math.sqrt(d2);
-          if (d > 1e-5) { const k = (rr - d) / d; px += dx * k; pz += dz * k; }
-          else { px += rr; }
-          moved = true;
-        }
+        const rr = c.r + radius, d2 = dx * dx + dz * dz;
+        if (d2 >= rr * rr) continue;
+        const d = Math.sqrt(d2);
+        let ux = 1, uz = 0, pen = rr;
+        if (d > 1e-5) { ux = dx / d; uz = dz / d; pen = rr - d; }
+        px += ux * pen; pz += uz * pen;
+        nx += ux * pen; nz += uz * pen;
+        hit = true; moved = true;
       } else {
-        if (dx * dx + dz * dz > (c.hx + c.hz + 4.0) ** 2) continue;
+        const reach = Math.hypot(c.hx + radius, c.hz + radius) + 0.25;
+        if (dx * dx + dz * dz >= reach * reach) continue;
         const co = Math.cos(c.rot), si = Math.sin(c.rot);
         let lx = dx * co + dz * si, lz = -dx * si + dz * co;
-        const ex = c.hx + WALK_RADIUS, ez = c.hz + WALK_RADIUS;
-        if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
-          const penX = ex - Math.abs(lx), penZ = ez - Math.abs(lz);
-          if (penX < penZ) lx += (lx >= 0 ? 1 : -1) * penX;
-          else lz += (lz >= 0 ? 1 : -1) * penZ;
-          px = c.x + lx * co - lz * si;
-          pz = c.z + lx * si + lz * co;
-          moved = true;
-        }
+        const ex = c.hx + radius, ez = c.hz + radius;
+        if (Math.abs(lx) >= ex || Math.abs(lz) >= ez) continue;
+        const penX = ex - Math.abs(lx), penZ = ez - Math.abs(lz);
+        let mx = 0, mz = 0;
+        if (penX < penZ) { mx = lx >= 0 ? penX : -penX; lx += mx; }
+        else { mz = lz >= 0 ? penZ : -penZ; lz += mz; }
+        const wx = mx * co - mz * si, wz = mx * si + mz * co;
+        px += wx; pz += wz;
+        nx += wx; nz += wz;
+        hit = true; moved = true;
       }
     }
     if (!moved) break;
   }
-  return [px, pz];
+  return { x: px, z: pz, nx, nz, hit };
+}
+function resolveCollisions(px, pz) {
+  const r = resolveCircleColliders(px, pz, WALK_RADIUS);
+  return [r.x, r.z];
+}
+
+function enemyRadiusAt(variant) {
+  return ENEMY_RADII[((Math.round(variant) % 3) + 3) % 3];
+}
+
+// Collider + body pass for raiders, run right after the Blood gameplay tick. Blood owns their AI
+// and pathing; this layer keeps every living raider out of buildings/props, stops raiders stacking
+// into one body, and stops them sharing the player's capsule. Walls also deflect chasers along
+// the free tangent so they walk around a corner instead of grinding into it forever.
+function settleEnemyBodies(px, pz, separatePlayer) {
+  const gp = scene && scene.gameplay;
+  if (!gp) return [px, pz];
+  const en = f32view(gameEnemiesPtr, gp.enemyCount * GAME_ENEMY_WORDS);
+  const n = gp.enemyCount;
+  for (let i = 0; i < n; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    const r = enemyRadiusAt(en[o + 11]);
+    const ai = Math.round(en[o + 12]);
+    const bx = en[o], bz = en[o + 2];
+    const mx = bx - enemyPreX[i], mz = bz - enemyPreZ[i];
+    const ml = Math.hypot(mx, mz);
+    let res = resolveCircleColliders(bx, bz, r);
+    if (res.hit && ml > 1e-4 && ai === 1) {
+      const nl = Math.hypot(res.nx, res.nz);
+      if (nl > 1e-4) {
+        const ux = res.nx / nl, uz = res.nz / nl;
+        let best = null, bestD = Math.hypot(px - res.x, pz - res.z) - 0.0005;
+        for (const sgn of [1, -1]) {
+          const tx = enemyPreX[i] + (-uz * sgn) * ml, tz = enemyPreZ[i] + (ux * sgn) * ml;
+          const cand = resolveCircleColliders(tx, tz, r);
+          const d = Math.hypot(px - cand.x, pz - cand.z);
+          if (d < bestD && (!cand.hit || Math.hypot(cand.nx, cand.nz) < 0.35 * ml)) { best = cand; bestD = d; }
+        }
+        if (best) res = best;
+      }
+    }
+    en[o] = res.x; en[o + 2] = res.z;
+  }
+  // Pairwise body separation, then re-resolve against the world so nobody is pushed into a wall.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < n; i++) {
+      const oi = i * GAME_ENEMY_WORDS;
+      if (en[oi + 6] < 0.5) continue;
+      const ri = enemyRadiusAt(en[oi + 11]);
+      for (let j = i + 1; j < n; j++) {
+        const oj = j * GAME_ENEMY_WORDS;
+        if (en[oj + 6] < 0.5) continue;
+        const rj = enemyRadiusAt(en[oj + 11]);
+        const minD = ri + rj + 0.08;
+        let dx = en[oj] - en[oi], dz = en[oj + 2] - en[oi + 2];
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= minD * minD) continue;
+        let d = Math.sqrt(d2);
+        if (d < 1e-4) { const a = i * 2.399 + j * 1.7; dx = Math.cos(a); dz = Math.sin(a); d = 1; }
+        const push = (minD - d) * 0.5;
+        const ux = dx / d, uz = dz / d;
+        const a = resolveCircleColliders(en[oi] - ux * push, en[oi + 2] - uz * push, ri);
+        const b = resolveCircleColliders(en[oj] + ux * push, en[oj + 2] + uz * push, rj);
+        en[oi] = a.x; en[oi + 2] = a.z;
+        en[oj] = b.x; en[oj + 2] = b.z;
+      }
+    }
+  }
+  let outX = px, outZ = pz;
+  if (separatePlayer) {
+    for (let i = 0; i < n; i++) {
+      const o = i * GAME_ENEMY_WORDS;
+      if (en[o + 6] < 0.5) continue;
+      const r = enemyRadiusAt(en[o + 11]);
+      const minD = WALK_RADIUS + r + 0.02;
+      let dx = en[o] - outX, dz = en[o + 2] - outZ;
+      let d = Math.hypot(dx, dz);
+      if (d >= minD) continue;
+      let ux, uz;
+      if (d > 1e-4) { ux = dx / d; uz = dz / d; }
+      else { ux = Math.sin(i * 2.1 + 0.4); uz = Math.cos(i * 2.1 + 0.4); d = 0; }
+      const push = minD - d;
+      const er = resolveCircleColliders(en[o] + ux * push, en[o + 2] + uz * push, r);
+      const movedEnemy = Math.hypot(er.x - en[o], er.z - en[o + 2]);
+      en[o] = er.x; en[o + 2] = er.z;
+      const remain = push - movedEnemy;
+      if (remain > 0.001) {
+        const pr = resolveCircleColliders(outX - ux * remain, outZ - uz * remain, WALK_RADIUS);
+        outX = pr.x; outZ = pr.z;
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const o = i * GAME_ENEMY_WORDS;
+    if (en[o + 6] < 0.5) continue;
+    en[o + 1] = groundAt(en[o], en[o + 2]);
+    // Drive locomotion from real displacement after collisions: a raider held up by a wall or body
+    // must not jog in place.
+    const aiNow = Math.round(en[o + 12]);
+    const realMove = Math.hypot(en[o] - enemyPreX[i], en[o + 2] - enemyPreZ[i]);
+    en[o + 19] = (aiNow <= 1 && realMove > 0.0005) ? 1 : 0;
+  }
+  return [outX, outZ];
 }
 
 // Fixed 60 Hz Blood runtime tick (deterministic across 60/120 Hz displays).
@@ -7245,9 +8313,13 @@ function stepSim(fixedDt) {
     const wasGrounded = pstate[4] > 0.5;
     const fromX = playerCur[0], fromZ = playerCur[2];
     const inp = f32view(inputPtr, 8);
-    const wantJump = !dead && jumpPulse > 0;
-    if (wantJump) { TUTORIAL_FLAGS.jump = true; if (crouch) { crouch = false; syncCrouchUI(); } }
+    // Jump buffer + short coyote window: a press just before landing or just after leaving a ledge still jumps.
+    const groundedNow = pstate[4] > 0.5;
+    const wantJump = !dead && jumpPulse > 0 && (groundedNow || coyoteTimer > 0.001);
+    if (wantJump) { TUTORIAL_FLAGS.jump = true; jumpPulse = 0; coyoteTimer = 0; if (crouch) { crouch = false; syncCrouchUI(); } }
     const move = readMoveInput();
+    // Blood only jumps from the ground, so a coyote-window jump has to report the player as grounded.
+    if (wantJump) pstate[4] = 1;
     inp[0] = dead ? 0 : move.fwd;
     inp[1] = dead ? 0 : move.strafe;
     inp[2] = wantJump ? 1 : 0;
@@ -7257,20 +8329,31 @@ function stepSim(fixedDt) {
     inp[6] = dead ? 0 : (crouch ? 1 : 0);
     inp[7] = dead ? 0 : (isGuarding() ? 1 : 0);
     const vyBeforeLand = pstate[3];
-    jumpPulse = Math.max(0, jumpPulse - fixedDt);
+    if (jumpPulse > 0) jumpPulse = Math.max(0, jumpPulse - fixedDt);
     wasm.vespera_player_step(BigInt(preset), BigInt(seed), playerPtr, 8, inputPtr, 8);
     const st = f32view(playerPtr, 8);
-    let solved = resolveCollisions(st[0], st[2]);
-    if (!Number.isFinite(solved[0]) || !Number.isFinite(solved[1]) || !Number.isFinite(st[1])) {
+    const solved = resolveCircleColliders(st[0], st[2], WALK_RADIUS);
+    if (!Number.isFinite(solved.x) || !Number.isFinite(solved.z) || !Number.isFinite(st[1])) {
       const r = pickWalkSpawn(world.sites[0], world.sites[1]);
       st[0] = r[0]; st[2] = r[1]; st[1] = groundAt(r[0], r[1]); st[3] = 0; st[4] = 1;
-      solved = r;
+      st[6] = 0; st[7] = 0;
+    } else {
+      st[0] = solved.x; st[2] = solved.z;
+      // Wall response: remove only the inward velocity component so the walker slides along walls.
+      if (solved.hit) {
+        const nl = Math.hypot(solved.nx, solved.nz);
+        if (nl > 1e-5) {
+          const ux = solved.nx / nl, uz = solved.nz / nl;
+          const vn = st[6] * ux + st[7] * uz;
+          if (vn < 0) { st[6] -= ux * vn; st[7] -= uz * vn; }
+        }
+      }
     }
-    st[0] = solved[0]; st[2] = solved[1];
-    // Never leave the player below the terrain / water surface even if a collider push nudged them.
+    // Never leave the player below the terrain / wading floor even if a collider push nudged them.
     const minY = Math.max(groundAt(st[0], st[2]) - 0.05, world.info[1] - 1.05);
     if (st[1] < minY) { st[1] = minY; if (st[3] < 0) st[3] = 0; st[4] = 1; }
     playerCur = [st[0], st[1], st[2]];
+    if (st[4] > 0.5) coyoteTimer = 0.11; else coyoteTimer = Math.max(0, coyoteTimer - fixedDt);
     // Surface-aware footsteps and landing thump (presentation only; driven by the fixed step).
     const moved = Math.hypot(st[0] - fromX, st[2] - fromZ);
     playerGrounded = st[4] > 0.5;
@@ -7285,6 +8368,7 @@ function stepSim(fixedDt) {
       if (!wasGrounded) {
         footAccum = 0;
         landDip = Math.min(0.16, 0.055 + Math.min(0.11, Math.abs(vyBeforeLand) * 0.014));
+        if (st[1] > world.info[1] + 0.1) fxBurst(FX_BURST.DUST, st[0], st[1], st[2], 0, 0, Math.min(1.5, 0.6 + Math.abs(vyBeforeLand) * 0.08));
         audio?.playCue(CUE.LAND, { gain: 0.52, position: [st[0], st[1] + 1.2, st[2]] });
       }
       footAccum += moved;
@@ -7292,14 +8376,24 @@ function stepSim(fixedDt) {
       if (footAccum > stride) {
         footAccum = 0;
         playFootstep(st[0], st[1], st[2], playerSprinting);
+        if (playerSprinting && DUSTY_GROUND.has(surfaceCueAt(st[0], st[2], st[1]))) fxBurst(FX_BURST.DUST, st[0], st[1], st[2], 0, 0, 0.5);
       }
     }
     // Blood combat tick: raider AI/waves, player damage/death/respawn and guard state.
     const hpBeforeHit = gst[0];
+    const enPre = f32view(gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS);
+    for (let i = 0; i < GAME_MAX_ENEMIES; i++) { enemyPreX[i] = enPre[i * GAME_ENEMY_WORDS]; enemyPreZ[i] = enPre[i * GAME_ENEMY_WORDS + 2]; }
     const gev = Number(wasm.vespera_game_step(BigInt(preset), BigInt(seed), gameStatePtr, GAME_STATE_WORDS,
       gameEnemiesPtr, GAME_MAX_ENEMIES * GAME_ENEMY_WORDS, BigInt(scene.gameplay.enemyCount), fixedDt, st[0], st[2], cam.yaw, isGuarding() ? 1n : 0n));
+    const settled = settleEnemyBodies(st[0], st[2], true);
+    if (Math.hypot(settled[0] - st[0], settled[1] - st[2]) > 1e-4) {
+      st[0] = settled[0]; st[2] = settled[1];
+      if (st[4] > 0.5) st[1] = groundAt(st[0], st[2]);
+      playerCur = [st[0], st[1], st[2]];
+    }
     if ((gev & 1) && gst[0] < hpBeforeHit - 0.01) {
-      spawnFloatCenter('-' + Math.max(1, Math.round(hpBeforeHit - gst[0])), 'hurt', 46, 40);
+      if (gst[17] > 0.5 && gst[4] < 0.2) { sparkGuard(st[0], st[1], st[2]); spawnFloatCenter('Blocked', 'guard', 0, 56); }
+      showHitDirection();
       hurtShake = Math.min(1.2, hurtShake + 0.75);
     }
     if (gev & 4) {
@@ -7310,15 +8404,18 @@ function stepSim(fixedDt) {
       playerPrev = [r[0], gy, r[1]]; playerCur = [r[0], gy, r[1]];
       cam.yaw = Math.atan2(-(world.sites[0] - r[0]), -(world.sites[1] - r[1]));
       cam.pitch = -0.04;
+      for (let i = 0; i < GAME_MAX_ENEMIES; i++) {
+        const o = i * GAME_ENEMY_WORDS;
+        enemyPreX[i] = enPre[o]; enemyPreZ[i] = enPre[o + 2];
+      }
+      settleEnemyBodies(r[0], r[1], false);
       footAccum = 0; viewBob = 0; viewMove = 0; landDip = 0; hurtShake = 0; attackKick = 0;
       playerSpeed = 0; playerAnimPhase = 0;
-      crouch = false; aimTouch = false; syncCrouchUI(); syncAimUI();
+      crouch = false; aimTouch = false; playerFacingYaw = null; playerSwing.remaining = 0; syncCrouchUI(); syncAimUI();
       hideSubtitle();
-      spawnFloatCenter('RESPAWNED', 'heal', 0, -20);
-      showToast('You wake beside the village well', 'gold');
+      showToast('You wake beside the village well');
     }
-    if (gev & 8) showToast('Wave cleared · more raiders incoming', 'gold');
-    if (gev & 16) showToast('Raiders incoming · wave ' + (Math.round(gameState()[11]) + 1), 'good');
+    if (gev & 16) callWave('Wave ' + (Math.round(gst[11]) + 1), raiderCount(raidersAlive()));
   }
   wasm.vespera_fx_step(BigInt(preset), BigInt(seed), fxPtr, GAME_FX_MAX * GAME_FX_WORDS, fixedDt);
   pumpGameEvents();
@@ -7351,7 +8448,7 @@ function frame(now) {
   refreshOverlays();
   if (cam.mode === 'walk') refreshHud();
   if (timerExt && gpuPending && gl.getQueryParameter(gpuPending, gl.QUERY_RESULT_AVAILABLE)) {
-    if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) gpuMs = gl.getQueryParameter(gpuPending, gl.QUERY_RESULT) / 1e6;
+    if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) { gpuMs = gl.getQueryParameter(gpuPending, gl.QUERY_RESULT) / 1e6; gpuSamples.push(gpuMs); if (gpuSamples.length > 600) gpuSamples.shift(); }
     gl.deleteQuery(gpuPending); gpuPending = null;
   }
   render(freezeAnim ? frozenTime : now);
@@ -7392,7 +8489,8 @@ function frame(now) {
 // existing skinned character shader poses it with whatever clip is playing. A 4×1 palette texture
 // colours steel blade, gold guard and leather grip in a single draw call per character.
 function buildWeaponMesh() {
-  const hp = [-0.735, 1.425, -0.037];
+  // Centre of the closed right fist in bind space: just below the knuckles, not the wrist joint.
+  const hp = WEAPON_GRIP;
   const axX = [0.0, -0.99, 0.12], axY = [1.0, 0.0, 0.0], axZ = [0.0, 0.12, 0.99];
   const toBind = (x, y, z) => [
     hp[0] + axX[0] * x + axY[0] * y + axZ[0] * z,
@@ -7427,7 +8525,7 @@ function buildWeaponMesh() {
   };
   const STEEL = 0.125, GOLD = 0.375, LEATHER = 0.625, DARK = 0.875;
   // Tapered blade + tip.
-  const w0 = 0.048, t0 = 0.013, w1 = 0.032, t1 = 0.009, z0 = 0.12, z1 = 0.98, zt = 1.13;
+  const w0 = 0.03, t0 = 0.008, w1 = 0.022, t1 = 0.006, z0 = 0.12, z1 = 0.76, zt = 0.86;
   const A = [-w0, -t0, z0], B = [w0, -t0, z0], C = [w0, t0, z0], D = [-w0, t0, z0];
   const A2 = [-w1, -t1, z1], B2 = [w1, -t1, z1], C2 = [w1, t1, z1], D2 = [-w1, t1, z1];
   pushQuad(A, B, B2, A2, STEEL);
@@ -7438,11 +8536,11 @@ function buildWeaponMesh() {
   pushTri(A2, B2, T, STEEL); pushTri(B2, C2, T, STEEL);
   pushTri(C2, D2, T, STEEL); pushTri(D2, A2, T, STEEL);
   // Guard, wrapped grip and pommel.
-  addBox(-0.105, 0.105, -0.026, 0.026, 0.06, 0.125, GOLD);
-  addBox(-0.024, 0.024, -0.024, 0.024, -0.16, 0.06, LEATHER);
+  addBox(-0.085, 0.085, -0.018, 0.018, 0.085, 0.125, GOLD);
+  addBox(-0.024, 0.024, -0.024, 0.024, -0.16, 0.085, LEATHER);
   addBox(-0.036, 0.036, -0.036, 0.036, -0.21, -0.16, GOLD);
   addBox(-0.012, 0.012, -0.038, 0.038, -0.215, -0.205, DARK);
-  const jointIdx = 34; // hand_r in the shared 65-joint Quaternius rig
+  const jointIdx = WEAPON_JOINT;
   const verts = pos.length / 3;
   const stride = 16;
   const data = new Float32Array(verts * stride);
@@ -7480,10 +8578,10 @@ function buildWeaponMesh() {
     return t;
   };
   weaponAlbedoTex = mkTex(4, 1, [
-    190, 198, 210, 255,  198, 152, 72, 255,  96, 60, 38, 255,  52, 48, 50, 255,
+    112, 120, 134, 255,  132, 98, 46, 255,  96, 60, 38, 255,  52, 48, 50, 255,
   ], gl.NEAREST);
   weaponOrmTex = mkTex(4, 1, [
-    255, 72, 255, 255,  255, 112, 235, 255,  255, 196, 0, 255,  255, 220, 20, 255,
+    255, 118, 255, 255,  255, 140, 235, 255,  255, 196, 0, 255,  255, 220, 20, 255,
   ], gl.NEAREST);
   weaponNormalTex = mkTex(1, 1, [128, 128, 255, 255], gl.NEAREST);
   weaponMesh = { vao, count: idx.length };
@@ -7504,8 +8602,8 @@ async function start() {
   foliageTex[0] = makeFoliageTexture(0);
   foliageTex[1] = makeFoliageTexture(1);
   fernTex = makeFernTexture();
-  treeTex[0] = makeTreeImpostorTexture(0);
-  treeTex[1] = makeTreeImpostorTexture(1);
+  foliageTex[2] = makeFoliageTexture(2);
+  treeTex = bakeTreeTexture();
   grassClumpTex = makeGrassClumpTexture();
   grassTuftTex = makeGrassTuftTexture();
   waterPlantTex = makeWaterPlantTexture();
@@ -7529,7 +8627,7 @@ async function start() {
     document.body.dataset.models = 'off';
     syncViewUI();
   }
-  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], fernTex, treeTex[0], treeTex[1], grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
+  for (const t of [detailTex, patternTex[0], patternTex[1], foliageTex[0], foliageTex[1], foliageTex[2], fernTex, grassClumpTex, grassTuftTex, waterPlantTex, birdAtlasTex]) setAniso(t);
   buildBirdMesh();
   resize();
   rebuildScene(preset, seed);
@@ -7548,5 +8646,5 @@ async function start() {
 }
 start().catch((e) => {
   console.error(e);
-  document.getElementById('loadingText').textContent = 'Failed to start: ' + e.message;
+  document.getElementById('loadingText').textContent = 'The world did not load. Refresh the page to try again.';
 });
