@@ -161,6 +161,11 @@ const GLSL_NOISE = `
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
   return mix(mix(hash12(i), hash12(i+vec2(1,0)), f.x), mix(hash12(i+vec2(0,1)), hash12(i+vec2(1,1)), f.x), f.y); }
+// Value noise plus its analytic gradient: water normals and foam reuse one evaluation instead of three.
+vec3 vnoiseG(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.-2.*f); vec2 du = 6.*f*(1.-f);
+  float a = hash12(i), b = hash12(i+vec2(1,0)), c = hash12(i+vec2(0,1)), d = hash12(i+vec2(1,1));
+  float v = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  return vec3(v, mix(b-a, d-c, u.y) * du.x, mix(c-a, d-b, u.x) * du.y); }
 float fbm(vec2 p){ float s = 0., a = .5; for (int i = 0; i < 5; i++) { s += a * vnoise(p); p *= 2.03; a *= .5; } return s; }
 `;
 
@@ -248,20 +253,20 @@ float shadowFactor(vec4 sp, vec3 N, vec3 L) {
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
   float bias = max(0.0012 * (1.0 - dot(N, L)), 0.0005);
   vec2 texel = 1.0 / vec2(textureSize(uShadow, 0));
-  // Rotated 10-tap Vogel disk: smooth penumbra without per-fragment blocker-search shimmer.
+  // Rotated 6-tap Vogel disk: soft penumbra at 40% fewer shadow fetches than a 10-tap kernel.
   float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831;
   float ca = cos(ang), sa = sin(ang);
   float s = 0.0;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 6; i++) {
     float fi = float(i);
-    float r = sqrt((fi + 0.5) / 10.0) * 2.4;
+    float r = sqrt((fi + 0.5) / 6.0) * 2.9;
     float a = fi * 2.39996323;
     vec2 o = vec2(cos(a), sin(a)) * r;
     o = vec2(o.x * ca - o.y * sa, o.x * sa + o.y * ca);
     float d = texture(uShadow, proj.xy + o * texel).r;
     s += proj.z - bias <= d ? 1.0 : 0.0;
   }
-  return s / 10.0;
+  return s / 6.0;
 }
 `;
 
@@ -429,7 +434,8 @@ Ground groundSample(int id, vec2 p, vec2 dx, vec2 dy, float blend) {
     float layer = groundLayer(id);
     vec2 uvA = p * k, uvB = turn * p * (k * 0.41) + 0.37;
     vec3 a = textureGrad(uAlbArr, vec3(uvA, layer), dx * k, dy * k).rgb;
-    vec3 b = textureGrad(uAlbArr, vec3(uvB, layer), turn * dx * (k * 0.41), turn * dy * (k * 0.41)).rgb;
+    // The rotated anti-tiling copy is only fetched where it actually contributes.
+    vec3 b = blend > 0.02 ? textureGrad(uAlbArr, vec3(uvB, layer), turn * dx * (k * 0.41), turn * dy * (k * 0.41)).rgb : a;
     vec4 mat = textureGrad(uMatArr, vec3(uvA, layer), dx * k, dy * k);
     vec3 ratio = mix(a, b, blend) / groundMean(id);
     float lum = dot(ratio, LUM);
@@ -1271,6 +1277,26 @@ void main(){
     albedo = vec3(0.24, 0.17, 0.08);
     rough = 0.3;
     emit = vec3(1.0, 0.68, 0.30) * (0.35 + 3.1 * uGlow) * (0.55 + 0.6 * max(core, 0.2));
+  } else if (m == 14) { // well water: dark still pool with a soft sky reflection and slow ripples
+    vec2 rp = vPos.xz * 3.2 + vec2(uTime * 0.11, -uTime * 0.07);
+    float w1 = vnoise(rp), w2 = vnoise(rp * 2.3 + 7.1);
+    vec3 Nw = normalize(vec3((w1 - 0.5) * 0.34 + (w2 - 0.5) * 0.10, 1.0, (vnoise(rp.yx * 1.1 + 3.7) - 0.5) * 0.34));
+    N = Nw;
+    vec3 Rw = reflect(-V, Nw);
+    vec3 skyR = mix(uGroundAmb, uSkyAmb * 2.0, clamp(Rw.y * 0.55 + 0.45, 0.0, 1.0));
+    albedo = mix(vec3(0.012, 0.032, 0.036), skyR * vec3(0.42, 0.56, 0.62), 0.58 + 0.18 * w2);
+    rough = 0.06;
+  } else if (m == 36) { // window flower box: trailing greenery with red and cream blossoms
+    float n1 = vnoise(vPos.xz * 11.0 + vPos.y * 5.0 + vVar * 3.0);
+    float n2 = vnoise(vPos.xz * 23.0 - vPos.y * 9.0 + vVar);
+    float n3 = vnoise(vPos.xz * 17.0 + vPos.y * 19.0 + vVar * 7.0);
+    vec3 green = mix(vec3(0.075, 0.165, 0.045), vec3(0.24, 0.40, 0.10), smoothstep(0.25, 0.85, n1));
+    vec3 petals = mix(vec3(0.86, 0.18, 0.14), vec3(0.95, 0.82, 0.50), smoothstep(0.62, 0.9, n3));
+    float bloom = smoothstep(0.70, 0.86, n2) * smoothstep(0.30, 0.55, n1);
+    float trail = smoothstep(0.38, 0.72, vLocal.y);
+    albedo = mix(vec3(0.10, 0.075, 0.045), mix(green, petals, bloom * 0.9), trail * 0.86);
+    rough = 0.78;
+    heightM = n2 * 0.01;
   } else if (m == 13) { // crates / planks: projected planks + slat pattern from face UV
     vec2 crUv = projUV(vLocal, vLocalN, 1.0);
     float g = vnoise(crUv * vec2(3.5, 5.5) + vVar * 2.0);
@@ -1495,7 +1521,8 @@ void main(){
       snowW = max(uSnowCover, snowAlt) * lay * (1.0 - bark) * smoothstep(0.30, 0.62, clump * 0.62 + (needle ? 0.18 + leafLum * 0.16 : leafLum * 0.62));
     }
   }
-  if (m == 9 || m == 12) snowW *= 0.12;
+  if (m == 9 || m == 12 || m == 14) snowW *= 0.12;
+  if (m == 36) snowW *= 0.30;
   if (m == 19 || m == 20) snowW *= 0.22;
   if (m == 18) snowW *= 1.1;
   if (m == 31 || m == 32) snowW *= 0.15;
@@ -2041,16 +2068,14 @@ uniform float uSize, uWaterLevel, uFogDensity, uFogHeight, uReflOn, uSwamp;
 uniform vec3 uWaterCol, uCamPos, uSkyAmb;
 ${GLSL_NOISE}
 ${GLSL_SKY}
-float waveH(vec2 p, float t){
-  return sin(p.x * 0.22 + t * 1.4) * 0.14 + sin(p.y * 0.27 - t * 1.7) * 0.11
-    + sin((p.x + p.y) * 0.41 + t * 2.3) * 0.055
-    + sin(p.x * 0.93 - t * 2.1) * 0.022 + sin(p.y * 1.21 + t * 1.7) * 0.018
-    + vnoise(p * 0.28 + t * 0.2) * 0.24;
-}
+// Wave normal from analytic sine slopes + one gradient-noise lookup (replaces three finite-difference wave evaluations).
 vec3 waterNormal(vec2 p, float t){
-  float e = 0.30;
-  float h0 = waveH(p, t), hx = waveH(p + vec2(e, 0.0), t), hz = waveH(p + vec2(0.0, e), t);
-  return normalize(vec3(-(hx - h0) * 1.75, 1.0, -(hz - h0) * 1.75));
+  float a1 = p.x * 0.22 + t * 1.4, a2 = p.y * 0.27 - t * 1.7, a3 = (p.x + p.y) * 0.41 + t * 2.3;
+  float a4 = p.x * 0.93 - t * 2.1, a5 = p.y * 1.21 + t * 1.7;
+  vec2 g = vec2(cos(a1) * 0.22 * 0.14 + cos(a3) * 0.41 * 0.055 + cos(a4) * 0.93 * 0.022,
+                cos(a2) * 0.27 * 0.11 + cos(a3) * 0.41 * 0.055 + cos(a5) * 1.21 * 0.018);
+  g += vnoiseG(p * 0.28 + t * 0.2).yz * 0.28 * 0.24;
+  return normalize(vec3(-g.x * 0.30 * 1.75, 1.0, -g.y * 0.30 * 1.75));
 }
 void main(){
   vec3 V = normalize(uCamPos - vPos);
@@ -2141,14 +2166,15 @@ void main(){
   // Sky pixels (cleared depth) have no occlusion; skip the hemisphere taps and blur input.
   if (texture(uDepth, vUv).r >= 0.99999) { o = vec4(1.0); return; }
   vec3 P = wpos(vUv);
-  // Past this range the sample radius is under a pixel and depth precision only adds dark noise.
-  float reach = 1.0 - smoothstep(140.0, 240.0, distance(P, uCamPos));
+  // Quarter-res pass: distance fades out before the reconstructed depth gets noisy.
+  float reach = 1.0 - smoothstep(95.0, 190.0, distance(P, uCamPos));
   if (reach <= 0.0) { o = vec4(1.0); return; }
-  vec3 Pr = wpos(vUv + vec2(0.0025, 0.0));
-  vec3 Pu = wpos(vUv + vec2(0.0, 0.0025));
+  vec2 px = 1.0 / vec2(textureSize(uDepth, 0));
+  vec3 Pr = wpos(vUv + vec2(px.x * 2.0, 0.0));
+  vec3 Pu = wpos(vUv + vec2(0.0, px.y * 2.0));
   vec3 N = normalize(cross(Pu - P, Pr - P));
   float ground = 1.0 - smoothstep(0.25, 0.55, abs(N.y)); // fade AO on open flat ground
-  float radius = 1.6;
+  float radius = 1.7;
   float ang = h21(gl_FragCoord.xy) * 6.2831;
   float occ = 0.0;
   vec3 up = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -2157,10 +2183,10 @@ void main(){
   // Taps are offsets from P, so project the frame once instead of every tap.
   vec4 Pc = uViewProj * vec4(P, 1.0);
   vec4 Tc = uViewProj * vec4(T, 0.0), Bc = uViewProj * vec4(B, 0.0), Nc = uViewProj * vec4(N, 0.0);
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 6; i++) {
     float fi = float(i);
     float a = ang + fi * 2.399963;
-    float r = sqrt((fi + 0.5) / 8.0);
+    float r = sqrt((fi + 0.5) / 6.0);
     float z = sqrt(max(0.0, 1.0 - r * r));
     vec4 clip = Pc + (Tc * cos(a) * r + Bc * sin(a) * r + Nc * z) * radius * (0.35 + 0.65 * r);
     vec2 suv = clip.xy / clip.w * 0.5 + 0.5;
@@ -2169,7 +2195,7 @@ void main(){
     float ahead = clip.w - seen;
     occ += ahead > 0.12 ? smoothstep(0.0, 1.0, radius / ahead) : 0.0;
   }
-  float ao = 1.0 - clamp(occ / 8.0 * 1.35, 0.0, 0.85) * (0.45 + 0.55 * ground) * reach;
+  float ao = 1.0 - clamp(occ / 6.0 * 1.5, 0.0, 0.88) * (0.45 + 0.55 * ground) * reach;
   o = vec4(ao, ao, ao, 1.0);
 }`;
 
@@ -2204,7 +2230,7 @@ uniform sampler2D uScene, uBloomA, uBloomB, uDepth, uAO;
 uniform mat4 uInvViewProj;
 uniform vec3 uCamPos, uSunDir, uSunColor, uZenith, uHorizon;
 uniform float uExposure, uTime, uSunVis, uFocus, uAperture, uMaxBlur, uFogDensity, uFogHeight, uWaterLevel, uClouds;
-uniform vec2 uSunPos, uViewport;
+uniform vec2 uSunPos, uViewport, uDepthAB;
 
 vec3 aces(vec3 x){
   const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
@@ -2230,17 +2256,16 @@ void main(){
     vec2 radUV = radiusPx / uViewport;
     vec3 acc = col;
     float wsum = 1.0;
-    for (int i = 0; i < 5; i++) {
+    // Three rotated taps weighted by linear depth (no per-tap matrix reconstruction); enough for the subtle lens blur.
+    for (int i = 0; i < 3; i++) {
       float fi = float(i);
-      float a = fi * 2.39996323;
-      float r = sqrt((fi + 0.5) / 5.0);
-      vec2 uv = vUv + vec2(cos(a), sin(a)) * r * radUV;
-      // Keep sharp foreground from bleeding into the blur.
-      float sampleDepth = texture(uDepth, clamp(uv, 0.001, 0.999)).r;
-      vec4 swp = uInvViewProj * vec4(clamp(uv, 0.001, 0.999) * 2.0 - 1.0, sampleDepth * 2.0 - 1.0, 1.0);
-      float sdist = length(swp.xyz / swp.w - uCamPos);
+      float a = fi * 2.39996323 + 0.6;
+      float r = sqrt((fi + 0.5) / 3.0);
+      vec2 uv = clamp(vUv + vec2(cos(a), sin(a)) * r * radUV, 0.002, 0.998);
+      float sampleDepth = texture(uDepth, uv).r;
+      float sdist = uDepthAB.y / max(sampleDepth * 2.0 - 1.0 + uDepthAB.x, 1e-4);
       float wgt = 1.0 - clamp((sdist - uFocus) * uAperture / max(sdist, 0.5) * 0.9, 0.0, 0.85);
-      acc += texture(uScene, clamp(uv, 0.001, 0.999)).rgb * wgt;
+      acc += texture(uScene, uv).rgb * wgt;
       wsum += wgt;
     }
     col = acc / wsum;
@@ -2272,7 +2297,7 @@ void main(){
     col = mix(col, col * mix(1.0, T, 0.45) + scatterColor * (1.0 - T) * 0.055, nearAir);
   }
 
-  col *= mix(0.48, 1.0, texture(uAO, vUv).r);
+  col *= mix(0.46, 1.0, texture(uAO, vUv).r);
   // Soft-capped bloom: halos glow without washing out the frame when the sun is in view.
   vec3 bl = texture(uBloomA, vUv).rgb * 0.16 + texture(uBloomB, vUv).rgb * 0.12;
   col += bl / (1.0 + dot(bl, vec3(0.35)));
@@ -3429,6 +3454,13 @@ function cylinderGeo(out, y0, y1, r0, r1, segs, mat) {
     pushQuad(out, b0, b1, t1, t0, mat);
   }
 }
+// Flat upward-facing disc (well water / barrel lids).
+function discGeo(out, y, r, segs, mat) {
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+    pushTri(out, [0, y, 0], [Math.cos(a1) * r, y, Math.sin(a1) * r], [Math.cos(a0) * r, y, Math.sin(a0) * r], mat);
+  }
+}
 function icosphereGeo(out, radius, mat, detail = 1, jitter = 0.0) {
   const t = (1 + Math.sqrt(5)) / 2;
   let verts = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
@@ -3560,6 +3592,13 @@ function pushDwelling(out, w, d, baseH, wallH, rise, overhang, roofMat, opts = {
   pushWindow(out, 'x-', -hw - 0.025, wy, 0.0, 0.80, wh, false);
   // Small attic light in the gable.
   pushWindow(out, 'z+', 0, roofBase + rise * 0.36, hd + 0.025, 0.38, 0.38, false);
+  // Timber window boxes with trailing flowers under the two front windows.
+  const boxY = wy - wh * 0.5 - 0.17;
+  for (const bx of opts.hall ? [-1.72, 1.72] : [-1.44, 1.44]) {
+    pushBox(out, bx, boxY, hd + 0.16, 1.02, 0.16, 0.26, 6);
+    pushBox(out, bx, boxY + 0.12, hd + 0.16, 0.92, 0.18, 0.22, 36);
+    pushBox(out, bx, boxY + 0.21, hd + 0.16, 0.98, 0.05, 0.24, 36);
+  }
 }
 function pushDwellingFar(out, w, d, baseH, wallH, rise, roofMat, bmat) {
   const hw = w * 0.5, hd = d * 0.5;
@@ -3677,39 +3716,84 @@ function buildPropGeos() {
   pushBox(g, 0, 1.3, 1.26, 0.9, 1.8, 0.08, 10);
   pushWindow(g, 'z+', 0, 3.2, 1.27, 0.55, 0.7);
   geos[9] = makeGeo(g);
-  // Well.
+  // Well: twelve-sided stone drum with a capped rim, dark still water, braced timber frame and a winch.
   g = [];
-  cylinderGeo(g, 0, 0.95, 1.08, 1.0, 8, 5);
-  cylinderGeo(g, 0.95, 1.08, 1.12, 1.12, 8, 5);
-  pushBox(g, -0.86, 1.95, 0, 0.15, 1.9, 0.15, 6);
-  pushBox(g, 0.86, 1.95, 0, 0.15, 1.9, 0.15, 6);
-  pushBox(g, 0, 2.82, 0, 2.0, 0.13, 0.13, 6);
-  pushBox(g, 0, 1.92, 0, 1.85, 0.09, 0.09, 6);
-  pushGable(g, 3.02, 1.9, 0.9, 0.53, 7, 6, 6, 0.2);
-  pushBox(g, 0, 1.72, 0, 0.3, 0.34, 0.3, 13);
+  cylinderGeo(g, 0, 0.78, 1.10, 1.02, 12, 5);
+  cylinderGeo(g, 0.78, 0.94, 1.15, 1.15, 12, 5);
+  cylinderGeo(g, 0.94, 1.02, 1.17, 1.12, 12, 5);
+  discGeo(g, 0.58, 0.96, 12, 14);
+  cylinderGeo(g, 0.58, 0.86, 0.96, 0.96, 12, 5);
+  // Stone lip blocks and corner posts.
+  for (let k = 0; k < 4; k++) {
+    const a = k * Math.PI * 0.5 + Math.PI * 0.25;
+    pushBox(g, Math.cos(a) * 1.08, 1.0, Math.sin(a) * 1.08, 0.30, 0.11, 0.30, 5);
+  }
+  for (const sx of [-1, 1]) {
+    pushBox(g, sx * 1.02, 1.78, 0, 0.16, 1.62, 0.16, 6);
+    branchGeo(g, [sx * 1.02, 1.02, 0], [sx * 1.02, 1.86, 0.56], 0.065, 0.055, 5, 6);
+    branchGeo(g, [sx * 1.02, 1.02, 0], [sx * 1.02, 1.86, -0.56], 0.065, 0.055, 5, 6);
+  }
+  pushBox(g, 0, 2.52, 0, 2.34, 0.16, 0.16, 6);
+  pushBox(g, 0, 2.18, 0, 1.94, 0.11, 0.11, 6);
+  // Winch drum, iron crank and rope down to a banded bucket.
+  branchGeo(g, [-0.92, 2.02, 0], [0.92, 2.02, 0], 0.11, 0.11, 8, 6);
+  pushBox(g, 1.06, 2.02, 0, 0.06, 0.34, 0.06, 11);
+  pushBox(g, 1.16, 2.13, 0, 0.24, 0.06, 0.06, 11);
+  pushBox(g, 0.02, 1.56, 0.02, 0.035, 0.92, 0.035, 11);
+  cylinderGeo(g, 1.0, 1.28, 0.21, 0.24, 8, 13);
+  cylinderGeo(g, 1.10, 1.16, 0.235, 0.24, 8, 11);
+  cylinderGeo(g, 1.2, 1.25, 0.235, 0.235, 8, 11);
+  discGeo(g, 1.0, 0.21, 8, 13);
+  // Modest shingled cap with a finial.
+  pushGable(g, 2.64, 2.34, 1.14, 0.66, 7, 6, 6, 0.24);
+  pushBox(g, 0, 3.38, 0, 0.12, 0.34, 0.12, 6);
+  coneGeo(g, 3.52, 0.12, 0.26, 6, 7);
   geos[10] = makeGeo(g);
-  // Fence segment along local X.
+  // Fence segment along local X: round posts, twin mortised rails and a diagonal brace.
   g = [];
-  pushBox(g, -1.05, 0.52, 0, 0.13, 1.04, 0.13, 6);
-  pushBox(g, 1.05, 0.52, 0, 0.13, 1.04, 0.13, 6);
-  pushBox(g, 0, 0.42, 0, 2.3, 0.10, 0.07, 6);
-  pushBox(g, 0, 0.82, 0, 2.3, 0.10, 0.07, 6);
+  branchGeo(g, [-1.05, -0.08, 0], [-1.05, 1.12, 0], 0.075, 0.062, 6, 6);
+  branchGeo(g, [1.05, -0.08, 0], [1.05, 1.12, 0], 0.075, 0.062, 6, 6);
+  pushBox(g, 0, 0.46, 0, 2.14, 0.11, 0.075, 6);
+  pushBox(g, 0, 0.86, 0, 2.14, 0.11, 0.075, 6);
+  branchGeo(g, [-0.86, 0.18, 0.02], [0.86, 0.76, 0.02], 0.032, 0.032, 5, 6);
   geos[11] = makeGeo(g);
-  // Street lantern.
+  // Street lantern: stone base, tapering iron post, scrolled bracket and a paned glass lantern.
   g = [];
-  pushBox(g, 0, 0.16, 0, 0.34, 0.32, 0.34, 5);
-  pushBox(g, 0, 1.5, 0, 0.13, 2.9, 0.13, 6);
-  pushBox(g, 0, 2.86, 0.24, 0.08, 0.08, 0.55, 11);
-  pushBox(g, 0, 2.72, 0.48, 0.32, 0.07, 0.32, 11);
-  pushBox(g, 0, 2.5, 0.48, 0.25, 0.36, 0.25, 12);
-  pushBox(g, 0, 2.28, 0.48, 0.32, 0.07, 0.32, 11);
+  cylinderGeo(g, 0, 0.24, 0.24, 0.19, 8, 5);
+  cylinderGeo(g, 0.24, 0.34, 0.17, 0.15, 8, 5);
+  cylinderGeo(g, 0.34, 2.92, 0.075, 0.052, 8, 11);
+  cylinderGeo(g, 0.5, 0.58, 0.10, 0.10, 8, 11);
+  cylinderGeo(g, 2.24, 2.32, 0.095, 0.095, 8, 11);
+  branchGeo(g, [0, 2.86, 0], [0, 3.06, 0.20], 0.048, 0.045, 6, 11);
+  branchGeo(g, [0, 3.06, 0.20], [0, 3.08, 0.42], 0.045, 0.040, 6, 11);
+  branchGeo(g, [0, 3.08, 0.42], [0, 2.94, 0.58], 0.040, 0.034, 6, 11);
+  branchGeo(g, [0, 2.92, 0.16], [0, 2.76, 0.36], 0.028, 0.026, 5, 11);
+  pushBox(g, 0, 2.82, 0.56, 0.045, 0.18, 0.045, 11);
+  // Lantern body: iron cap and base, glowing panes, corner bars, roof rain cap.
+  pushBox(g, 0, 2.74, 0.56, 0.34, 0.055, 0.34, 11);
+  pushBox(g, 0, 2.34, 0.56, 0.29, 0.065, 0.29, 11);
+  pushBox(g, 0, 2.54, 0.56, 0.23, 0.38, 0.23, 12);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) pushBox(g, sx * 0.135, 2.54, 0.56 + sz * 0.135, 0.035, 0.42, 0.035, 11);
+  pushBox(g, 0, 2.56, 0.56, 0.38, 0.035, 0.38, 11);
+  coneGeo(g, 2.77, 0.20, 0.17, 4, 11);
   geos[12] = makeGeo(g);
-  // Crates and barrel.
+  // Crates and barrel: banded oak crates and a bulging iron-hooped barrel.
   g = [];
-  pushBox(g, 0.25, 0.4, 0, 0.8, 0.8, 0.8, 13);
-  pushBox(g, 0.22, 0.99, 0.05, 0.62, 0.58, 0.62, 13);
-  pushBox(g, -0.62, 0.34, 0.18, 0.68, 0.68, 0.68, 13);
-  cylinderGeo(g, 0, 0.95, 0.36, 0.33, 8, 13);
+  pushBox(g, 0.28, 0.40, 0, 0.82, 0.80, 0.82, 13);
+  pushBox(g, 0.28, 0.815, 0, 0.86, 0.06, 0.86, 6);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) pushBox(g, 0.28 + sx * 0.385, 0.40, sz * 0.385, 0.055, 0.82, 0.055, 11);
+  pushBox(g, 0.26, 1.12, 0.03, 0.60, 0.56, 0.60, 13);
+  pushBox(g, 0.26, 1.415, 0.03, 0.64, 0.05, 0.64, 6);
+  pushBox(g, 0.26, 1.12, 0.03, 0.10, 0.58, 0.63, 11);
+  pushBox(g, -0.66, 0.34, 0.2, 0.70, 0.68, 0.70, 13);
+  pushBox(g, -0.66, 0.70, 0.2, 0.74, 0.06, 0.74, 6);
+  // Barrel: two tapered stave tiers, iron hoops and a plank lid.
+  cylinderGeo(g, 0, 0.44, 0.30, 0.37, 12, 13);
+  cylinderGeo(g, 0.44, 0.88, 0.37, 0.30, 12, 13);
+  cylinderGeo(g, 0.10, 0.18, 0.335, 0.345, 12, 11);
+  cylinderGeo(g, 0.40, 0.48, 0.375, 0.375, 12, 11);
+  cylinderGeo(g, 0.70, 0.78, 0.345, 0.335, 12, 11);
+  discGeo(g, 0.88, 0.295, 12, 13);
   geos[13] = makeGeo(g);
   // Coastal lighthouse.
   g = [];
@@ -4719,7 +4803,7 @@ function buildFxVAOs(instances, count) {
       const w = place(7.2 * 0.28, 3.22 + 3.2275 + 0.30, -5.0 * 0.2);
       smoke.push(w[0], w[1], w[2], 1.35 * sc, 0.0, phase, varJ, 1.0);
     } else if (kind === 12) {
-      const w = place(0.0, 2.50, 0.48);
+      const w = place(0.0, 2.52, 0.56);
       glow.push(w[0], w[1], w[2], 1.5 * sc, 1.0, 0.0, varJ, 0.52);
     } else if (kind === 14) {
       const w = place(0.0, 9.55, 0.0);
@@ -4803,8 +4887,9 @@ function ensureTargets(w, h) {
   const reflFBO = framebuffer(reflTex, reflDepth);
   const ldrTex = texture2D(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const ldrFBO = framebuffer(ldrTex, null);
-  const aoA = texture2D(hw, hh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
-  const aoB = texture2D(hw, hh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  // AO runs at quarter res: bilinear upsample + the two blur passes keep it smooth around silhouettes.
+  const aoA = texture2D(qw, qh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  const aoB = texture2D(qw, qh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   const aoAFBO = framebuffer(aoA, null);
   const aoBFBO = framebuffer(aoB, null);
   const bloomA = texture2D(hw, hh, hdrI, gl.RGBA, hdrT);
@@ -6142,7 +6227,7 @@ function render(time) {
   gl.bindVertexArray(emptyVAO);
   if (!location.search.includes('noao') && QCFG.ao && !skipPass.has('ao')) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, renderTargets.aoAFBO);
-    gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+    gl.viewport(0, 0, renderTargets.qw, renderTargets.qh);
     gl.useProgram(progAO.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, renderTargets.sceneDepth);
     gl.uniform1i(progAO.u.uDepth, 0);
@@ -6153,15 +6238,15 @@ function render(time) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const blurAO = (src, fbo, dx, dy) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.viewport(0, 0, renderTargets.hw, renderTargets.hh);
+      gl.viewport(0, 0, renderTargets.qw, renderTargets.qh);
       gl.useProgram(progBlur.p);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src);
       gl.uniform1i(progBlur.u.uTex, 0);
-      gl.uniform2f(progBlur.u.uDir, dx / renderTargets.hw, dy / renderTargets.hh);
+      gl.uniform2f(progBlur.u.uDir, dx / renderTargets.qw, dy / renderTargets.qh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
-    blurAO(renderTargets.aoA, renderTargets.aoBFBO, 1.4, 0);
-    blurAO(renderTargets.aoB, renderTargets.aoAFBO, 0, 1.4);
+    blurAO(renderTargets.aoA, renderTargets.aoBFBO, 1.1, 0);
+    blurAO(renderTargets.aoB, renderTargets.aoAFBO, 0, 1.1);
   }
 
   // ---- 3. Bloom -------------------------------------------------------------------------
@@ -6206,6 +6291,7 @@ function render(time) {
   gl.useProgram(progComposite.p);
   gl.uniform2f(progComposite.u.uSunPos, sunSx, sunSy);
   gl.uniform2f(progComposite.u.uViewport, w, h);
+  gl.uniform2f(progComposite.u.uDepthAB, proj[10], proj[14]);
   gl.uniformMatrix4fv(progComposite.u.uInvViewProj, false, M4.invert(viewProj));
   gl.uniform3fv(progComposite.u.uCamPos, cam.pos);
   gl.uniform3fv(progComposite.u.uSunDir, sunDir);
@@ -7354,7 +7440,7 @@ function rebuildScene(preset, seed) {
     } else if (kind === 12) {
       const c = Math.cos(rot), sn = Math.sin(rot);
       colliders.push({ t: 0, x, z, r: 0.28 * sc, top: y + 3.2 * sc });
-      lamps.push({ x: x + sn * 0.48 * sc, y: y + 2.48 * sc, z: z + c * 0.48 * sc, i: 0.88 });
+      lamps.push({ x: x + sn * 0.56 * sc, y: y + 2.52 * sc, z: z + c * 0.56 * sc, i: 0.88 });
     } else if (kind === 14) {
       colliders.push({ t: 0, x, z, r: 2.15 * sc, top: y + 11.6 * sc });
       lamps.push({ x, y: y + 9.55 * sc, z, i: 1.0 });
